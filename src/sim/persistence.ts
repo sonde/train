@@ -1,6 +1,6 @@
 import { GameState } from './types';
 
-export const SAVE_STORAGE_KEY = 'iron_and_steam_save_v3';
+export const SAVE_STORAGE_KEY = 'iron_and_steam_save_v4';
 
 export function serializeGame(state: GameState): string {
   return JSON.stringify(state);

@@ -3,6 +3,7 @@ import { hexDistance, hexNeighbors } from './hex';
 import { getRailworksConnectedHexes } from './trackBuilder';
 import { diagnoseLineConnectivity } from './trains';
 import { Building, GameState } from './types';
+import { STARTER_COAL_HEX, STARTER_FOREST_HEX, STARTER_IRON_HEX } from './worldGen';
 
 export type GuideActionKind =
   | 'focus'
@@ -168,10 +169,12 @@ export function evaluateGuide(state: GameState): GuideSnapshot {
 
   const firstDepositTarget =
     firstBuiltExtractor?.hexKey ??
-    connectedIronDeposit ??
     connectedCoalDeposit ??
+    connectedIronDeposit ??
     connectedForestDeposit ??
-    pickClosestDeposit();
+    (state.tiles[STARTER_COAL_HEX] && !state.tiles[STARTER_COAL_HEX].buildingId && state.tiles[STARTER_COAL_HEX].resource === 'coal'
+      ? STARTER_COAL_HEX
+      : pickClosestDeposit());
 
   const hasFirstRunningLine = allLines.some(
     (l) => l.stops.length >= 2 && linesWithTrains.has(l.id) && diagnoseLineConnectivity(state, l).ok
@@ -203,7 +206,7 @@ export function evaluateGuide(state: GameState): GuideSnapshot {
     },
     {
       id: 'ch1_deposit_stop',
-      label: 'Lay track & Station beside nearest Deposit',
+      label: 'Lay track past Coal Deposit & build Station',
       done: firstDepositStopDone,
       focusHexKey: firstDepositTarget,
       actionKind: 'focus',
@@ -211,7 +214,7 @@ export function evaluateGuide(state: GameState): GuideSnapshot {
     },
     {
       id: 'ch1_first_extractor',
-      label: 'Build a Mine or Lumber Camp at the deposit',
+      label: 'Build Coal Mine at the deposit',
       done: Boolean(firstBuiltExtractor),
       focusHexKey: firstDepositTarget,
       actionKind: 'focus',
@@ -247,9 +250,13 @@ export function evaluateGuide(state: GameState): GuideSnapshot {
   const secondBldLabel =
     secondRes === 'forest' ? 'Lumber Camp' : secondRes === 'iron' ? 'Iron Mine' : 'Coal Mine';
 
+  const starterSecondHex =
+    secondRes === 'iron' ? STARTER_IRON_HEX : secondRes === 'forest' ? STARTER_FOREST_HEX : STARTER_COAL_HEX;
   const secondTargetHex =
     findDepositHexWithConnectedStop(state, rwHexes, secondRes) ??
-    findNearestDepositHex(state, secondRes);
+    (state.tiles[starterSecondHex] && !state.tiles[starterSecondHex].buildingId && state.tiles[starterSecondHex].resource === secondRes
+      ? starterSecondHex
+      : findNearestDepositHex(state, secondRes));
   const secondExtractorDone = distinctExtractorTypes.size >= 2;
   const secondStopDone =
     secondExtractorDone || Boolean(findDepositHexWithConnectedStop(state, rwHexes, secondRes));

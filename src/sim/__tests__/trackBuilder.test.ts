@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { hexKey } from '../hex';
+import { buildFirstStationBeside, placeBuilding } from '../economy';
+import { hexDistance, hexKey, hexNeighbors } from '../hex';
 import {
   buildExactHexChainPlan,
   canAffordCost,
@@ -18,6 +19,7 @@ import {
   upgradeTrackToSteel,
 } from '../trackBuilder';
 import { findTrainPath } from '../trains';
+import { createNewGame as createFreshGame } from '../worldGen';
 import { createStarterNetworkState as createNewGame } from './testHelpers';
 
 describe('trackBuilder', () => {
@@ -512,5 +514,39 @@ describe('trackBuilder', () => {
     expect(stopTile.rails).toHaveLength(1);
     expect(stopTile.rails[0].kind).toBe('flat');
     expect(getRailworksConnectedHexes(state).has(autoMine!.targetHexKey)).toBe(true);
+  });
+
+  it('routes passing tracks past mines and avoids stubs pointing into obstacles', () => {
+    const state = createFreshGame(4207);
+    const millbrook = state.buildings[state.railworksId];
+    expect(buildFirstStationBeside(state, millbrook.hexKey).ok).toBe(true);
+    expect(commitTrackPlan(state, planTrackPath(state, '0,-1', '1,-1')).ok).toBe(true);
+
+    // Auto-connect to starter Coal Seam at (4,-2) should run along straight E-W mainline to (3,-1) without pointing into (4,-2)
+    const autoCoal = planAutoConnectToHex(state, '4,-2', true);
+    expect(autoCoal).not.toBeNull();
+    expect(autoCoal!.targetHexKey).toBe('3,-1');
+    const coalAdjTile = state.tiles['3,-1'];
+    const coalInwardPort = hexNeighbors(coalAdjTile.q, coalAdjTile.r).find((n) => n.key === '4,-2')!.port;
+    const endSeg = autoCoal!.plan.segmentsToAdd.find((s) => s.hexKey === '3,-1')!;
+    expect(endSeg.portA !== coalInwardPort && endSeg.portB !== coalInwardPort).toBe(true);
+    expect(Math.abs(endSeg.portA - endSeg.portB)).toBe(3);
+
+    // Same when Coal Mine is already built
+    expect(placeBuilding(state, 'coal_mine', '4,-2').ok).toBe(true);
+    const autoBuiltMine = planAutoConnectToHex(state, '4,-2', true);
+    expect(autoBuiltMine).not.toBeNull();
+    const builtSeg = autoBuiltMine!.plan.segmentsToAdd.find((s) => s.hexKey === autoBuiltMine!.targetHexKey)!;
+    const builtTile = state.tiles[autoBuiltMine!.targetHexKey];
+    const inwardBuilt = hexNeighbors(builtTile.q, builtTile.r).find((n) => n.key === '4,-2')!.port;
+    expect(builtSeg.portA !== inwardBuilt && builtSeg.portB !== inwardBuilt).toBe(true);
+
+    // Manual straight drag entering (3,-1) from (2,0) (where opposite port 5 points straight into Coal Mine 4,-2) must deflect around it
+    expect(commitTrackPlan(state, planTrackPath(state, '1,-1', '2,0')).ok).toBe(true);
+    const manualPastMine = planTrackPath(state, '2,0', '3,-1', true);
+    expect(manualPastMine.valid).toBe(true);
+    const manualSeg = manualPastMine.segmentsToAdd.find((s) => s.hexKey === '3,-1')!;
+    expect(manualSeg.portA !== coalInwardPort && manualSeg.portB !== coalInwardPort).toBe(true);
+    void hexDistance;
   });
 });

@@ -11,6 +11,11 @@ import {
   TrainState,
 } from './types';
 
+export const STARTER_VALLEY_RADIUS = 5;
+export const STARTER_COAL_HEX = '4,-2';
+export const STARTER_IRON_HEX = '-3,-2';
+export const STARTER_FOREST_HEX = '2,-4';
+
 export function mulberry32(seed: number): () => number {
   let t = seed >>> 0;
   return () => {
@@ -144,97 +149,82 @@ export function createNewGame(seed = 4207): GameState {
     }
   }
 
-  // Carve a winding river passing 1 hex South-West of (0,0) through (0,1) & (-1,1)
-  // Keep starter corridor (0,0)->(4,0) and (4,-1) clear of river
-  const riverCoords: Array<[number, number]> = [];
-  let rq = -mapRadius;
-  let rr = 4;
-  // Walk West-to-East through (-1,1) and (0,1)
-  const riverWaypoints: Array<[number, number]> = [
-    [-16, 6],
-    [-10, 4],
+  // Carve deterministic southern river through the starter valley (dist <= 5)
+  // and procedural river extensions beyond the valley
+  const starterRiver: Array<[number, number]> = [
     [-5, 2],
+    [-4, 2],
+    [-3, 1],
+    [-2, 1],
     [-1, 1],
     [0, 1],
-    [2, 2],
-    [5, 3],
-    [9, 2],
-    [13, 1],
-    [18, 0],
+    [1, 1],
+    [2, 1],
+    [3, 1],
+    [4, 1],
   ];
-  for (let i = 0; i < riverWaypoints.length - 1; i++) {
-    let [cq, cr] = riverWaypoints[i];
-    const [tq, tr] = riverWaypoints[i + 1];
-    let guard = 0;
-    while ((cq !== tq || cr !== tr) && guard < 40) {
-      guard++;
-      riverCoords.push([cq, cr]);
-      let bestQ = cq;
-      let bestR = cr;
-      let bestScore = Infinity;
-      for (const nb of hexNeighbors(cq, cr)) {
-        const d = hexDistance(nb.q, nb.r, tq, tr) + (rng() - 0.5) * 0.35;
-        if (d < bestScore) {
-          bestScore = d;
-          bestQ = nb.q;
-          bestR = nb.r;
+  const outerRiverWaypoints: Array<Array<[number, number]>> = [
+    [
+      [-16, 6],
+      [-10, 4],
+      [-5, 2],
+    ],
+    [
+      [4, 1],
+      [9, 2],
+      [13, 1],
+      [18, 0],
+    ],
+  ];
+  const outerRiverCoords: Array<[number, number]> = [];
+  for (const chain of outerRiverWaypoints) {
+    for (let i = 0; i < chain.length - 1; i++) {
+      let [cq, cr] = chain[i];
+      const [tq, tr] = chain[i + 1];
+      let guard = 0;
+      while ((cq !== tq || cr !== tr) && guard < 40) {
+        guard++;
+        outerRiverCoords.push([cq, cr]);
+        let bestQ = cq;
+        let bestR = cr;
+        let bestScore = Infinity;
+        for (const nb of hexNeighbors(cq, cr)) {
+          const d = hexDistance(nb.q, nb.r, tq, tr) + (rng() - 0.5) * 0.35;
+          if (d < bestScore) {
+            bestScore = d;
+            bestQ = nb.q;
+            bestR = nb.r;
+          }
         }
+        cq = bestQ;
+        cr = bestR;
       }
-      cq = bestQ;
-      cr = bestR;
+      outerRiverCoords.push([tq, tr]);
     }
-    riverCoords.push([tq, tr]);
   }
-  void rq;
-  void rr;
 
-  // Protected starter corridor & starter spots (clean plains around Millbrook (0,0) and starter yards)
-  const protectedLand = new Set<string>([
-    '0,0',
-    '0,-1',
-    '1,0',
-    '2,0',
-    '3,0',
-    '4,0',
-    '4,-1',
-    '5,0',
-    '-1,0',
-    '-1,-1',
-    '-1,-2',
-    '1,-1',
-    '-2,-1',
-    '2,-1',
-    '3,-1',
-    '-2,-2',
-    '-3,-2',
-    '2,-4',
-  ]);
-
-  for (const [q, r] of riverCoords) {
+  for (const [q, r] of outerRiverCoords) {
+    if (hexDistance(0, 0, q, r) <= STARTER_VALLEY_RADIUS) continue;
     const key = hexKey(q, r);
     const tile = tiles[key];
-    if (tile && !protectedLand.has(key) && tile.elevation <= 2) {
+    if (tile && tile.elevation <= 2) {
       tile.elevation = 0;
       tile.resource = 'none';
     }
   }
-  // Explicitly guarantee river directly adjacent to (0,0) at (0,1) and (-1,1)
-  if (tiles['0,1']) tiles['0,1'].elevation = 0;
-  if (tiles['-1,1']) tiles['-1,1'].elevation = 0;
-
-  // Ensure Millbrook plaza & nearby plains are flat (elevation = 1)
-  for (const k of ['0,0', '0,-1', '1,0', '2,0', '3,0', '4,0', '4,-1', '-1,0', '-1,-1', '-1,-2', '1,-1', '-2,-1', '2,-1', '3,-1', '-2,-2']) {
-    if (tiles[k]) {
-      tiles[k].elevation = 1;
-      tiles[k].resource = 'none';
+  for (const [q, r] of starterRiver) {
+    const tile = tiles[hexKey(q, r)];
+    if (tile) {
+      tile.elevation = 0;
+      tile.resource = 'none';
     }
   }
 
-  // Place procedural resources across map
+  // Place procedural resources ONLY outside the deterministic starter valley (dist > 5)
   for (const tile of Object.values(tiles)) {
-    if (tile.elevation === 0 || protectedLand.has(tile.key)) continue;
+    if (tile.elevation === 0) continue;
     const dist = hexDistance(0, 0, tile.q, tile.r);
-    if (dist <= 2) continue;
+    if (dist <= STARTER_VALLEY_RADIUS) continue;
     const wx = Math.sqrt(3) * (tile.q + tile.r * 0.5);
     const wz = 1.5 * tile.r;
     const rNoise = fbm(wx * 0.25 + 41.2, wz * 0.25 + 19.8, seed + 555);
@@ -273,17 +263,17 @@ export function createNewGame(seed = 4207): GameState {
     }
   }
 
-  // Guarantee starter Coal, Iron, Forest & Town near origin
-  const starterCoalMineKey = '4,-1';
-  tiles[starterCoalMineKey].elevation = 1;
-  tiles[starterCoalMineKey].resource = 'coal';
-  tiles[starterCoalMineKey].resourceRichness = 1.2;
+  // Guarantee deterministic starter Coal, Iron, and Forest flanking the clean E-W r=-1 mainline
+  if (tiles[STARTER_COAL_HEX]) {
+    tiles[STARTER_COAL_HEX].elevation = 1;
+    tiles[STARTER_COAL_HEX].resource = 'coal';
+    tiles[STARTER_COAL_HEX].resourceRichness = 1.2;
+  }
 
-  const starterIronKey = '-3,-2';
-  if (tiles[starterIronKey]) {
-    tiles[starterIronKey].elevation = 1;
-    tiles[starterIronKey].resource = 'iron';
-    tiles[starterIronKey].resourceRichness = 1.2;
+  if (tiles[STARTER_IRON_HEX]) {
+    tiles[STARTER_IRON_HEX].elevation = 1;
+    tiles[STARTER_IRON_HEX].resource = 'iron';
+    tiles[STARTER_IRON_HEX].resourceRichness = 1.2;
   }
   const starterIronKey2 = '-4,-2';
   if (tiles[starterIronKey2]) {
@@ -291,7 +281,7 @@ export function createNewGame(seed = 4207): GameState {
     tiles[starterIronKey2].resource = 'iron';
   }
 
-  for (const fk of ['2,-4', '3,-4', '2,-5']) {
+  for (const fk of [STARTER_FOREST_HEX, '3,-4', '2,-5']) {
     if (tiles[fk]) {
       tiles[fk].elevation = 1;
       tiles[fk].resource = 'forest';

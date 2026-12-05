@@ -29,7 +29,25 @@ describe('worldGen', () => {
     expect(g1.tiles['0,1'].elevation).toBe(0); // River adjacent to Central Railworks
     expect(g1.tiles['-1,1'].elevation).toBe(0);
     expect(g1.tiles['-3,-2'].resource).toBe('iron');
+    expect(g1.tiles['4,-2'].resource).toBe('coal');
     expect(g1.tiles['2,-4'].resource).toBe('forest');
+
+    // Entire starter valley (dist <= 5) is 100% deterministic and identical across seeds
+    for (const tile of Object.values(g1.tiles)) {
+      if (hexDistance(0, 0, tile.q, tile.r) <= 5) {
+        const other = g3.tiles[tile.key];
+        expect(other.elevation).toBe(tile.elevation);
+        expect(other.resource).toBe(tile.resource);
+        expect(other.buildingId).toBe(tile.buildingId);
+      }
+    }
+    // Straight r=-1 mainline from -5..5 is flat clear land
+    for (let q = -5; q <= 5; q++) {
+      const m = g1.tiles[`${q},-1`];
+      expect(m.elevation).toBe(1);
+      expect(m.resource).toBe('none');
+      expect(m.buildingId).toBeNull();
+    }
 
     expect(g1.cash).toBe(360);
     expect(g1.cash).toBeLessThan(65 + 2 * 220);

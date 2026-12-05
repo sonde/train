@@ -357,29 +357,31 @@ describe('simulation', () => {
     expect(evaluateGuide(state).chapters[0].steps[2].done).toBe(true);
     claimCompletedStepRewards(state);
 
-    // 4. Auto-connect track beside Iron deposit (-3,-2), build Station on that flat hex & Iron Mine
-    const autoIron = planAutoConnectToHex(state, '-3,-2', true);
-    expect(autoIron).not.toBeNull();
-    expect(commitTrackPlan(state, autoIron!.plan).ok).toBe(true);
-    const ironStopRes = placeBuilding(state, 'train_stop', autoIron!.targetHexKey);
-    expect(ironStopRes.ok).toBe(true);
-    const ironStop = ironStopRes.building!;
+    // 4. Guide targets deterministic Coal deposit (4,-2); Auto-connect routes past it to (3,-1) without dead-ending into it
+    expect(evaluateGuide(state).chapters[0].steps[3].focusHexKey).toBe('4,-2');
+    const autoCoal = planAutoConnectToHex(state, '4,-2', true);
+    expect(autoCoal).not.toBeNull();
+    expect(autoCoal!.targetHexKey).toBe('3,-1');
+    expect(commitTrackPlan(state, autoCoal!.plan).ok).toBe(true);
+    const coalStopRes = placeBuilding(state, 'train_stop', autoCoal!.targetHexKey);
+    expect(coalStopRes.ok).toBe(true);
+    const coalStop = coalStopRes.building!;
     claimCompletedStepRewards(state);
 
-    const ironMineRes = placeBuilding(state, 'iron_mine', '-3,-2');
-    expect(ironMineRes.ok).toBe(true);
-    const ironMine = ironMineRes.building!;
-    expect(ironMine.type).toBe('iron_mine');
+    const coalMineRes = placeBuilding(state, 'coal_mine', '4,-2');
+    expect(coalMineRes.ok).toBe(true);
+    const coalMine = coalMineRes.building!;
+    expect(coalMine.type).toBe('coal_mine');
     expect(evaluateGuide(state).chapters[0].steps[3].done).toBe(true);
     expect(evaluateGuide(state).chapters[0].steps[4].done).toBe(true);
     claimCompletedStepRewards(state);
     expect(state.cash).toBeGreaterThan(0);
 
-    // 5. Start first Freight Line and assign the train -> Chapter 1 complete and hauls Iron for profit!
-    const line1 = createTrainLine(state, 'Millbrook Iron');
+    // 5. Start first Freight Line and assign the train -> Chapter 1 complete and hauls Coal for profit!
+    const line1 = createTrainLine(state, 'Millbrook Coal');
     line1.stops.push(
-      { buildingId: ironStop.id, hexKey: ironStop.hexKey, action: 'load', cargoFilter: 'iron', waitMode: 'brief' },
-      { buildingId: millStop.id, hexKey: millStop.hexKey, action: 'unload', cargoFilter: 'iron', waitMode: 'brief' }
+      { buildingId: coalStop.id, hexKey: coalStop.hexKey, action: 'load', cargoFilter: 'coal', waitMode: 'brief' },
+      { buildingId: millStop.id, hexKey: millStop.hexKey, action: 'unload', cargoFilter: 'coal', waitMode: 'brief' }
     );
     firstTrainRes.train!.lineId = line1.id;
     firstTrainRes.train!.status = 'running';
@@ -394,7 +396,7 @@ describe('simulation', () => {
     for (let i = 0; i < 240; i++) {
       runner.step(state, 0.1);
     }
-    expect(state.stats.deliveredToTowns.iron + state.stats.deliveredToRailworks.iron).toBeGreaterThan(0);
+    expect(state.stats.deliveredToTowns.coal + state.stats.deliveredToRailworks.coal).toBeGreaterThan(0);
     expect(state.cash).toBeGreaterThan(cashBeforeFirstHaul);
 
     // 6. Test Flatbed Smelter Ingot haulage to Millbrook Station (cash + town + hub storage refill)

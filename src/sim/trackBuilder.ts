@@ -158,6 +158,59 @@ interface PlanTrackOptions {
   omitEndStub?: boolean;
   forcedStartEntry?: { port: number; elev: number };
   forbiddenHexes?: Set<string>;
+  avoidStubIntoHexKey?: string;
+}
+
+function chooseSafeEndOutPort(
+  state: GameState,
+  endTile: HexTile,
+  endInPort: number,
+  entryElev: number,
+  avoidHexKey?: string
+): number {
+  const nbs = hexNeighbors(endTile.q, endTile.r);
+  for (const nb of nbs) {
+    if (!isValidRailPair(endInPort, nb.port)) continue;
+    const nbTile = state.tiles[nb.key];
+    const opp = oppositePort(nb.port);
+    const pointsAtEnd = nbTile?.rails.some(
+      (nr) =>
+        (nr.portA === opp && Math.abs(nr.elevA - entryElev) < 0.01) ||
+        (nr.portB === opp && Math.abs(nr.elevB - entryElev) < 0.01)
+    );
+    if (pointsAtEnd) return nb.port;
+  }
+
+  const opp = oppositePort(endInPort);
+  const candidates: Array<{ port: number; basePen: number }> = [
+    { port: opp, basePen: 0 },
+    { port: (opp + 1) % 6, basePen: 2 },
+    { port: (opp + 5) % 6, basePen: 2 },
+  ];
+
+  let bestPort = opp;
+  let bestPenalty = Infinity;
+  for (const c of candidates) {
+    if (!isValidRailPair(endInPort, c.port)) continue;
+    const nbKey = nbs[c.port]?.key;
+    const nbTile = nbKey ? state.tiles[nbKey] : undefined;
+    let pen = c.basePen;
+    if (!nbTile) {
+      pen += 100;
+    } else {
+      if (avoidHexKey && nbTile.key === avoidHexKey) pen += 80;
+      const nbBld = nbTile.buildingId ? state.buildings[nbTile.buildingId] : null;
+      if (nbBld && !BUILDING_SPECS[nbBld.type].trackMounted) pen += 60;
+      if (nbTile.resource !== 'none') pen += 35;
+      if (nbTile.elevation === 0) pen += 20;
+      if (Math.abs(nbTile.elevation - endTile.elevation) > 1) pen += 25;
+    }
+    if (pen < bestPenalty) {
+      bestPenalty = pen;
+      bestPort = c.port;
+    }
+  }
+  return bestPort;
 }
 
 export function planTrackPath(
@@ -627,21 +680,8 @@ export function planTrackPath(
         }
       }
     } else if (!endBld && endTile.rails.length === 0) {
-      // Auto-snap endTile stub if an adjacent hex already has a track pointing directly into endTile
-      for (const nb of hexNeighbors(endCoords.q, endCoords.r)) {
-        if (!isValidRailPair(endInPort, nb.port)) continue;
-        const nbTile = state.tiles[nb.key];
-        const opp = oppositePort(nb.port);
-        const pointsAtEnd = nbTile?.rails.some(
-          (nr) =>
-            (nr.portA === opp && Math.abs(nr.elevA - goalNode.entryElev) < 0.01) ||
-            (nr.portB === opp && Math.abs(nr.elevB - goalNode.entryElev) < 0.01)
-        );
-        if (pointsAtEnd) {
-          endOutPort = nb.port;
-          break;
-        }
-      }
+      // Auto-snap onto aligned neighboring rail or route stub safely past buildings, deposits & cliffs
+      endOutPort = chooseSafeEndOutPort(state, endTile, endInPort, goalNode.entryElev, options?.avoidStubIntoHexKey);
     }
     const [epA, epB] = canonicalPorts(endInPort, endOutPort);
     const eElev = goalNode.entryElev;
@@ -2044,16 +2084,34 @@ export function planAutoConnectToHex(
 
   for (let i = 0; i < maxEvals; i++) {
     const { src, dest } = pairs[i];
-    const plan = planTrackPath(state, src, dest, preferGentleGrades);
+    const plan = planTrackPath(state, src, dest, preferGentleGrades, {
+      avoidStubIntoHexKey: needsAdjacentFlatStop ? targetHexKey : undefined,
+    });
     if (!plan.valid) continue;
-    if (needsAdjacentFlatStop && !leavesValidStopHex(state.tiles[dest]!, plan)) {
+    const destTile = state.tiles[dest]!;
+    if (needsAdjacentFlatStop && !leavesValidStopHex(destTile, plan)) {
       continue;
     }
-    const costScore =
+    let costScore =
       plan.totalCost.cash +
       plan.totalCost.iron * 4 +
       plan.totalCost.timber * 3 +
       plan.segmentsToAdd.filter((s) => !s.alreadyExists).length * 0.1;
+
+    if (needsAdjacentFlatStop) {
+      const inwardPort = hexNeighbors(destTile.q, destTile.r).find((n) => n.key === targetHexKey)?.port ?? -1;
+      const destSeg =
+        plan.segmentsToAdd.find((s) => s.hexKey === dest) ??
+        destTile.rails[0];
+      if (destSeg && inwardPort !== -1) {
+        if (destSeg.portA === inwardPort || destSeg.portB === inwardPort) {
+          costScore += 500;
+        } else if (isStraightRailPair(destSeg.portA, destSeg.portB)) {
+          costScore -= 8;
+        }
+      }
+    }
+
     if (costScore < bestScore) {
       bestScore = costScore;
       best = { plan, fromHexKey: src, targetHexKey: dest };
