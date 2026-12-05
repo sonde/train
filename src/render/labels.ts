@@ -52,10 +52,11 @@ export class LabelOverlay {
     camera: THREE.Camera,
     morphT: number,
     dt: number,
-    options?: { highlightStops?: boolean; pickingStop?: boolean }
+    options?: { highlightStops?: boolean; pickingStop?: boolean; hideAll?: boolean }
   ): void {
     const highlightStops = Boolean(options?.highlightStops);
     const pickingStop = Boolean(options?.pickingStop);
+    const hideAll = Boolean(options?.hideAll);
 
     // Capture newly emitted cash / milestone events
     for (const ev of state.events) {
@@ -89,6 +90,7 @@ export class LabelOverlay {
     }
 
     this.container.replaceChildren();
+    if (hideAll) return;
 
     // 1. Town & Key Building Labels
     for (const bld of Object.values(state.buildings)) {

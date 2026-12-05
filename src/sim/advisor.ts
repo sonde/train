@@ -12,11 +12,13 @@ import {
   isBankMarketUnlocked,
 } from './economy';
 import { hexDistance, hexNeighbors } from './hex';
+import { isLocoUnlockedByHistory } from './history';
 import { canAffordCost, getNetworkStock } from './trackBuilder';
 import {
   BUILDING_SPECS,
   BuildingType,
   GameState,
+  LOCO_SPECS,
   LocoType,
   ResourceCost,
   WagonType,
@@ -554,19 +556,41 @@ export function getTrainBuildAdvice(
   if (check.ok) return null;
 
   const maxTownLv = getHighestTownLevel(state);
-  const locoSpec = {
-    tank_040: { req: 1 as const, label: '0-4-0 Tank Engine' },
-    american_440: { req: 2 as const, label: '4-4-0 American Mixed' },
-    freight_280: { req: 3 as const, label: '2-8-0 Mountain Freight' },
-    pacific_462: { req: 4 as const, label: '4-6-2 Pacific Express' },
-  }[locoType];
-
-  if (locoType === 'freight_280') {
-    if (!state.unlocked.freight280 && maxTownLv < 3) {
-      return getTownTierUnblockAdvice(state, 3, locoSpec.label);
+  const locoSpec = LOCO_SPECS[locoType];
+  const histUnlock = isLocoUnlockedByHistory(state, locoType, maxTownLv);
+  if (!histUnlock.ok) {
+    if (histUnlock.waitingForYear) {
+      const shortcuts: UnblockShortcut[] = [
+        {
+          id: `speed_4x_history_${locoType}`,
+          label: `Speed Up History (4x) → ${histUnlock.waitingForYear}`,
+          hint: `Calendar advances faster at 4x speed to unlock ${locoSpec.label}, or upgrade Millbrook to Lv 2.`,
+          kind: 'speed_boost',
+        },
+        {
+          id: `lines_tier_history_${locoType}`,
+          label: 'Open Freight Lines (L)',
+          hint: 'Deliver Coal, Iron & Timber to grow Millbrook to Lv 2 for an early Industrial Revolution unlock.',
+          kind: 'open_lines',
+        },
+      ];
+      if (locoType === 'rocket_1829' && !Object.values(state.buildings).some((b) => b.type === 'smelter')) {
+        const plot = findBestWorkshopPlot(state);
+        shortcuts.push({
+          id: 'build_smelter_rocket',
+          label: 'Build Ingot Smelter ($160 · 10Fe · 8T)',
+          hint: 'Required along with Town Lv 2 to unlock Rocket ahead of 1829.',
+          kind: 'build_at_plot',
+          hexKey: plot ?? state.buildings[state.railworksId]?.hexKey ?? '0,0',
+          buildingType: 'smelter',
+        });
+      }
+      return {
+        reason: histUnlock.reason ?? `Unlocks in ${histUnlock.waitingForYear}`,
+        shortcuts,
+      };
     }
-  } else if (maxTownLv < locoSpec.req) {
-    return getTownTierUnblockAdvice(state, locoSpec.req, locoSpec.label);
+    return getTownTierUnblockAdvice(state, locoSpec.requiredTownLevel, locoSpec.label);
   }
 
   if (wagonTypes.includes('boxcar') && maxTownLv < 2) {

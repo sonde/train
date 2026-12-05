@@ -41,6 +41,7 @@ import {
   upgradeTrain,
 } from '../sim/economy';
 import { GuideStep, evaluateGuide } from '../sim/guide';
+import { getGameDate, getNextHistoricalMilestone, isLocoUnlockedByHistory } from '../sim/history';
 import { hexNeighbors } from '../sim/hex';
 import { hasSavedGame } from '../sim/persistence';
 import {
@@ -65,6 +66,7 @@ import {
   RAIL_COSTS,
   ResourceCost,
   STEEL_UPGRADE_COST,
+  TrainState,
   WAGON_SPECS,
   WagonType,
 } from '../sim/types';
@@ -84,6 +86,8 @@ export interface HudCallbacks {
   getUndoLabel: () => string | null;
   onRecordUndo: (action: UndoAction) => void;
   onFollowTrain: (trainId: string | null) => void;
+  onCloseUpTrain: (trainId: string) => void;
+  onTrainLaunched: (trainId: string) => void;
   onFocusHex: (hexKey: string, closeZoom?: boolean) => void;
   onEnterCityView: (townId: string) => void;
   onExitCityView: () => void;
@@ -133,7 +137,7 @@ export class GameHud {
 
   // Train composer state
   private composeDepotId = '';
-  private composeLoco: LocoType = 'tank_040';
+  private composeLoco: LocoType = 'penydarren_1804';
   private composeWagons: WagonType[] = ['hopper', 'flatbed'];
   private composeLineId = '';
 
@@ -145,6 +149,7 @@ export class GameHud {
   private drawerEl: HTMLElement;
   private inspectorEl: HTMLElement;
   private tooltipEl: HTMLElement;
+  private rolloutBannerEl: HTMLElement;
   private toastStackEl: HTMLElement;
 
   private lastSeenEventId = 0;
@@ -181,6 +186,10 @@ export class GameHud {
     this.tooltipEl.className = 'drag-tooltip panel';
     this.tooltipEl.style.display = 'none';
 
+    this.rolloutBannerEl = document.createElement('div');
+    this.rolloutBannerEl.className = 'rollout-banner panel hud-interactive';
+    this.rolloutBannerEl.style.display = 'none';
+
     this.toastStackEl = document.createElement('div');
     this.toastStackEl.className = 'toast-stack';
 
@@ -191,11 +200,46 @@ export class GameHud {
       this.drawerEl,
       this.inspectorEl,
       this.dockEl,
+      this.rolloutBannerEl,
       this.tooltipEl,
       this.toastStackEl
     );
 
-    this.renderAll(0.20, false);
+    this.renderAll(0.24, false);
+  }
+
+  public showRolloutBanner(
+    train: TrainState | null,
+    onFollowCloseUp?: () => void,
+    onDismiss?: () => void
+  ): void {
+    if (!train) {
+      this.rolloutBannerEl.style.display = 'none';
+      this.rolloutBannerEl.innerHTML = '';
+      return;
+    }
+    const spec = LOCO_SPECS[train.locoType];
+    this.rolloutBannerEl.style.display = 'block';
+    this.rolloutBannerEl.innerHTML = `
+      <div class="row" style="margin-bottom:4px;">
+        <strong style="color:var(--accent-gold);font-size:14px;">🏛 Engine Works Rollout · ${spec.label}</strong>
+        <span class="muted">${spec.year}</span>
+      </div>
+      <div style="font-size:12px;margin-bottom:5px;">${spec.historicalBlurb}</div>
+      <div class="muted" style="font-size:11px;margin-bottom:8px;">
+        <strong>${train.name}</strong> · Max Speed ${spec.baseMaxSpeed.toFixed(2)} u/s · Tractive Power ${spec.tractivePower} · ${train.wagons.length} wagons
+      </div>
+      <div class="row" style="gap:6px;">
+        <button class="btn btn-primary" id="btn-rollout-closeup" style="flex:1;">👁 Railfan Close-Up Follow</button>
+        <button class="btn" id="btn-rollout-dismiss">Resume View (Esc)</button>
+      </div>
+    `;
+    this.rolloutBannerEl.querySelector('#btn-rollout-closeup')?.addEventListener('click', () => {
+      onFollowCloseUp?.();
+    });
+    this.rolloutBannerEl.querySelector('#btn-rollout-dismiss')?.addEventListener('click', () => {
+      onDismiss?.();
+    });
   }
 
   setState(state: GameState): void {
@@ -481,7 +525,19 @@ export class GameHud {
     const parts = Math.floor(stock.parts);
     const ms = this.state.milestones[this.state.activeMilestoneIndex];
     const msPct = ms ? Math.min(100, Math.round((ms.currentAmount / Math.max(1, ms.targetAmount)) * 100)) : 100;
-    const zoomLabel = zoomT > 0.6 ? '2D Atlas' : zoomT > 0.42 ? 'Morphing' : '3D Diorama';
+    const zoomLabel =
+      zoomT < 0.12
+        ? 'Railfan Close-Up'
+        : zoomT > 0.6
+          ? '2D Atlas'
+          : zoomT > 0.42
+            ? 'Morphing'
+            : '3D Diorama';
+    const dateInfo = getGameDate(this.state.time);
+    const nextHist = getNextHistoricalMilestone(this.state.time);
+    const dateTitle = nextHist
+      ? `${dateInfo.eraTitle} · Next historical era: ${nextHist.dateLabel} (${nextHist.title})`
+      : `${dateInfo.eraTitle} · Modern Steam Era`;
 
     if (!this.topBarEl.dataset.init) {
       this.topBarEl.dataset.init = '1';
@@ -496,6 +552,7 @@ export class GameHud {
           <div class="stock-item" title="Machined Parts (wheels, axles & boilers for building trains)"><span class="stock-label">Parts</span><span class="stock-val" id="hud-parts"></span></div>
           <div class="stock-item"><span class="stock-label">Water</span><span class="stock-val" id="hud-water"></span></div>
         </div>
+        <div class="panel date-pill hud-interactive" id="hud-date" title="${dateTitle}">📅 ${dateInfo.formatted}</div>
         <div class="panel milestone-pill hud-interactive" id="hud-milestone">
           <div>
             <div class="milestone-title" id="ms-title"></div>
@@ -592,6 +649,11 @@ export class GameHud {
     (this.topBarEl.querySelector('#hud-plates') as HTMLElement).textContent = `${plates}`;
     (this.topBarEl.querySelector('#hud-parts') as HTMLElement).textContent = `${parts}`;
     (this.topBarEl.querySelector('#hud-water') as HTMLElement).textContent = `${water}`;
+    const dateEl = this.topBarEl.querySelector('#hud-date') as HTMLElement | null;
+    if (dateEl) {
+      dateEl.textContent = `📅 ${dateInfo.formatted}`;
+      dateEl.title = dateTitle;
+    }
 
     if (ms) {
       (this.topBarEl.querySelector('#ms-title') as HTMLElement).textContent = `Milestone: ${ms.title}`;
@@ -1332,8 +1394,9 @@ export class GameHud {
       return;
     }
 
-    const cost = computeTrainComposeCost('tank_040', rec.wagons);
-    const res = buildTrainAtDepot(this.state, depotId, 'tank_040', [...rec.wagons], lineId);
+    const starterLoco: LocoType = 'penydarren_1804';
+    const cost = computeTrainComposeCost(starterLoco, rec.wagons);
+    const res = buildTrainAtDepot(this.state, depotId, starterLoco, [...rec.wagons], lineId);
     if (res.ok && res.train) {
       this.cb.onRecordUndo({
         kind: 'build_train',
@@ -1347,6 +1410,7 @@ export class GameHud {
       this.renderDrawer();
       this.renderDock();
       this.renderInspector();
+      this.cb.onTrainLaunched(res.train.id);
     } else if (res.reason) {
       this.pushToast(res.reason);
       this.renderDrawer();
@@ -1541,8 +1605,9 @@ export class GameHud {
           : hasWater
             ? ['tanker', 'tanker']
             : ['hopper', 'hopper'];
-        const cost = computeTrainComposeCost('tank_040', wagons);
-        const res = buildTrainAtDepot(this.state, this.findDispatchDepotId() ?? this.state.railworksId, 'tank_040', wagons, line.id);
+        const starterLoco: LocoType = 'penydarren_1804';
+        const cost = computeTrainComposeCost(starterLoco, wagons);
+        const res = buildTrainAtDepot(this.state, this.findDispatchDepotId() ?? this.state.railworksId, starterLoco, wagons, line.id);
         if (res.ok && res.train) {
           this.cb.onRecordUndo({
             kind: 'build_train',
@@ -1553,6 +1618,7 @@ export class GameHud {
           this.cb.onPlaySound('whistle');
           this.pushToast(`Launched ${res.train.name} on ${line.name}!`);
           this.renderDrawer();
+          this.cb.onTrainLaunched(res.train.id);
         } else if (res.reason) {
           this.pushToast(res.reason);
         }
@@ -1602,10 +1668,21 @@ export class GameHud {
     const trainAdvice = !buildCheck.ok
       ? getTrainBuildAdvice(this.state, this.composeDepotId, this.composeLoco, this.composeWagons)
       : null;
-    const amerLocked = maxTownLv < 2;
-    const heavyLocked = !this.state.unlocked.freight280 && maxTownLv < 3;
-    const pacificLocked = maxTownLv < 4;
     const boxcarLocked = maxTownLv < 2;
+    const earlyLocos: LocoType[] = ['penydarren_1804', 'locomotion_1825', 'rocket_1829'];
+    const laterLocos: LocoType[] = ['tank_040', 'american_440', 'freight_280', 'pacific_462'];
+    const renderLocoBtns = (list: LocoType[]) =>
+      list
+        .map((lt) => {
+          const sp = LOCO_SPECS[lt];
+          const unl = isLocoUnlockedByHistory(this.state, lt, maxTownLv);
+          const act = this.composeLoco === lt ? 'active' : '';
+          const lockedStyle = unl.ok ? '' : 'opacity:0.72;';
+          const title = unl.ok ? sp.historicalBlurb : unl.reason ?? sp.eraLabel;
+          return `<button class="btn ${act}" data-loco="${lt}" style="flex:1 1 45%;${lockedStyle}" title="${title}">${unl.ok ? '' : '🔒 '}${sp.label}</button>`;
+        })
+        .join('');
+    const selSpec = LOCO_SPECS[this.composeLoco];
 
     const trainsHtml = Object.values(this.state.trains)
       .map((t) => {
@@ -1631,6 +1708,7 @@ export class GameHud {
                 ${lines.map((l) => `<option value="${l.id}" ${t.lineId === l.id ? 'selected' : ''}>${l.name}</option>`).join('')}
               </select>
               <button class="btn" data-follow-train="${t.id}">Follow</button>
+              <button class="btn" data-closeup-train="${t.id}" title="Ultra-close Railfan view">👁</button>
               <button class="btn" data-inspect-train="${t.id}">Inspect</button>
             </div>
             ${isStalled ? `<button class="btn btn-danger" data-tow-train="${t.id}" style="width:100%;margin-top:6px;">Emergency Tow to Depot ($${towFee})</button>` : ''}
@@ -1663,11 +1741,16 @@ export class GameHud {
                  </select>
                </div>`
         }
+        <div class="muted" style="font-size:10px;margin-bottom:3px;color:var(--accent-gold);">Early Pioneers (1804–1829)</div>
+        <div class="row" style="margin-bottom:5px;flex-wrap:wrap;gap:4px;">
+          ${renderLocoBtns(earlyLocos)}
+        </div>
+        <div class="muted" style="font-size:10px;margin-bottom:3px;">Victorian &amp; Express Era</div>
         <div class="row" style="margin-bottom:6px;flex-wrap:wrap;gap:4px;">
-          <button class="btn ${this.composeLoco === 'tank_040' ? 'active' : ''}" data-loco="tank_040" style="flex:1 1 45%;">0-4-0 Tank</button>
-          <button class="btn ${this.composeLoco === 'american_440' ? 'active' : ''}" data-loco="american_440" style="flex:1 1 45%;${amerLocked ? 'opacity:0.72;' : ''}" title="${amerLocked ? 'Requires Town Lv 2 (Foundry Town)' : 'Fast mixed locomotive'}">${amerLocked ? '🔒 ' : ''}4-4-0 Mixed</button>
-          <button class="btn ${this.composeLoco === 'freight_280' ? 'active' : ''}" data-loco="freight_280" style="flex:1 1 45%;${heavyLocked ? 'opacity:0.72;' : ''}" title="${heavyLocked ? 'Requires Town Lv 3 (Steel City) or Milestone 2' : 'Heavy mountain freight'}">${heavyLocked ? '🔒 ' : ''}2-8-0 Freight</button>
-          <button class="btn ${this.composeLoco === 'pacific_462' ? 'active' : ''}" data-loco="pacific_462" style="flex:1 1 45%;${pacificLocked ? 'opacity:0.72;' : ''}" title="${pacificLocked ? 'Requires Town Lv 4 (Railway Metropolis)' : 'Express flagship'}">${pacificLocked ? '🔒 ' : ''}4-6-2 Pacific</button>
+          ${renderLocoBtns(laterLocos)}
+        </div>
+        <div class="muted" style="font-size:10px;padding:4px 6px;margin-bottom:6px;background:rgba(255,255,255,0.04);border-radius:5px;">
+          <strong>${selSpec.eraLabel}</strong> · Speed ${selSpec.baseMaxSpeed.toFixed(2)} u/s · Power ${selSpec.tractivePower}<br/>${selSpec.historicalBlurb}
         </div>
         <div class="row" style="margin-bottom:5px;flex-wrap:wrap;">
           <span class="muted" style="font-size:10px;">Presets:</span>
@@ -1761,6 +1844,7 @@ export class GameHud {
         this.cb.onPlaySound('whistle');
         this.pushToast(`Dispatched ${res.train.name}!`);
         this.renderFleetDrawer();
+        this.cb.onTrainLaunched(res.train.id);
       } else if (res.reason) {
         this.pushToast(res.reason);
       }
@@ -1780,6 +1864,11 @@ export class GameHud {
     this.drawerEl.querySelectorAll('[data-follow-train]').forEach((el) => {
       el.addEventListener('click', () => {
         this.cb.onFollowTrain((el as HTMLElement).dataset.followTrain!);
+      });
+    });
+    this.drawerEl.querySelectorAll('[data-closeup-train]').forEach((el) => {
+      el.addEventListener('click', () => {
+        this.cb.onCloseUpTrain((el as HTMLElement).dataset.closeupTrain!);
       });
     });
     this.drawerEl.querySelectorAll('[data-inspect-train]').forEach((el) => {
@@ -1839,6 +1928,7 @@ export class GameHud {
             ${lines.map((l) => `<option value="${l.id}" ${t.lineId === l.id ? 'selected' : ''}>${l.name}</option>`).join('')}
           </select>
           <button class="btn" id="insp-follow">Follow</button>
+          <button class="btn" id="insp-closeup" title="Ultra-close Railfan view">👁 Close-Up</button>
         </div>
 
         ${isStalled ? `<button class="btn btn-danger" id="insp-tow" style="width:100%;margin-bottom:8px;">Emergency Tow ($${towFee})</button>` : ''}
@@ -1863,6 +1953,7 @@ export class GameHud {
         this.renderInspector();
       });
       this.inspectorEl.querySelector('#insp-follow')!.addEventListener('click', () => this.cb.onFollowTrain(t.id));
+      this.inspectorEl.querySelector('#insp-closeup')!.addEventListener('click', () => this.cb.onCloseUpTrain(t.id));
       this.inspectorEl.querySelector('#insp-line')!.addEventListener('change', (e) => {
         const val = (e.target as HTMLSelectElement).value;
         t.lineId = val || null;
@@ -1916,9 +2007,10 @@ export class GameHud {
         const renderConnectedStopActions = (stopBld: Building, labelPrefix: string): string => {
           stopForDispatch = stopBld;
           const rec = getRecommendedStopRoute(this.state, stopBld);
-          const trainCost = computeTrainComposeCost('tank_040', rec.wagons);
+          const starterLoco: LocoType = 'penydarren_1804';
+          const trainCost = computeTrainComposeCost(starterLoco, rec.wagons);
           const depotId = this.findDispatchDepotId() ?? stopBld.id;
-          const trainCheck = canBuildTrain(this.state, depotId, 'tank_040', rec.wagons);
+          const trainCheck = canBuildTrain(this.state, depotId, starterLoco, rec.wagons);
           const matchingLines = allLines.filter((l) => l.stops.some((s) => s.buildingId === stopBld.id));
           const otherLines = allLines.filter((l) => !l.stops.some((s) => s.buildingId === stopBld.id));
 
@@ -1938,7 +2030,7 @@ export class GameHud {
                          ${trainCheck.ok ? `🚂 Create Route & Send Train (${this.formatCost(trainCost)})` : trainCheck.reason}
                        </button>`
                 }
-                ${!trainCheck.ok ? this.renderUnblockAdviceHtml(getTrainBuildAdvice(this.state, depotId, 'tank_040', rec.wagons), 'How to Launch Train') : ''}
+                ${!trainCheck.ok ? this.renderUnblockAdviceHtml(getTrainBuildAdvice(this.state, depotId, starterLoco, rec.wagons), 'How to Launch Train') : ''}
                 <button class="btn" id="btn-quick-line" style="width:100%;">+ Create Route Only</button>
                 ${
                   otherLines.length > 0
@@ -1971,7 +2063,7 @@ export class GameHud {
               <button class="btn ${idleTrains.length === 0 ? 'btn-primary' : ''}" id="btn-send-another-train" data-line-id="${primaryLine.id}" style="width:100%;margin-bottom:5px;" ${!trainCheck.ok ? 'disabled' : ''}>
                 ${trainCheck.ok ? `🚂 ${trainsOnLines.length === 0 ? 'Manufacture & Send Train' : 'Manufacture Extra Train'} (${this.formatCost(trainCost)})` : trainCheck.reason}
               </button>
-              ${!trainCheck.ok ? this.renderUnblockAdviceHtml(getTrainBuildAdvice(this.state, depotId, 'tank_040', rec.wagons), 'How to Launch Train') : ''}
+              ${!trainCheck.ok ? this.renderUnblockAdviceHtml(getTrainBuildAdvice(this.state, depotId, starterLoco, rec.wagons), 'How to Launch Train') : ''}
               <div class="row" style="gap:4px;">
                 <button class="btn" id="btn-open-lines" style="flex:1;">Edit Lines (L)</button>
                 ${otherLines.length > 0 ? `<button class="btn" id="btn-add-stop-toggle" style="flex:1;" data-line-id="${otherLines[0].id}">+ Add to ${otherLines[0].name}</button>` : ''}
@@ -2226,14 +2318,16 @@ export class GameHud {
           const needsFlatbed = line.stops.some((s) => s.cargoFilter === 'timber' || s.cargoFilter === 'ingots');
           const hasWater = line.stops.some((s) => s.cargoFilter === 'water');
           const wagons: WagonType[] = needsFlatbed ? ['flatbed', 'flatbed'] : hasWater ? ['tanker', 'tanker'] : ['hopper', 'hopper'];
-          const cost = computeTrainComposeCost('tank_040', wagons);
-          const res = buildTrainAtDepot(this.state, bld.id, 'tank_040', wagons, line.id);
+          const starterLoco: LocoType = 'penydarren_1804';
+          const cost = computeTrainComposeCost(starterLoco, wagons);
+          const res = buildTrainAtDepot(this.state, bld.id, starterLoco, wagons, line.id);
           if (res.ok && res.train) {
             this.cb.onRecordUndo({ kind: 'build_train', label: `Launch ${res.train.name}`, trainId: res.train.id, cost });
             this.cb.onPlaySound('whistle');
             this.pushToast(`Launched ${res.train.name} on ${line.name}!`);
             this.renderDrawer();
             this.renderInspector();
+            this.cb.onTrainLaunched(res.train.id);
           } else if (res.reason) {
             this.pushToast(res.reason);
           }

@@ -429,6 +429,7 @@ export function createNewGame(seed = 4207): GameState {
     guideCompletedSteps: [],
     loanBalance: 0,
     loanInterestTimer: 0,
+    unlockedHistoryMilestones: ['m_1804'],
     nextId,
   };
 }

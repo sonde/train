@@ -301,6 +301,14 @@ export class BuildingRenderer {
       shed.castShadow = true;
       g.add(shed);
 
+      const portal = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.23, 0.04), stoneMat);
+      portal.position.set(0, 0.12, -0.075);
+      g.add(portal);
+
+      const shedWin = new THREE.Mesh(new THREE.PlaneGeometry(0.14, 0.09), warmWinMat);
+      shedWin.position.set(0.24, 0.16, -0.078);
+      g.add(shedWin);
+
       const roof = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.72, 3), roofMat);
       roof.rotation.z = Math.PI / 2;
       roof.scale.set(0.65, 1, 1);

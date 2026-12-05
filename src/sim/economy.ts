@@ -1,4 +1,5 @@
 import { hexDistance, hexNeighbors, oppositePort } from './hex';
+import { isLocoUnlockedByHistory } from './history';
 import { canAffordCost, getIndustrialPoolBuildings, spendCost } from './trackBuilder';
 import {
   BUILDING_SPECS,
@@ -323,6 +324,7 @@ export function computeTrainComposeCost(locoType: LocoType, wagonTypes: WagonTyp
     cash: l.cash,
     iron: l.iron,
     timber: l.timber,
+    ingots: l.ingots ?? 0,
     plates: l.plates ?? 0,
     parts: l.parts ?? 0,
   };
@@ -331,6 +333,7 @@ export function computeTrainComposeCost(locoType: LocoType, wagonTypes: WagonTyp
     cost.cash += wc.cash;
     cost.iron += wc.iron;
     cost.timber += wc.timber;
+    cost.ingots = (cost.ingots ?? 0) + (wc.ingots ?? 0);
     cost.plates = (cost.plates ?? 0) + (wc.plates ?? 0);
     cost.parts = (cost.parts ?? 0) + (wc.parts ?? 0);
   }
@@ -344,17 +347,9 @@ export function canBuildTrain(
   wagonTypes: WagonType[]
 ): { ok: boolean; reason?: string } {
   const maxTownLv = getHighestTownLevel(state);
-  const locoSpec = LOCO_SPECS[locoType];
-
-  if (locoType === 'freight_280') {
-    if (!state.unlocked.freight280 && maxTownLv < 3) {
-      return { ok: false, reason: 'Requires Town Lv 3 (Steel City) or Milestone 2 to unlock 2-8-0 Freight' };
-    }
-  } else if (maxTownLv < locoSpec.requiredTownLevel) {
-    return {
-      ok: false,
-      reason: `Requires Town Lv ${locoSpec.requiredTownLevel} (${getTownTierInfo(locoSpec.requiredTownLevel).title}) to unlock ${locoSpec.label}`,
-    };
+  const histUnlock = isLocoUnlockedByHistory(state, locoType, maxTownLv);
+  if (!histUnlock.ok) {
+    return { ok: false, reason: histUnlock.reason };
   }
 
   for (const wt of wagonTypes) {
@@ -403,13 +398,19 @@ export function buildTrainAtDepot(
   const num = Object.keys(state.trains).length + 1;
   const id = `trn_${state.nextId++}`;
   const defaultTitle =
-    locoType === 'tank_040'
-      ? `No. ${num} Tank`
-      : locoType === 'american_440'
-        ? `No. ${num} American`
-        : locoType === 'pacific_462'
-          ? `No. ${num} Pacific`
-          : `No. ${num} Mogul`;
+    locoType === 'penydarren_1804'
+      ? `No. ${num} Pen-y-darren`
+      : locoType === 'locomotion_1825'
+        ? `No. ${num} Locomotion`
+        : locoType === 'rocket_1829'
+          ? `No. ${num} Rocket`
+          : locoType === 'tank_040'
+            ? `No. ${num} Tank`
+            : locoType === 'american_440'
+              ? `No. ${num} American`
+              : locoType === 'pacific_462'
+                ? `No. ${num} Pacific`
+                : `No. ${num} Mogul`;
   const train: TrainState = {
     id,
     name: customName ?? defaultTitle,

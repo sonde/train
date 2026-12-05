@@ -20,7 +20,14 @@ export type BuildingType =
   | 'machine_works'
   | 'town';
 
-export type LocoType = 'tank_040' | 'american_440' | 'freight_280' | 'pacific_462';
+export type LocoType =
+  | 'penydarren_1804'
+  | 'locomotion_1825'
+  | 'rocket_1829'
+  | 'tank_040'
+  | 'american_440'
+  | 'freight_280'
+  | 'pacific_462';
 
 export type WagonType = 'hopper' | 'flatbed' | 'boxcar' | 'tanker';
 
@@ -221,6 +228,7 @@ export interface GameState {
   guideCompletedSteps: string[];
   loanBalance: number;
   loanInterestTimer: number;
+  unlockedHistoryMilestones: string[];
   nextId: number;
 }
 
@@ -229,6 +237,9 @@ export const LOCO_SPECS: Record<
   {
     label: string;
     eraLabel: string;
+    year: number;
+    unlockYear: number;
+    historicalBlurb: string;
     requiredTownLevel: 1 | 2 | 3 | 4;
     hasTender: boolean;
     cost: ResourceCost;
@@ -241,9 +252,67 @@ export const LOCO_SPECS: Record<
     waterBurnRate: number;
   }
 > = {
+  penydarren_1804: {
+    label: '1804 Pen-y-darren',
+    eraLabel: '1804 · Trevithick Tramway Pioneer',
+    year: 1804,
+    unlockYear: 1804,
+    historicalBlurb:
+      'Feb 21, 1804 — Richard Trevithick’s high-pressure cast-iron engine with side flywheel & spur gears.',
+    requiredTownLevel: 1,
+    hasTender: false,
+    cost: { cash: 115, iron: 6, timber: 6, plates: 2, parts: 2 },
+    mass: 11,
+    tractivePower: 26,
+    baseMaxSpeed: 1.15,
+    baseCoal: 32,
+    baseWater: 46,
+    coalBurnRate: 0.34,
+    waterBurnRate: 0.52,
+  },
+  locomotion_1825: {
+    label: '1825 Locomotion No. 1',
+    eraLabel: '1825 · Stockton & Darlington',
+    year: 1825,
+    unlockYear: 1825,
+    historicalBlurb:
+      'Sep 27, 1825 — George & Robert Stephenson’s twin vertical-cylinder engine with overhead crosshead rods & coupling rods.',
+    requiredTownLevel: 1,
+    hasTender: true,
+    cost: { cash: 165, iron: 8, timber: 6, ingots: 2, plates: 3, parts: 3 },
+    mass: 15,
+    tractivePower: 38,
+    baseMaxSpeed: 1.42,
+    baseCoal: 48,
+    baseWater: 70,
+    coalBurnRate: 0.4,
+    waterBurnRate: 0.6,
+  },
+  rocket_1829: {
+    label: '1829 Stephenson’s Rocket',
+    eraLabel: '1829 · Rainhill Trials Winner',
+    year: 1829,
+    unlockYear: 1829,
+    historicalBlurb:
+      'Oct 1829 — Multi-tube boiler, blast pipe, canary-yellow livery & angled cylinders that defined modern steam.',
+    requiredTownLevel: 1,
+    hasTender: true,
+    cost: { cash: 230, iron: 8, timber: 6, ingots: 4, plates: 4, parts: 3 },
+    mass: 14,
+    tractivePower: 46,
+    baseMaxSpeed: 1.85,
+    baseCoal: 54,
+    baseWater: 78,
+    coalBurnRate: 0.44,
+    waterBurnRate: 0.64,
+  },
   tank_040: {
     label: '0-4-0 Tank Engine',
-    eraLabel: 'Era 1 · Starter Steam',
+    eraLabel: '1850 · Era 1 Starter Steam',
+    year: 1850,
+    unlockYear: 1804,
+    historicalBlurb:
+      'Compact side-tank industrial engine with crisp brass trim and enclosed cab.',
     requiredTownLevel: 1,
     hasTender: false,
     cost: { cash: 150, iron: 4, timber: 4, plates: 5, parts: 4 },
@@ -257,7 +326,11 @@ export const LOCO_SPECS: Record<
   },
   american_440: {
     label: '4-4-0 American Mixed',
-    eraLabel: 'Era 2 · Foundry Town (Lv 2)',
+    eraLabel: '1855 · Foundry Town (Lv 2)',
+    year: 1855,
+    unlockYear: 1855,
+    historicalBlurb:
+      'Classic 19th-century diamond-stack 4-4-0 passenger and fast-freight workhorse.',
     requiredTownLevel: 2,
     hasTender: true,
     cost: { cash: 360, iron: 8, timber: 6, plates: 10, parts: 8 },
@@ -271,7 +344,11 @@ export const LOCO_SPECS: Record<
   },
   freight_280: {
     label: '2-8-0 Mountain Freight',
-    eraLabel: 'Era 3 · Steel City (Lv 3)',
+    eraLabel: '1880 · Steel City (Lv 3)',
+    year: 1880,
+    unlockYear: 1880,
+    historicalBlurb:
+      'Heavy Consolidation 2-8-0 freight hauler built to conquer highland grades.',
     requiredTownLevel: 3,
     hasTender: true,
     cost: { cash: 520, iron: 12, timber: 8, plates: 16, parts: 12 },
@@ -285,7 +362,11 @@ export const LOCO_SPECS: Record<
   },
   pacific_462: {
     label: '4-6-2 Pacific Express',
-    eraLabel: 'Era 4 · Metropolis (Lv 4)',
+    eraLabel: '1901 · Metropolis (Lv 4)',
+    year: 1901,
+    unlockYear: 1901,
+    historicalBlurb:
+      'High-speed Victorian-turn express flagship built for continental trunk routes.',
     requiredTownLevel: 4,
     hasTender: true,
     cost: { cash: 760, iron: 16, timber: 8, plates: 24, parts: 18 },
@@ -294,7 +375,7 @@ export const LOCO_SPECS: Record<
     baseMaxSpeed: 2.35,
     baseCoal: 100,
     baseWater: 145,
-    coalBurnRate: 0.80,
+    coalBurnRate: 0.8,
     waterBurnRate: 1.15,
   },
 };

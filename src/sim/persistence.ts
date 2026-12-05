@@ -45,6 +45,9 @@ export function migrateGameState(state: GameState): GameState {
   if (typeof state.loanInterestTimer !== 'number') {
     state.loanInterestTimer = 0;
   }
+  if (!Array.isArray(state.unlockedHistoryMilestones)) {
+    state.unlockedHistoryMilestones = ['m_1804'];
+  }
   return state;
 }
 

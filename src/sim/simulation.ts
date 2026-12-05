@@ -1,4 +1,5 @@
 import { tickBankLoan, tickBuildingsProduction, tickVillageSpawning } from './economy';
+import { tickHistoricalMilestones } from './history';
 import { SignalIndex, buildSignalBlocks, computeBlockOccupancy } from './signaling';
 import { tickTrains } from './trains';
 import { GameState } from './types';
@@ -36,6 +37,7 @@ export class SimulationRunner {
 
     tickBuildingsProduction(state, dt);
     tickBankLoan(state, dt);
+    tickHistoricalMilestones(state);
     tickVillageSpawning(state);
     const occ = computeBlockOccupancy(state, this.signalIndex);
     tickTrains(state, dt, this.signalIndex, occ);

@@ -4,6 +4,7 @@ import { BuildingRenderer } from './render/buildingMesh';
 import { LabelOverlay } from './render/labels';
 import { SteamParticleSystem } from './render/particles';
 import { RailRenderer } from './render/railMesh';
+import { RolloutShowcase } from './render/rolloutShowcase';
 import { SceneManager } from './render/sceneManager';
 import { TerrainRenderer } from './render/terrainMesh';
 import { TrainRenderer } from './render/trainMesh';
@@ -55,14 +56,43 @@ const railRenderer = new RailRenderer();
 const buildingRenderer = new BuildingRenderer();
 const trainRenderer = new TrainRenderer();
 const steamParticles = new SteamParticleSystem();
+const rolloutShowcase = new RolloutShowcase();
 
 sceneMgr.scene.add(
   terrainRenderer.group,
   railRenderer.group,
   buildingRenderer.group,
   trainRenderer.group,
-  steamParticles.mesh
+  steamParticles.mesh,
+  rolloutShowcase.group
 );
+
+function startTrainRollout(trainId: string): void {
+  const train = state.trains[trainId];
+  if (!train) return;
+  const cars = getTrainCarTransforms(state, train);
+  const front = cars[0];
+  if (!front) return;
+  const camPose = rolloutShowcase.start(train, front);
+  if (hud.activeCityTownId) hud.setCityView(null);
+  hud.showRolloutBanner(
+    train,
+    () => {
+      rolloutShowcase.stop();
+      hud.showRolloutBanner(null);
+      sceneMgr.cameraCtrl.followTrainCloseUp(train.id);
+    },
+    () => {
+      rolloutShowcase.stop();
+      hud.showRolloutBanner(null);
+      sceneMgr.cameraCtrl.endShowcase();
+    }
+  );
+  sceneMgr.cameraCtrl.startShowcase(camPose.targetX, camPose.targetY, camPose.targetZ, camPose.yaw);
+  if (hud.activeDrawer === 'fleet' || hud.activeDrawer === 'lines') {
+    hud.toggleDrawer('none');
+  }
+}
 
 function isReshapableRailHex(hexKey: string | null): boolean {
   if (!hexKey) return false;
@@ -240,10 +270,23 @@ const hud = new GameHud(hudRoot, state, {
     triggerAutosave();
   },
   onFollowTrain: (trainId) => {
+    rolloutShowcase.stop();
+    hud.showRolloutBanner(null);
     sceneMgr.cameraCtrl.followTrainId = trainId;
     if (trainId) {
       sceneMgr.cameraCtrl.setZoomT(0.14);
     }
+  },
+  onCloseUpTrain: (trainId) => {
+    rolloutShowcase.stop();
+    hud.showRolloutBanner(null);
+    if (hud.activeDrawer === 'fleet' || hud.activeDrawer === 'lines') {
+      hud.toggleDrawer('none');
+    }
+    sceneMgr.cameraCtrl.followTrainCloseUp(trainId);
+  },
+  onTrainLaunched: (trainId) => {
+    startTrainRollout(trainId);
   },
   onFocusHex: (hexKey, closeZoom) => {
     if (hud.activeCityTownId) hud.setCityView(null);
@@ -761,6 +804,12 @@ window.addEventListener('keydown', (e) => {
     e.preventDefault();
     state.speedMultiplier = state.speedMultiplier === 0 ? 1 : 0;
   } else if (e.key === 'Escape') {
+    if (rolloutShowcase.isActive()) {
+      rolloutShowcase.stop();
+      sceneMgr.cameraCtrl.endShowcase();
+      hud.showRolloutBanner(null);
+      return;
+    }
     if (sceneMgr.cameraCtrl.isInCityView() || hud.activeCityTownId) {
       sceneMgr.cameraCtrl.exitCityView();
       hud.setCityView(null);
@@ -807,6 +856,9 @@ function frame(now: number): void {
       terrainRenderer.refreshResources(state);
       hud.renderHint();
       triggerAutosave();
+    } else if (ev.type === 'milestone') {
+      sound.playCashChime();
+      hud.renderDrawer();
     }
   }
   const completedSteps = claimCompletedStepRewards(state);
@@ -856,6 +908,25 @@ function frame(now: number): void {
     }
   }
 
+  // Construction Hall Rollout Showcase update
+  const rolloutRes = rolloutShowcase.update(dt);
+  if (rolloutRes) {
+    if (rolloutRes.finished) {
+      sceneMgr.cameraCtrl.endShowcase();
+      hud.showRolloutBanner(null);
+    } else if (!sceneMgr.cameraCtrl.isShowcaseActive()) {
+      rolloutShowcase.stop();
+      hud.showRolloutBanner(null);
+    } else {
+      sceneMgr.cameraCtrl.updateShowcaseTarget(
+        rolloutRes.targetX,
+        rolloutRes.targetY,
+        rolloutRes.targetZ,
+        rolloutRes.cameraYaw
+      );
+    }
+  }
+
   sceneMgr.cameraCtrl.update(dt);
   if (hud.activeCityTownId && !sceneMgr.cameraCtrl.isInCityView()) {
     hud.setCityView(null);
@@ -870,7 +941,10 @@ function frame(now: number): void {
   railRenderer.rebuildIfNeeded(state);
   railRenderer.update(morphT, showLinesOverlay);
   buildingRenderer.sync(state, morphT, dt);
-  const exhausts = trainRenderer.sync(state, morphT, timeSec);
+  const exhausts = trainRenderer.sync(state, morphT, timeSec, rolloutRes?.active ? rolloutRes : null);
+  if (rolloutRes?.extraSteamSource) {
+    exhausts.push(rolloutRes.extraSteamSource);
+  }
   steamParticles.update(dt, morphT, exhausts, state.speedMultiplier);
 
   // Sound chug
@@ -886,6 +960,7 @@ function frame(now: number): void {
   labels.update(state, sceneMgr.cameraCtrl.camera, morphT, dt, {
     highlightStops: showLinesOverlay,
     pickingStop: Boolean(hud.addingStopToLineId),
+    hideAll: rolloutShowcase.isActive() || sceneMgr.cameraCtrl.zoomT < 0.09,
   });
 
   // Live HUD refresh at ~8 Hz

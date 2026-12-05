@@ -17,8 +17,8 @@ export class CameraController {
   public target = new THREE.Vector3(0, 0.45, 0);
   public desiredTarget = new THREE.Vector3(0, 0.45, 0);
 
-  public zoomT = 0.20; // 0 = close 3D diorama, 1 = zoomed-out 2D topo atlas
-  public desiredZoomT = 0.20;
+  public zoomT = 0.24; // 0 = ultra-close Railfan view, 1 = zoomed-out 2D topo atlas
+  public desiredZoomT = 0.24;
 
   public yaw = -Math.PI * 0.22;
   public desiredYaw = -Math.PI * 0.22;
@@ -26,6 +26,9 @@ export class CameraController {
   public followTrainId: string | null = null;
   public cityViewHexKey: string | null = null;
   private cityBlend = 0;
+
+  private showcaseActive = false;
+  private showcaseBlend = 0;
 
   private keys = new Set<string>();
   private isPanning = false;
@@ -38,7 +41,7 @@ export class CameraController {
   private lastPointerY = 0;
 
   constructor(aspect: number) {
-    this.camera = new THREE.PerspectiveCamera(44, aspect, 0.2, 220);
+    this.camera = new THREE.PerspectiveCamera(44, aspect, 0.06, 220);
     this.applyImmediate();
   }
 
@@ -53,11 +56,46 @@ export class CameraController {
 
   setZoomT(value: number): void {
     this.cityViewHexKey = null;
+    this.showcaseActive = false;
     this.desiredZoomT = Math.max(0, Math.min(1, value));
   }
 
   isInCityView(): boolean {
     return Boolean(this.cityViewHexKey);
+  }
+
+  isShowcaseActive(): boolean {
+    return this.showcaseActive;
+  }
+
+  startShowcase(x: number, y: number, z: number, yaw: number): void {
+    this.followTrainId = null;
+    this.cityViewHexKey = null;
+    this.showcaseActive = true;
+    this.desiredYaw = yaw;
+    this.desiredTarget.set(x, y, z);
+  }
+
+  updateShowcaseTarget(x: number, y: number, z: number, yaw?: number): void {
+    if (!this.showcaseActive) return;
+    this.desiredTarget.set(x, y, z);
+    if (yaw !== undefined) {
+      this.desiredYaw = yaw;
+    }
+  }
+
+  endShowcase(nextZoomT = 0.22): void {
+    if (!this.showcaseActive) return;
+    this.showcaseActive = false;
+    this.desiredZoomT = nextZoomT;
+    this.zoomT = nextZoomT;
+  }
+
+  followTrainCloseUp(trainId: string): void {
+    this.showcaseActive = false;
+    this.cityViewHexKey = null;
+    this.followTrainId = trainId;
+    this.desiredZoomT = 0.02;
   }
 
   private computeSafeTargetOffset(
@@ -98,16 +136,32 @@ export class CameraController {
     }
   }
 
+  private computeCameraPose(zoomT: number): { dist: number; pitchDeg: number; fov: number } {
+    if (zoomT < 0.14) {
+      const u = zoomT / 0.14;
+      return {
+        dist: THREE.MathUtils.lerp(1.12, 3.4, u),
+        pitchDeg: THREE.MathUtils.lerp(15, 27, u),
+        fov: THREE.MathUtils.lerp(38, 45, u),
+      };
+    }
+    const v = (zoomT - 0.14) / 0.86;
+    return {
+      dist: THREE.MathUtils.lerp(3.4, 44, Math.pow(v, 1.35)),
+      pitchDeg: THREE.MathUtils.lerp(27, 86, smoothstep(0.05, 0.92, v)),
+      fov: THREE.MathUtils.lerp(45, 24, smoothstep(0.14, 0.95, v)),
+    };
+  }
+
   focusOn(x: number, y: number, z: number, closeZoom = false, insets?: ViewportInsets): void {
     this.followTrainId = null;
     this.cityViewHexKey = null;
+    this.showcaseActive = false;
     const nextZoomT = closeZoom && this.desiredZoomT > 0.24 ? 0.18 : this.desiredZoomT;
     if (closeZoom && this.desiredZoomT > 0.24) {
       this.desiredZoomT = 0.18;
     }
-    const dist = THREE.MathUtils.lerp(4.4, 44, Math.pow(nextZoomT, 1.35));
-    const pitchDeg = THREE.MathUtils.lerp(28, 86, smoothstep(0.16, 0.92, nextZoomT));
-    const fov = THREE.MathUtils.lerp(46, 24, smoothstep(0.25, 0.95, nextZoomT));
+    const { dist, pitchDeg, fov } = this.computeCameraPose(nextZoomT);
     const off = this.computeSafeTargetOffset(dist, pitchDeg, fov, insets);
     this.desiredTarget.set(x + off.dx, y, z + off.dz);
   }
@@ -131,13 +185,15 @@ export class CameraController {
         const rightZ = -Math.sin(this.yaw);
         this.followTrainId = null;
         this.cityViewHexKey = null;
+        this.showcaseActive = false;
         this.desiredTarget.x += (rightX * e.deltaX - forwardX * e.deltaY) * panScale;
         this.desiredTarget.z += (rightZ * e.deltaX - forwardZ * e.deltaY) * panScale;
       } else {
         if (this.cityViewHexKey && e.deltaY > 12) {
           this.cityViewHexKey = null;
-          this.desiredZoomT = 0.20;
+          this.desiredZoomT = 0.24;
         }
+        this.showcaseActive = false;
         const mult = e.ctrlKey ? 0.004 : 0.00085;
         this.desiredZoomT = Math.max(0, Math.min(1, this.desiredZoomT + e.deltaY * mult));
       }
@@ -175,11 +231,13 @@ export class CameraController {
           this.didLeftPanDrag = true;
           this.followTrainId = null;
           this.cityViewHexKey = null;
+          this.showcaseActive = false;
         }
       }
 
       if (this.isPanning) {
         this.cityViewHexKey = null;
+        this.showcaseActive = false;
         const panScale = 0.015 + this.zoomT * 0.055;
         const forwardX = -Math.sin(this.yaw);
         const forwardZ = -Math.cos(this.yaw);
@@ -251,6 +309,7 @@ export class CameraController {
     if (moved) {
       this.followTrainId = null;
       this.cityViewHexKey = null;
+      this.showcaseActive = false;
     }
 
     if (this.keys.has('KeyQ')) {
@@ -271,17 +330,23 @@ export class CameraController {
     this.yaw += (this.desiredYaw - this.yaw) * damp;
     const cityTarget = this.cityViewHexKey ? 1 : 0;
     this.cityBlend += (cityTarget - this.cityBlend) * damp;
+    const showcaseTarget = this.showcaseActive ? 1 : 0;
+    this.showcaseBlend += (showcaseTarget - this.showcaseBlend) * damp;
 
     this.applyImmediate();
   }
 
   private applyImmediate(): void {
-    const baseDist = THREE.MathUtils.lerp(4.4, 44, Math.pow(this.zoomT, 1.35));
-    const basePitch = THREE.MathUtils.lerp(28, 86, smoothstep(0.16, 0.92, this.zoomT));
-    const baseFov = THREE.MathUtils.lerp(46, 24, smoothstep(0.25, 0.95, this.zoomT));
-    const dist = THREE.MathUtils.lerp(baseDist, 4.3, this.cityBlend);
-    const pitchDeg = THREE.MathUtils.lerp(basePitch, 27, this.cityBlend);
-    const fov = THREE.MathUtils.lerp(baseFov, 45, this.cityBlend);
+    const pose = this.computeCameraPose(this.zoomT);
+    let dist = THREE.MathUtils.lerp(pose.dist, 4.3, this.cityBlend);
+    let pitchDeg = THREE.MathUtils.lerp(pose.pitchDeg, 27, this.cityBlend);
+    let fov = THREE.MathUtils.lerp(pose.fov, 45, this.cityBlend);
+
+    if (this.showcaseBlend > 0.001) {
+      dist = THREE.MathUtils.lerp(dist, 1.32, this.showcaseBlend);
+      pitchDeg = THREE.MathUtils.lerp(pitchDeg, 15, this.showcaseBlend);
+      fov = THREE.MathUtils.lerp(fov, 37, this.showcaseBlend);
+    }
     const pitch = THREE.MathUtils.degToRad(pitchDeg);
 
     if (Math.abs(this.camera.fov - fov) > 0.05) {
