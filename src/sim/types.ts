@@ -229,6 +229,10 @@ export interface GameState {
   loanBalance: number;
   loanInterestTimer: number;
   unlockedHistoryMilestones: string[];
+  currentEraIndex: number;
+  highestDateUtcMs: number;
+  introCompleted: boolean;
+  lastSavedAtMs: number;
   nextId: number;
 }
 

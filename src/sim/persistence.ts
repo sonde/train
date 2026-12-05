@@ -46,7 +46,20 @@ export function migrateGameState(state: GameState): GameState {
     state.loanInterestTimer = 0;
   }
   if (!Array.isArray(state.unlockedHistoryMilestones)) {
-    state.unlockedHistoryMilestones = ['m_1804'];
+    state.unlockedHistoryMilestones = ['era_1804'];
+  }
+  if (typeof state.currentEraIndex !== 'number') {
+    state.currentEraIndex = 0;
+  }
+  if (typeof state.highestDateUtcMs !== 'number') {
+    state.highestDateUtcMs = Date.UTC(1804, 1, 21);
+  }
+  if (typeof state.introCompleted !== 'boolean') {
+    // Existing saved games skip the first-time newspaper intro
+    state.introCompleted = true;
+  }
+  if (typeof state.lastSavedAtMs !== 'number') {
+    state.lastSavedAtMs = 0;
   }
   return state;
 }
@@ -66,6 +79,7 @@ export function deserializeGame(json: string): GameState | null {
 export function saveGame(state: GameState): boolean {
   try {
     if (typeof localStorage === 'undefined') return false;
+    state.lastSavedAtMs = Date.now();
     localStorage.setItem(SAVE_STORAGE_KEY, serializeGame(state));
     return true;
   } catch {

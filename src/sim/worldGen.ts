@@ -429,7 +429,11 @@ export function createNewGame(seed = 4207): GameState {
     guideCompletedSteps: [],
     loanBalance: 0,
     loanInterestTimer: 0,
-    unlockedHistoryMilestones: ['m_1804'],
+    unlockedHistoryMilestones: ['era_1804'],
+    currentEraIndex: 0,
+    highestDateUtcMs: Date.UTC(1804, 1, 21),
+    introCompleted: false,
+    lastSavedAtMs: 0,
     nextId,
   };
 }

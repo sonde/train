@@ -1,17 +1,25 @@
 import * as THREE from 'three';
 import { LocoExhaustSource } from './trainMesh';
 import {
+  getBallastTexture,
   getBrickTexture,
   getSlateRoofTexture,
   getStoneMasonryTexture,
   getWarmWindowTexture,
   getWoodPlankTexture,
 } from './textures';
-import { TrainState } from '../sim/types';
+import { LocoType, TrainState } from '../sim/types';
+
+export interface StandaloneShowcaseModel {
+  root: THREE.Group;
+  animate: (wheelAngle: number) => void;
+  stackWorldPos: (out: THREE.Vector3) => void;
+}
 
 export interface RolloutUpdateResult {
   active: boolean;
   finished: boolean;
+  isStandalone: boolean;
   trainId: string;
   offsetAlongTrack: number;
   extraWheelAngle: number;
@@ -23,20 +31,24 @@ export interface RolloutUpdateResult {
 }
 
 /**
- * Renders a detailed 1800s brick & timber Engine Construction Hall around a newly launched locomotive,
- * swings open its oak double doors, rolls the locomotive out onto the main line, and guides the camera.
+ * Renders a detailed 1800s brick & timber Engine Construction Hall around a newly unveiled or launched
+ * locomotive, swings open its oak double doors, rolls the locomotive onto open track, and guides the camera.
  */
 export class RolloutShowcase {
   public readonly group = new THREE.Group();
   private hallRoot: THREE.Group;
+  private standaloneTrackGroup: THREE.Group;
+  private showcaseModelSlot: THREE.Group;
   private leftDoorPivot: THREE.Group;
   private rightDoorPivot: THREE.Group;
   private doorLamp: THREE.PointLight;
 
   private active = false;
+  private standaloneMode = false;
+  private standaloneModel: StandaloneShowcaseModel | null = null;
   private trainId = '';
   private elapsed = 0;
-  private readonly duration = 5.6;
+  private readonly duration = 6.2;
 
   private anchorX = 0;
   private anchorY = 0;
@@ -45,23 +57,30 @@ export class RolloutShowcase {
   private fwdY = 0;
   private fwdZ = 0;
   private baseYaw = 0;
+  private openSideSign = 1;
+  private tempStackPos = new THREE.Vector3();
 
   constructor() {
     this.group.visible = false;
     this.hallRoot = new THREE.Group();
+    this.standaloneTrackGroup = new THREE.Group();
+    this.standaloneTrackGroup.visible = false;
+    this.showcaseModelSlot = new THREE.Group();
 
     const brickTex = getBrickTexture();
     const woodTex = getWoodPlankTexture();
     const slateTex = getSlateRoofTexture();
     const stoneTex = getStoneMasonryTexture();
+    const ballastTex = getBallastTexture();
     const winTex = getWarmWindowTexture();
 
     const brickMat = new THREE.MeshStandardMaterial({ color: '#ffffff', map: brickTex, roughness: 0.8 });
     const stoneMat = new THREE.MeshStandardMaterial({ color: '#ffffff', map: stoneTex, roughness: 0.88 });
     const oakMat = new THREE.MeshStandardMaterial({ color: '#eed7bd', map: woodTex, roughness: 0.84 });
     const slateMat = new THREE.MeshStandardMaterial({ color: '#ffffff', map: slateTex, roughness: 0.76 });
-    const ironMat = new THREE.MeshStandardMaterial({ color: '#454b52', metalness: 0.5, roughness: 0.44 });
+    const ironMat = new THREE.MeshStandardMaterial({ color: '#505862', metalness: 0.5, roughness: 0.42 });
     const brassMat = new THREE.MeshStandardMaterial({ color: '#e5b852', metalness: 0.82, roughness: 0.24 });
+    const ballastMat = new THREE.MeshStandardMaterial({ color: '#ece6db', map: ballastTex, roughness: 0.92 });
     const winMat = new THREE.MeshStandardMaterial({
       color: '#ffd88a',
       map: winTex,
@@ -71,32 +90,50 @@ export class RolloutShowcase {
       roughness: 0.3,
     });
 
-    // Hall spans along local Z from z = -0.68 to z = +0.02 (doors open toward +Z!)
-    const centerZ = -0.34;
-    const hallLen = 0.68;
-    const wallH = 0.34;
+    // Temporary demo railway track bed for standalone historical unveilings (before player builds stations)
+    const ballast = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.018, 1.35), ballastMat);
+    ballast.position.set(0, 0.004, -0.1);
+    ballast.receiveShadow = true;
+    this.standaloneTrackGroup.add(ballast);
+    for (let z = -0.68; z <= 0.52; z += 0.1) {
+      const sl = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.022, 0.055), oakMat);
+      sl.position.set(0, 0.012, z);
+      this.standaloneTrackGroup.add(sl);
+    }
+    for (const rx of [-0.072, 0.072]) {
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.024, 1.32), ironMat);
+      rail.position.set(rx, 0.024, -0.1);
+      this.standaloneTrackGroup.add(rail);
+    }
+    this.hallRoot.add(this.standaloneTrackGroup);
+    this.hallRoot.add(this.showcaseModelSlot);
 
-    // Stone plinth apron either side of track
+    // Hall spans along local Z from z = -0.72 to z = +0.02 (doors open toward +Z!)
+    const centerZ = -0.35;
+    const hallLen = 0.72;
+    const wallH = 0.34;
+    const wallTopY = 0.37;
+
+    // Stone plinth apron & brick pilasters on either side of track
     for (const side of [-1, 1]) {
       const plinth = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.04, hallLen + 0.06), stoneMat);
       plinth.position.set(side * 0.24, 0.02, centerZ);
       plinth.receiveShadow = true;
       this.hallRoot.add(plinth);
 
-      // Brick side walls with recessed glowing arched windows & pilasters
       const wall = new THREE.Mesh(new THREE.BoxGeometry(0.08, wallH, hallLen), brickMat);
       wall.position.set(side * 0.24, wallH * 0.5 + 0.03, centerZ);
       wall.castShadow = true;
       wall.receiveShadow = true;
       this.hallRoot.add(wall);
 
-      for (const wz of [-0.52, -0.34, -0.16]) {
+      for (const wz of [-0.56, -0.35, -0.14]) {
         const pilaster = new THREE.Mesh(new THREE.BoxGeometry(0.095, wallH + 0.02, 0.045), stoneMat);
         pilaster.position.set(side * 0.24, wallH * 0.5 + 0.03, wz);
         this.hallRoot.add(pilaster);
       }
 
-      for (const wz of [-0.43, -0.25]) {
+      for (const wz of [-0.46, -0.25]) {
         const win = new THREE.Mesh(new THREE.PlaneGeometry(0.09, 0.14), winMat);
         win.position.set(side * 0.283, 0.22, wz);
         win.rotation.y = side > 0 ? Math.PI / 2 : -Math.PI / 2;
@@ -104,44 +141,64 @@ export class RolloutShowcase {
       }
     }
 
-    // Back brick wall closing the rear of the Construction Hall (z = -0.68)
-    const backWall = new THREE.Mesh(new THREE.BoxGeometry(0.56, wallH + 0.04, 0.07), brickMat);
-    backWall.position.set(0, wallH * 0.5 + 0.03, -0.68);
+    // Back brick wall
+    const backWall = new THREE.Mesh(new THREE.BoxGeometry(0.56, wallH + 0.03, 0.06), brickMat);
+    backWall.position.set(0, wallH * 0.5 + 0.03, -0.71);
     backWall.castShadow = true;
     this.hallRoot.add(backWall);
 
-    // Front portal header & stone keystone beam above the double doors (z = 0.0)
+    // Front stone piers & lintel above double doors
     for (const side of [-1, 1]) {
-      const pier = new THREE.Mesh(new THREE.BoxGeometry(0.085, wallH, 0.08), stoneMat);
+      const pier = new THREE.Mesh(new THREE.BoxGeometry(0.085, wallH, 0.075), stoneMat);
       pier.position.set(side * 0.23, wallH * 0.5 + 0.03, 0.0);
       this.hallRoot.add(pier);
     }
-    const lintel = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.095, 0.08), stoneMat);
+    const lintel = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.085, 0.075), stoneMat);
     lintel.position.set(0, 0.34, 0.0);
     lintel.castShadow = true;
     this.hallRoot.add(lintel);
 
-    const plaque = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.042, 0.09), brassMat);
+    const plaque = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.042, 0.085), brassMat);
     plaque.position.set(0, 0.345, 0.004);
     this.hallRoot.add(plaque);
 
-    // Gable roof + skylight lantern + wrought-iron smoke cupola
-    const roof = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, hallLen + 0.06, 3), slateMat);
-    roof.rotation.x = Math.PI / 2;
-    roof.scale.set(0.95, 0.56, 1);
-    roof.position.set(0, 0.45, centerZ);
-    roof.castShadow = true;
-    this.hallRoot.add(roof);
+    // Cleanly constructed pitched slate roof (two tilted panels + ridge + gable triangles — never sideways 3-cylinders!)
+    const ridgeH = 0.16;
+    const halfSpan = 0.295;
+    const slopeLen = Math.hypot(halfSpan, ridgeH) + 0.03;
+    const tilt = Math.atan2(ridgeH, halfSpan);
+    for (const s of [-1, 1]) {
+      const slope = new THREE.Mesh(new THREE.BoxGeometry(slopeLen, 0.026, hallLen + 0.08), slateMat);
+      slope.position.set(s * halfSpan * 0.5, wallTopY + ridgeH * 0.5, centerZ);
+      slope.rotation.z = -s * tilt;
+      slope.castShadow = true;
+      this.hallRoot.add(slope);
+    }
+    const ridge = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.03, hallLen + 0.09), ironMat);
+    ridge.position.set(0, wallTopY + ridgeH, centerZ);
+    this.hallRoot.add(ridge);
 
-    const skylight = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.07, 0.34), winMat);
-    skylight.position.set(0, 0.54, centerZ);
+    const gableShape = new THREE.Shape();
+    gableShape.moveTo(-halfSpan + 0.02, 0);
+    gableShape.lineTo(halfSpan - 0.02, 0);
+    gableShape.lineTo(0, ridgeH - 0.006);
+    gableShape.closePath();
+    const gableGeo = new THREE.ExtrudeGeometry(gableShape, { depth: 0.035, bevelEnabled: false });
+    for (const gz of [-0.71, -0.015]) {
+      const gable = new THREE.Mesh(gableGeo, brickMat);
+      gable.position.set(0, wallTopY - 0.005, gz);
+      this.hallRoot.add(gable);
+    }
+
+    const skylight = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.06, 0.34), winMat);
+    skylight.position.set(0, wallTopY + ridgeH - 0.01, centerZ);
     this.hallRoot.add(skylight);
 
-    const roofVent = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.04, 0.14, 10), ironMat);
-    roofVent.position.set(0, 0.61, -0.45);
+    const roofVent = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.038, 0.14, 10), ironMat);
+    roofVent.position.set(0, wallTopY + ridgeH + 0.06, -0.52);
     this.hallRoot.add(roofVent);
 
-    // Hinged timber double doors opening outward around local X = ±0.185 at Z = +0.02
+    // Hinged timber double doors opening outward around local X = ±0.185 at Z = +0.025
     this.leftDoorPivot = new THREE.Group();
     this.leftDoorPivot.position.set(-0.182, 0.03, 0.025);
     const lDoor = new THREE.Mesh(new THREE.BoxGeometry(0.182, 0.27, 0.022), oakMat);
@@ -163,8 +220,8 @@ export class RolloutShowcase {
     this.hallRoot.add(this.rightDoorPivot);
 
     // Warm foundry interior glow
-    this.doorLamp = new THREE.PointLight('#ff9d3b', 1.4, 2.2);
-    this.doorLamp.position.set(0, 0.25, -0.22);
+    this.doorLamp = new THREE.PointLight('#ffaa4a', 1.6, 2.5);
+    this.doorLamp.position.set(0, 0.25, -0.2);
     this.hallRoot.add(this.doorLamp);
 
     this.group.add(this.hallRoot);
@@ -174,13 +231,12 @@ export class RolloutShowcase {
     return this.active;
   }
 
-  start(
-    train: TrainState,
-    spawnPos: { x: number; y: number; z: number; tx: number; ty: number; tz: number }
+  private setupAnchor(
+    spawnPos: { x: number; y: number; z: number; tx: number; ty: number; tz: number },
+    openSideSign: 1 | -1
   ): { yaw: number; targetX: number; targetY: number; targetZ: number } {
-    this.active = true;
-    this.trainId = train.id;
     this.elapsed = 0;
+    this.openSideSign = openSideSign;
 
     const fl = Math.hypot(spawnPos.tx, spawnPos.ty, spawnPos.tz) || 1;
     this.fwdX = spawnPos.tx / fl;
@@ -190,7 +246,6 @@ export class RolloutShowcase {
     this.anchorY = spawnPos.y;
     this.anchorZ = spawnPos.z;
 
-    // Orient Construction Hall so local +Z points along track forward
     this.hallRoot.position.set(spawnPos.x, spawnPos.y + 0.01, spawnPos.z);
     const look = new THREE.Vector3(spawnPos.x + this.fwdX, spawnPos.y + 0.01 + this.fwdY, spawnPos.z + this.fwdZ);
     this.hallRoot.lookAt(look);
@@ -198,21 +253,55 @@ export class RolloutShowcase {
     this.rightDoorPivot.rotation.y = 0;
     this.group.visible = true;
 
-    // Position camera at a flattering front-right 3/4 trackside angle (~38 deg off nose)
     const fwdAngle = Math.atan2(this.fwdX, this.fwdZ);
-    this.baseYaw = fwdAngle + 0.68;
+    // Position camera cleanly on the OPEN side (avoiding any station structure on the opposite side)
+    this.baseYaw = fwdAngle + openSideSign * 0.72;
 
     return {
       yaw: this.baseYaw,
-      targetX: spawnPos.x + this.fwdX * -0.1,
-      targetY: spawnPos.y + 0.14,
-      targetZ: spawnPos.z + this.fwdZ * -0.1,
+      targetX: spawnPos.x + this.fwdX * 0.06,
+      targetY: spawnPos.y + 0.15,
+      targetZ: spawnPos.z + this.fwdZ * 0.06,
     };
+  }
+
+  startForTrain(
+    train: TrainState,
+    spawnPos: { x: number; y: number; z: number; tx: number; ty: number; tz: number },
+    openSideSign: 1 | -1 = 1
+  ): { yaw: number; targetX: number; targetY: number; targetZ: number } {
+    this.stop();
+    this.active = true;
+    this.standaloneMode = false;
+    this.trainId = train.id;
+    this.standaloneTrackGroup.visible = false;
+    return this.setupAnchor(spawnPos, openSideSign);
+  }
+
+  startStandalone(
+    _locoType: LocoType,
+    model: StandaloneShowcaseModel,
+    anchorPos: { x: number; y: number; z: number; tx: number; ty: number; tz: number }
+  ): { yaw: number; targetX: number; targetY: number; targetZ: number } {
+    this.stop();
+    this.active = true;
+    this.standaloneMode = true;
+    this.trainId = 'standalone_unveiling';
+    this.standaloneModel = model;
+    this.standaloneTrackGroup.visible = true;
+    this.showcaseModelSlot.clear();
+    model.root.position.set(0, 0.024, -0.44);
+    this.showcaseModelSlot.add(model.root);
+    return this.setupAnchor(anchorPos, -1);
   }
 
   stop(): void {
     this.active = false;
+    this.standaloneMode = false;
     this.trainId = '';
+    this.standaloneModel = null;
+    this.standaloneTrackGroup.visible = false;
+    this.showcaseModelSlot.clear();
     this.group.visible = false;
   }
 
@@ -221,51 +310,61 @@ export class RolloutShowcase {
     this.elapsed += dt;
     if (this.elapsed >= this.duration) {
       const finishedTrainId = this.trainId;
+      const wasStandalone = this.standaloneMode;
       this.stop();
       return {
         active: false,
         finished: true,
+        isStandalone: wasStandalone,
         trainId: finishedTrainId,
         offsetAlongTrack: 0,
         extraWheelAngle: 0,
         targetX: this.anchorX,
-        targetY: this.anchorY + 0.14,
+        targetY: this.anchorY + 0.15,
         targetZ: this.anchorZ,
         cameraYaw: this.baseYaw,
       };
     }
 
-    // 1. Swing doors open smoothly between 0.1s and 1.15s
+    // 1. Swing oak double doors wide open (0.1s..1.15s)
     const doorT = Math.max(0, Math.min(1, (this.elapsed - 0.1) / 1.05));
     const doorSmooth = doorT * doorT * (3 - 2 * doorT);
-    const openAngle = doorSmooth * (Math.PI * 0.58);
+    const openAngle = doorSmooth * (Math.PI * 0.6);
     this.leftDoorPivot.rotation.y = -openAngle;
     this.rightDoorPivot.rotation.y = openAngle;
 
-    // 2. Roll locomotive smoothly out from inside the hall (-0.42 -> 0) between 0.7s and 4.6s
-    const rollT = Math.max(0, Math.min(1, (this.elapsed - 0.7) / 3.9));
+    // 2. Roll locomotive completely out past hall portal onto open track (0.65s..4.85s)
+    const rollT = Math.max(0, Math.min(1, (this.elapsed - 0.65) / 4.2));
     const rollSmooth = rollT * rollT * (3 - 2 * rollT);
-    const offset = -0.42 * (1 - rollSmooth);
-    const extraWheelAngle = rollSmooth * 18;
+    const startOffset = -0.45;
+    const endOffset = this.standaloneMode ? 0.22 : 0.14;
+    const offset = startOffset + (endOffset - startOffset) * rollSmooth;
+    const extraWheelAngle = rollSmooth * 22;
 
-    const curX = this.anchorX + this.fwdX * offset * 0.6;
-    const curY = this.anchorY + 0.14 + this.fwdY * offset * 0.6;
-    const curZ = this.anchorZ + this.fwdZ * offset * 0.6;
-    const cameraYaw = this.baseYaw - rollSmooth * 0.28;
+    if (this.standaloneMode && this.standaloneModel) {
+      this.standaloneModel.root.position.set(0, 0.024, offset);
+      this.standaloneModel.animate(extraWheelAngle);
+      this.standaloneModel.stackWorldPos(this.tempStackPos);
+    }
 
-    return {
-      active: true,
-      finished: false,
-      trainId: this.trainId,
-      offsetAlongTrack: offset,
-      extraWheelAngle,
-      targetX: curX,
-      targetY: curY,
-      targetZ: curZ,
-      cameraYaw,
-      extraSteamSource:
-        rollT > 0.05 && rollT < 0.95
+    const focusOffset = offset * 0.78;
+    const curX = this.anchorX + this.fwdX * focusOffset;
+    const curY = this.anchorY + 0.15 + this.fwdY * focusOffset;
+    const curZ = this.anchorZ + this.fwdZ * focusOffset;
+    const cameraYaw = this.baseYaw - this.openSideSign * rollSmooth * 0.34;
+
+    const steamSource: LocoExhaustSource | undefined =
+      rollT > 0.04 && rollT < 0.98
+        ? this.standaloneMode && this.standaloneModel
           ? {
+              trainId: this.trainId,
+              x: this.tempStackPos.x,
+              y: this.tempStackPos.y,
+              z: this.tempStackPos.z,
+              speed: 0.85,
+              effort: 0.72,
+            }
+          : {
               trainId: this.trainId,
               x: this.anchorX + this.fwdX * (offset + 0.12),
               y: this.anchorY + 0.36,
@@ -273,7 +372,20 @@ export class RolloutShowcase {
               speed: 0.75,
               effort: 0.65,
             }
-          : undefined,
+        : undefined;
+
+    return {
+      active: true,
+      finished: false,
+      isStandalone: this.standaloneMode,
+      trainId: this.trainId,
+      offsetAlongTrack: offset,
+      extraWheelAngle,
+      targetX: curX,
+      targetY: curY,
+      targetZ: curZ,
+      cameraYaw,
+      extraSteamSource: steamSource,
     };
   }
 }

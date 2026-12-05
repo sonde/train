@@ -1315,3 +1315,27 @@ export function sellMarketGoods(
   state.stats.totalCashEarned += revenue;
   return { ok: true, revenue, sold: toSell };
 }
+
+export function isBuildingStorageFull(bld: Building): boolean {
+  const thresh = Math.max(1, bld.capacity - 0.5);
+  if (bld.type === 'coal_mine') return (bld.storage.coal ?? 0) >= thresh;
+  if (bld.type === 'iron_mine') return (bld.storage.iron ?? 0) >= thresh;
+  if (bld.type === 'lumber_camp') return (bld.storage.timber ?? 0) >= thresh;
+  if (bld.type === 'water_pump') return (bld.storage.water ?? 0) >= thresh;
+  if (bld.type === 'smelter') return (bld.storage.ingots ?? 0) >= thresh;
+  if (bld.type === 'rolling_mill') return (bld.storage.plates ?? 0) >= thresh;
+  if (bld.type === 'machine_works') return (bld.storage.parts ?? 0) >= thresh;
+  return false;
+}
+
+export function isTrainIdleFull(train: TrainState): boolean {
+  if (train.speed >= 0.05) return false;
+  const hasCargo = train.wagons.some((w) => w.amount > 0.5);
+  if (!hasCargo) return false;
+  return (
+    train.status === 'loading' ||
+    train.status === 'waiting_signal' ||
+    train.status === 'no_route' ||
+    train.status === 'idle'
+  );
+}

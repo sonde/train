@@ -16,10 +16,11 @@ import {
   getAdjacentBuildings,
   placeBuilding,
 } from './sim/economy';
-import { elevationToY, hexToWorld } from './sim/hex';
+import { elevationToY, hexNeighbors, hexToWorld } from './sim/hex';
 import { claimCompletedChapterRewards, claimCompletedStepRewards } from './sim/guide';
+import { HISTORICAL_ERAS, performEraUnveiling } from './sim/history';
 import { loadGame, saveGame } from './sim/persistence';
-import { SimulationRunner } from './sim/simulation';
+import { SimulationRunner, runOfflineCatchUp } from './sim/simulation';
 import {
   TrackPlanResult,
   TrackReshapePlan,
@@ -34,7 +35,7 @@ import {
   upgradeTrackToSteel,
 } from './sim/trackBuilder';
 import { getTrainCarTransforms } from './sim/trains';
-import { BUILDING_SPECS, Building, BuildingType, GameState, RAIL_COSTS, STEEL_UPGRADE_COST } from './sim/types';
+import { BUILDING_SPECS, Building, BuildingType, GameState, LocoType, RAIL_COSTS, STEEL_UPGRADE_COST } from './sim/types';
 import { UndoStack } from './sim/undo';
 import { createNewGame } from './sim/worldGen';
 import './style.css';
@@ -67,13 +68,98 @@ sceneMgr.scene.add(
   rolloutShowcase.group
 );
 
+let openingIntroRunning = false;
+
+function computeOpenCameraSide(hexKey: string, tx: number, tz: number): 1 | -1 {
+  const tile = state.tiles[hexKey];
+  const bld = tile?.buildingId ? state.buildings[tile.buildingId] : null;
+  if (!bld || !tile || tile.rails.length === 0) return -1;
+  const r = tile.rails[0];
+  const thetaA = (r.portA * Math.PI) / 3;
+  const thetaB = (r.portB * Math.PI) / 3;
+  const vx = Math.cos(thetaB) - Math.cos(thetaA);
+  const vz = Math.sin(thetaB) - Math.sin(thetaA);
+  const rotY = -Math.atan2(vz, vx);
+  const bldSideWorldX = Math.sin(rotY);
+  const bldSideWorldZ = Math.cos(rotY);
+  const buildingOnLocalPosZ = bld.type === 'train_stop' || bld.type === 'water_tower';
+  const signDir = buildingOnLocalPosZ ? 1 : -1;
+  const obstX = bldSideWorldX * signDir;
+  const obstZ = bldSideWorldZ * signDir;
+
+  const fwdAngle = Math.atan2(tx, tz);
+  const plusDot = Math.sin(fwdAngle + 0.72) * obstX + Math.cos(fwdAngle + 0.72) * obstZ;
+  const minusDot = Math.sin(fwdAngle - 0.72) * obstX + Math.cos(fwdAngle - 0.72) * obstZ;
+  return plusDot < minusDot ? 1 : -1;
+}
+
+function findShowcaseAnchorBesideTown(): { x: number; y: number; z: number; tx: number; ty: number; tz: number } {
+  const town =
+    state.buildings[state.railworksId] ??
+    Object.values(state.buildings).find((b) => b.type === 'town');
+  if (town && state.tiles[town.hexKey]) {
+    const tTile = state.tiles[town.hexKey];
+    const openPref = state.tiles['0,-1'];
+    const bestHex =
+      openPref && openPref.elevation >= 1 && !openPref.buildingId
+        ? openPref
+        : hexNeighbors(tTile.q, tTile.r)
+            .map((nb) => state.tiles[nb.key])
+            .find((t) => t && t.elevation >= 1 && !t.buildingId) ?? tTile;
+    const w = hexToWorld(bestHex.q, bestHex.r);
+    return {
+      x: w.x,
+      y: elevationToY(bestHex.elevation),
+      z: w.z,
+      tx: 1,
+      ty: 0,
+      tz: 0.2,
+    };
+  }
+  return { x: 0, y: 0.45, z: -1.4, tx: 1, ty: 0, tz: 0.2 };
+}
+
+function finishStandaloneUnveiling(): void {
+  const wasIntro = openingIntroRunning;
+  openingIntroRunning = false;
+  rolloutShowcase.stop();
+  sceneMgr.cameraCtrl.endShowcase();
+  hud.showRolloutBanner(null);
+  if (wasIntro) {
+    hud.setIntroActive(false);
+    focusHexInSafeArea(state.buildings[state.railworksId]?.hexKey ?? '0,0', true);
+    hud.pushToast('Follow Step 1 of the Quick Start Guide to build Millbrook’s first Train Station!');
+    triggerAutosave();
+  }
+}
+
+function startStandaloneUnveiling(opts: {
+  title: string;
+  dateLabel: string;
+  locoType: LocoType;
+  blurb: string;
+  isOpeningIntro?: boolean;
+}): void {
+  openingIntroRunning = Boolean(opts.isOpeningIntro);
+  if (hud.activeCityTownId) hud.setCityView(null);
+  if (hud.activeDrawer !== 'none') hud.toggleDrawer('none');
+  const model = trainRenderer.createShowcaseModel(opts.locoType);
+  const anchor = findShowcaseAnchorBesideTown();
+  const camPose = rolloutShowcase.startStandalone(opts.locoType, model, anchor);
+  hud.showRolloutBanner(opts, undefined, () => finishStandaloneUnveiling());
+  sceneMgr.cameraCtrl.startShowcase(camPose.targetX, camPose.targetY, camPose.targetZ, camPose.yaw);
+  sound.unlock();
+  sound.playWhistle();
+}
+
 function startTrainRollout(trainId: string): void {
   const train = state.trains[trainId];
   if (!train) return;
   const cars = getTrainCarTransforms(state, train);
   const front = cars[0];
   if (!front) return;
-  const camPose = rolloutShowcase.start(train, front);
+  const openSide = computeOpenCameraSide(train.lastHexKey, front.tx, front.tz);
+  const camPose = rolloutShowcase.startForTrain(train, front, openSide);
   if (hud.activeCityTownId) hud.setCityView(null);
   hud.showRolloutBanner(
     train,
@@ -288,6 +374,35 @@ const hud = new GameHud(hudRoot, state, {
   onTrainLaunched: (trainId) => {
     startTrainRollout(trainId);
   },
+  onStartIntroUnveiling: () => {
+    const era0 = HISTORICAL_ERAS[0];
+    startStandaloneUnveiling({
+      title: `Grand Unveiling · ${era0.title}`,
+      dateLabel: era0.dateLabel,
+      locoType: 'penydarren_1804',
+      blurb: era0.summary,
+      isOpeningIntro: true,
+    });
+  },
+  onTriggerEraUnveiling: () => {
+    const res = performEraUnveiling(state);
+    if (!res.ok || !res.era) {
+      if (res.reason) hud.pushToast(res.reason);
+      return;
+    }
+    const era = res.era;
+    sound.unlock();
+    sound.playCashChime();
+    hud.pushToast(`${era.dateLabel} — ${era.title} Unveiled!`);
+    hud.renderAll(sceneMgr.cameraCtrl.zoomT, sound.muted);
+    triggerAutosave();
+    startStandaloneUnveiling({
+      title: `Grand Unveiling · ${era.title}`,
+      dateLabel: era.dateLabel,
+      locoType: era.unveilsLoco,
+      blurb: era.summary,
+    });
+  },
   onFocusHex: (hexKey, closeZoom) => {
     if (hud.activeCityTownId) hud.setCityView(null);
     focusHexInSafeArea(hexKey, closeZoom ?? true);
@@ -439,6 +554,9 @@ const labels = new LabelOverlay(labelContainer, {
 });
 
 function rebuildWorldFromState(newState: GameState): void {
+  rolloutShowcase.stop();
+  openingIntroRunning = false;
+  hud.showRolloutBanner(null);
   state = newState;
   undoStack.clear();
   sim.invalidateSignals();
@@ -449,6 +567,12 @@ function rebuildWorldFromState(newState: GameState): void {
   lastSeenSimEventId = state.events[state.events.length - 1]?.id ?? 0;
   hud.setState(state);
   sceneMgr.cameraCtrl.focusOn(0, 0.45, 0, true, hud.getSafeViewportInsets());
+  if (!state.introCompleted) {
+    hud.setIntroActive(true);
+    hud.showBroadsheetIntro();
+  } else {
+    hud.setIntroActive(false);
+  }
   triggerAutosave();
 }
 
@@ -805,9 +929,13 @@ window.addEventListener('keydown', (e) => {
     state.speedMultiplier = state.speedMultiplier === 0 ? 1 : 0;
   } else if (e.key === 'Escape') {
     if (rolloutShowcase.isActive()) {
-      rolloutShowcase.stop();
-      sceneMgr.cameraCtrl.endShowcase();
-      hud.showRolloutBanner(null);
+      if (openingIntroRunning) {
+        finishStandaloneUnveiling();
+      } else {
+        rolloutShowcase.stop();
+        sceneMgr.cameraCtrl.endShowcase();
+        hud.showRolloutBanner(null);
+      }
       return;
     }
     if (sceneMgr.cameraCtrl.isInCityView() || hud.activeCityTownId) {
@@ -829,8 +957,23 @@ document.addEventListener('visibilitychange', () => {
 
 sceneMgr.cameraCtrl.focusOn(0, 0.45, 0, true, hud.getSafeViewportInsets());
 if (restoredSave) {
-  hud.pushToast('Resumed your saved railway!');
   hud.markSaved();
+  const elapsedSec = state.lastSavedAtMs > 0 ? Math.max(0, (Date.now() - state.lastSavedAtMs) / 1000) : 0;
+  if (elapsedSec >= 10) {
+    const summary = runOfflineCatchUp(state, elapsedSec);
+    sim.invalidateSignals();
+    railRenderer.forceRebuild(state);
+    terrainRenderer.refreshResources(state);
+    hud.renderAll(sceneMgr.cameraCtrl.zoomT, sound.muted);
+    if (elapsedSec >= 30) {
+      hud.showOfflineSummary(summary);
+    }
+  } else {
+    hud.pushToast('Resumed your saved railway!');
+  }
+} else if (!state.introCompleted) {
+  hud.setIntroActive(true);
+  hud.showBroadsheetIntro();
 }
 
 // Main Loop
@@ -912,11 +1055,19 @@ function frame(now: number): void {
   const rolloutRes = rolloutShowcase.update(dt);
   if (rolloutRes) {
     if (rolloutRes.finished) {
-      sceneMgr.cameraCtrl.endShowcase();
-      hud.showRolloutBanner(null);
+      if (openingIntroRunning) {
+        finishStandaloneUnveiling();
+      } else {
+        sceneMgr.cameraCtrl.endShowcase();
+        hud.showRolloutBanner(null);
+      }
     } else if (!sceneMgr.cameraCtrl.isShowcaseActive()) {
-      rolloutShowcase.stop();
-      hud.showRolloutBanner(null);
+      if (openingIntroRunning) {
+        finishStandaloneUnveiling();
+      } else {
+        rolloutShowcase.stop();
+        hud.showRolloutBanner(null);
+      }
     } else {
       sceneMgr.cameraCtrl.updateShowcaseTarget(
         rolloutRes.targetX,
@@ -941,7 +1092,7 @@ function frame(now: number): void {
   railRenderer.rebuildIfNeeded(state);
   railRenderer.update(morphT, showLinesOverlay);
   buildingRenderer.sync(state, morphT, dt);
-  const exhausts = trainRenderer.sync(state, morphT, timeSec, rolloutRes?.active ? rolloutRes : null);
+  const exhausts = trainRenderer.sync(state, morphT, timeSec, rolloutRes?.active && !rolloutRes.isStandalone ? rolloutRes : null);
   if (rolloutRes?.extraSteamSource) {
     exhausts.push(rolloutRes.extraSteamSource);
   }

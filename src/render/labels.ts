@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { isBuildingStorageFull, isTrainIdleFull } from '../sim/economy';
 import { elevationToY, hexDistance, hexToWorld } from '../sim/hex';
 import { getTrainCarTransforms } from '../sim/trains';
 import { GameState } from '../sim/types';
@@ -99,11 +100,13 @@ export class LabelOverlay {
         bld.type === 'water_tower' ||
         bld.type === 'coaling_tower' ||
         bld.type === 'depot';
+      const isFull = isBuildingStorageFull(bld);
       const showLabel =
         bld.type === 'town' ||
         bld.type === 'railworks' ||
         bld.type === 'smelter' ||
         bld.type === 'storage_yard' ||
+        isFull ||
         ((morphT > 0.35 || highlightStops) && (isStopType || bld.type === 'iron_mine' || bld.type === 'coal_mine' || bld.type === 'lumber_camp'));
       if (!showLabel) continue;
 
@@ -117,16 +120,17 @@ export class LabelOverlay {
 
       const tag = document.createElement('button');
       const pickClass = pickingStop && (isStopType || bld.type === 'railworks') ? ' badge-pick-stop' : '';
-      tag.className = `map-badge ${bld.type === 'town' ? 'badge-town' : bld.type === 'railworks' ? 'badge-rw' : 'badge-stop'}${pickClass}`;
+      const fullClass = isFull ? ' badge-full' : '';
+      tag.className = `map-badge ${bld.type === 'town' ? 'badge-town' : bld.type === 'railworks' ? 'badge-rw' : 'badge-stop'}${pickClass}${fullClass}`;
       tag.style.left = `${pos.x}px`;
       tag.style.top = `${pos.y}px`;
-      if (bld.type === 'water_tower') {
-        tag.textContent = `${bld.name} (${Math.round(bld.storage.water)}W)`;
-      } else if (bld.type === 'coaling_tower') {
-        tag.textContent = `${bld.name} (${Math.round(bld.storage.coal)}C)`;
-      } else {
-        tag.textContent = bld.name;
-      }
+      const baseText =
+        bld.type === 'water_tower'
+          ? `${bld.name} (${Math.round(bld.storage.water)}W)`
+          : bld.type === 'coaling_tower'
+            ? `${bld.name} (${Math.round(bld.storage.coal)}C)`
+            : bld.name;
+      tag.textContent = isFull ? `${baseText} · ⏸ Full` : baseText;
       tag.onclick = (e) => {
         e.stopPropagation();
         this.onClickBuilding?.(bld.id);
@@ -158,9 +162,11 @@ export class LabelOverlay {
       }
     }
 
-    // 3. Stalled Train Alerts (always clickable!)
+    // 3. Stalled & Full/Idle Train Alerts (always clickable!)
     for (const train of Object.values(state.trains)) {
-      if (train.status !== 'stalled_coal' && train.status !== 'stalled_water') continue;
+      const isStall = train.status === 'stalled_coal' || train.status === 'stalled_water';
+      const isIdleFull = !isStall && isTrainIdleFull(train);
+      if (!isStall && !isIdleFull) continue;
       const cars = getTrainCarTransforms(state, train);
       const loco = cars[0];
       if (!loco) continue;
@@ -168,10 +174,14 @@ export class LabelOverlay {
       if (!pos.visible) continue;
 
       const alert = document.createElement('button');
-      alert.className = 'map-badge badge-stall';
+      alert.className = isStall ? 'map-badge badge-stall' : 'map-badge badge-full';
       alert.style.left = `${pos.x}px`;
       alert.style.top = `${pos.y}px`;
-      alert.textContent = train.status === 'stalled_coal' ? `⚠ ${train.name}: NO COAL` : `⚠ ${train.name}: NO WATER`;
+      alert.textContent = isStall
+        ? train.status === 'stalled_coal'
+          ? `⚠ ${train.name}: NO COAL`
+          : `⚠ ${train.name}: NO WATER`
+        : `⏸ ${train.name}: Waiting / Full`;
       alert.onclick = (e) => {
         e.stopPropagation();
         this.onClickTrain?.(train.id);

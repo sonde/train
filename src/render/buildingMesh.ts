@@ -84,6 +84,45 @@ export class BuildingRenderer {
     });
     const waterMat = new THREE.MeshStandardMaterial({ color: '#3da2df', roughness: 0.25 });
 
+    const createPitchedRoof = (
+      widthX: number,
+      ridgeH: number,
+      lengthZ: number,
+      slopeMat: THREE.Material,
+      ridgeMat: THREE.Material,
+      gableMat?: THREE.Material
+    ): THREE.Group => {
+      const rg = new THREE.Group();
+      const halfZ = lengthZ * 0.5;
+      const slopeLen = Math.hypot(halfZ, ridgeH) + 0.02;
+      const tilt = Math.atan2(ridgeH, halfZ);
+      for (const s of [-1, 1]) {
+        const panel = new THREE.Mesh(new THREE.BoxGeometry(widthX, 0.022, slopeLen), slopeMat);
+        panel.position.set(0, ridgeH * 0.5, s * halfZ * 0.5);
+        panel.rotation.x = s * tilt;
+        panel.castShadow = true;
+        rg.add(panel);
+      }
+      const ridge = new THREE.Mesh(new THREE.BoxGeometry(widthX + 0.015, 0.024, 0.03), ridgeMat);
+      ridge.position.set(0, ridgeH, 0);
+      rg.add(ridge);
+      if (gableMat) {
+        const shape = new THREE.Shape();
+        shape.moveTo(-halfZ + 0.015, 0);
+        shape.lineTo(halfZ - 0.015, 0);
+        shape.lineTo(0, ridgeH - 0.006);
+        shape.closePath();
+        const gableGeo = new THREE.ExtrudeGeometry(shape, { depth: 0.024, bevelEnabled: false });
+        gableGeo.rotateY(Math.PI / 2);
+        for (const gx of [-widthX * 0.5 + 0.012, widthX * 0.5 - 0.036]) {
+          const gable = new THREE.Mesh(gableGeo, gableMat);
+          gable.position.set(gx, 0, 0);
+          rg.add(gable);
+        }
+      }
+      return rg;
+    };
+
     let waterwheel: THREE.Object3D | undefined;
     let waterRing: THREE.Mesh | undefined;
 
@@ -215,18 +254,14 @@ export class BuildingRenderer {
       plat.receiveShadow = true;
       g.add(plat);
 
-      // Pitched slate station canopy with Victorian brick ticket kiosk
-      const canopy = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.2, 0.66, 3), roofMat);
-      canopy.rotation.z = Math.PI / 2;
-      canopy.rotation.y = Math.PI;
-      canopy.scale.set(1, 0.55, 1.15);
-      canopy.position.set(0, 0.27, 0.25);
-      canopy.castShadow = true;
+      // Neat pitched slate station platform awning with Victorian brick ticket kiosk
+      const canopy = createPitchedRoof(0.68, 0.055, 0.25, roofMat, ironMat);
+      canopy.position.set(0, 0.242, 0.25);
       g.add(canopy);
 
       for (const px of [-0.25, 0.25]) {
-        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.026, 0.2, 6), ironMat);
-        post.position.set(px, 0.14, 0.25);
+        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.024, 0.19, 6), ironMat);
+        post.position.set(px, 0.145, 0.25);
         g.add(post);
       }
 
@@ -240,12 +275,12 @@ export class BuildingRenderer {
       kioskWin.rotation.y = Math.PI;
       g.add(kioskWin);
 
-      // Warm station platform lantern
-      const lampPost = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.018, 0.18, 6), ironMat);
-      lampPost.position.set(0.34, 0.14, 0.18);
+      // Warm station platform lantern clear of awning
+      const lampPost = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.017, 0.15, 6), ironMat);
+      lampPost.position.set(0.355, 0.135, 0.165);
       g.add(lampPost);
-      const lantern = new THREE.Mesh(new THREE.SphereGeometry(0.028, 8, 6), warmWinMat);
-      lantern.position.set(0.34, 0.24, 0.18);
+      const lantern = new THREE.Mesh(new THREE.SphereGeometry(0.026, 8, 6), warmWinMat);
+      lantern.position.set(0.355, 0.215, 0.165);
       g.add(lantern);
 
       if (bld.level >= 2) {
@@ -309,11 +344,8 @@ export class BuildingRenderer {
       shedWin.position.set(0.24, 0.16, -0.078);
       g.add(shedWin);
 
-      const roof = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.72, 3), roofMat);
-      roof.rotation.z = Math.PI / 2;
-      roof.scale.set(0.65, 1, 1);
-      roof.position.set(0, 0.34, -0.26);
-      roof.castShadow = true;
+      const roof = createPitchedRoof(0.74, 0.13, 0.4, roofMat, ironMat, brickMat);
+      roof.position.set(0, 0.28, -0.26);
       g.add(roof);
 
       const sideWin = new THREE.Mesh(new THREE.PlaneGeometry(0.16, 0.09), warmWinMat);
@@ -399,11 +431,8 @@ export class BuildingRenderer {
       hall.castShadow = true;
       g.add(hall);
 
-      const roof = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 0.58, 3), roofMat);
-      roof.rotation.z = Math.PI / 2;
-      roof.scale.set(0.65, 1, 1);
-      roof.position.set(-0.04, 0.4, -0.04);
-      roof.castShadow = true;
+      const roof = createPitchedRoof(0.6, 0.13, 0.48, roofMat, ironMat, millHallMat);
+      roof.position.set(-0.04, 0.35, -0.04);
       g.add(roof);
 
       const furnaceGlow = new THREE.Mesh(
@@ -439,14 +468,11 @@ export class BuildingRenderer {
       shop.castShadow = true;
       g.add(shop);
 
-      // Victorian sawtooth skylight roofs
-      for (const rx of [-0.15, 0.08]) {
-        const saw = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.24, 3), roofMat);
-        saw.rotation.z = Math.PI / 2;
-        saw.scale.set(0.65, 1, 1);
-        saw.position.set(rx, 0.41, -0.02);
-        saw.castShadow = true;
-        g.add(saw);
+      // Pitched slate skylight roofs
+      for (const rx of [-0.17, 0.09]) {
+        const bay = createPitchedRoof(0.25, 0.11, 0.46, roofMat, brassMat, brickMat);
+        bay.position.set(rx, 0.37, -0.02);
+        g.add(bay);
       }
 
       const shopWin = new THREE.Mesh(new THREE.PlaneGeometry(0.28, 0.11), warmWinMat);

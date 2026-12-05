@@ -12,7 +12,7 @@ import {
   isBankMarketUnlocked,
 } from './economy';
 import { hexDistance, hexNeighbors } from './hex';
-import { isLocoUnlockedByHistory } from './history';
+import { evaluateEraProgress, isLocoUnlockedByHistory } from './history';
 import { canAffordCost, getNetworkStock } from './trackBuilder';
 import {
   BUILDING_SPECS,
@@ -34,7 +34,8 @@ export type ShortcutActionKind =
   | 'lay_track'
   | 'speed_boost'
   | 'build_first_station'
-  | 'open_bank';
+  | 'open_bank'
+  | 'trigger_unveiling';
 
 export interface UnblockShortcut {
   id: string;
@@ -559,34 +560,36 @@ export function getTrainBuildAdvice(
   const locoSpec = LOCO_SPECS[locoType];
   const histUnlock = isLocoUnlockedByHistory(state, locoType, maxTownLv);
   if (!histUnlock.ok) {
-    if (histUnlock.waitingForYear) {
-      const shortcuts: UnblockShortcut[] = [
-        {
-          id: `speed_4x_history_${locoType}`,
-          label: `Speed Up History (4x) → ${histUnlock.waitingForYear}`,
-          hint: `Calendar advances faster at 4x speed to unlock ${locoSpec.label}, or upgrade Millbrook to Lv 2.`,
-          kind: 'speed_boost',
-        },
-        {
-          id: `lines_tier_history_${locoType}`,
-          label: 'Open Freight Lines (L)',
-          hint: 'Deliver Coal, Iron & Timber to grow Millbrook to Lv 2 for an early Industrial Revolution unlock.',
-          kind: 'open_lines',
-        },
-      ];
+    if (histUnlock.waitingForEraIndex !== undefined) {
+      const eraSnap = evaluateEraProgress(state);
+      const shortcuts: UnblockShortcut[] = [];
+      if (eraSnap.readyForUnveiling) {
+        shortcuts.push({
+          id: `unveil_era_${locoType}`,
+          label: `🎺 Hold ${eraSnap.nextEra?.dateLabel ?? 'Grand'} Unveiling`,
+          hint: `All era goals complete — unveil ${eraSnap.nextEra?.title ?? 'next locomotive'} now!`,
+          kind: 'trigger_unveiling',
+        });
+      }
+      shortcuts.push({
+        id: `lines_tier_history_${locoType}`,
+        label: 'Open Freight Lines (L)',
+        hint: `Complete Era goals (${eraSnap.checks.filter((c) => !c.met).map((c) => c.label).join(', ') || 'check Top Bar'}) or grow Millbrook to Lv 2.`,
+        kind: 'open_lines',
+      });
       if (locoType === 'rocket_1829' && !Object.values(state.buildings).some((b) => b.type === 'smelter')) {
         const plot = findBestWorkshopPlot(state);
         shortcuts.push({
           id: 'build_smelter_rocket',
           label: 'Build Ingot Smelter ($160 · 10Fe · 8T)',
-          hint: 'Required along with Town Lv 2 to unlock Rocket ahead of 1829.',
+          hint: 'Required for the 1829 Rainhill era & smelting Ingots.',
           kind: 'build_at_plot',
           hexKey: plot ?? state.buildings[state.railworksId]?.hexKey ?? '0,0',
           buildingType: 'smelter',
         });
       }
       return {
-        reason: histUnlock.reason ?? `Unlocks in ${histUnlock.waitingForYear}`,
+        reason: histUnlock.reason ?? 'Complete era goals to unlock',
         shortcuts,
       };
     }

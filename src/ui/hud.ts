@@ -41,9 +41,10 @@ import {
   upgradeTrain,
 } from '../sim/economy';
 import { GuideStep, evaluateGuide } from '../sim/guide';
-import { getGameDate, getNextHistoricalMilestone, isLocoUnlockedByHistory } from '../sim/history';
+import { evaluateEraProgress, getGameDate, isLocoUnlockedByHistory } from '../sim/history';
 import { hexNeighbors } from '../sim/hex';
 import { hasSavedGame } from '../sim/persistence';
+import { OfflineCatchUpSummary } from '../sim/simulation';
 import {
   TrackPlanResult,
   TrackReshapePlan,
@@ -88,6 +89,8 @@ export interface HudCallbacks {
   onFollowTrain: (trainId: string | null) => void;
   onCloseUpTrain: (trainId: string) => void;
   onTrainLaunched: (trainId: string) => void;
+  onStartIntroUnveiling: () => void;
+  onTriggerEraUnveiling: () => void;
   onFocusHex: (hexKey: string, closeZoom?: boolean) => void;
   onEnterCityView: (townId: string) => void;
   onExitCityView: () => void;
@@ -133,6 +136,7 @@ export class GameHud {
   public addingStopToLineId: string | null = null;
   public activeCityTownId: string | null = null;
   private showHint = true;
+  private introFlowActive = false;
   private shortcutRegistry = new Map<string, UnblockShortcut>();
 
   // Train composer state
@@ -150,6 +154,7 @@ export class GameHud {
   private inspectorEl: HTMLElement;
   private tooltipEl: HTMLElement;
   private rolloutBannerEl: HTMLElement;
+  private modalOverlayEl: HTMLElement;
   private toastStackEl: HTMLElement;
 
   private lastSeenEventId = 0;
@@ -190,6 +195,10 @@ export class GameHud {
     this.rolloutBannerEl.className = 'rollout-banner panel hud-interactive';
     this.rolloutBannerEl.style.display = 'none';
 
+    this.modalOverlayEl = document.createElement('div');
+    this.modalOverlayEl.className = 'broadsheet-overlay hud-interactive';
+    this.modalOverlayEl.style.display = 'none';
+
     this.toastStackEl = document.createElement('div');
     this.toastStackEl.className = 'toast-stack';
 
@@ -201,6 +210,7 @@ export class GameHud {
       this.inspectorEl,
       this.dockEl,
       this.rolloutBannerEl,
+      this.modalOverlayEl,
       this.tooltipEl,
       this.toastStackEl
     );
@@ -208,30 +218,156 @@ export class GameHud {
     this.renderAll(0.24, false);
   }
 
+  public setIntroActive(active: boolean): void {
+    this.introFlowActive = active;
+    if (active) {
+      this.activeDrawer = 'none';
+      this.dockEl.style.display = 'none';
+      this.renderDrawer();
+    } else {
+      this.dockEl.style.display = 'flex';
+      this.showHint = true;
+    }
+    this.renderHint();
+    this.renderDock();
+  }
+
+  public showBroadsheetIntro(): void {
+    let step: 1 | 2 | 3 = 1;
+    const renderStep = () => {
+      this.modalOverlayEl.style.display = 'flex';
+      let headline = '';
+      let body = '';
+      let btnLabel = '';
+      if (step === 1) {
+        headline = 'Have You Heard of the New Wonder?';
+        body = `<p>From the Merthyr Tydfil ironworks comes astonishing word: Mr. <strong>Richard Trevithick</strong> has set a high-pressure steam engine upon wheels of iron!</p>
+                <p>Wait not upon draft horses — it is whispered that this smoking iron monster hauled <em>ten tons of bar iron and seventy good citizens</em> nine miles down the valley tramroad today.</p>`;
+        btnLabel = 'Tell Me More of This Wonder →';
+      } else if (step === 2) {
+        headline = 'Do You Wish to See It With Your Own Eyes?';
+        body = `<p>Gentlemen and ironmasters alike gather outside the Construction Hall doors. Within stands the <strong>1804 Pen-y-darren Engine</strong> — roaring horizontal firebox, towering chimney, meshing spur gears, and a great spoked cast-iron flywheel!</p>
+                <p>The engine stokers have raised steam pressure. Shall we open the oak doors and roll it into the daylight?</p>`;
+        btnLabel = 'Yes — Show Me the Engine! →';
+      } else {
+        headline = 'Will You Take Part in This New World?';
+        body = `<p>Every era of rail — from <em>21 February 1804</em> through Stephenson’s <em>Locomotion No. 1</em> and the canary-yellow <em>Rocket</em> — waits upon the industry you build around <strong>Millbrook</strong>.</p>
+                <p>Accept your charter as Railway Superintendent, witness the Grand Unveiling of the Pen-y-darren, and lay the first iron rails!</p>`;
+        btnLabel = 'I Shall — Witness the Grand Unveiling!';
+      }
+
+      this.modalOverlayEl.innerHTML = `
+        <div class="broadsheet-card panel">
+          <div class="broadsheet-masthead">The Cambrian &amp; Railway Chronicle</div>
+          <div class="broadsheet-dateline">MERTHYR TYDFIL &amp; MILLBROOK · TUESDAY, 21 FEBRUARY 1804 · VOL. I · SIXPENCE</div>
+          <div class="broadsheet-step-tag">Edition Dispatch ${step} of 3</div>
+          <h2 class="broadsheet-headline">${headline}</h2>
+          <div class="broadsheet-body">${body}</div>
+          <div style="display:flex;justify-content:center;gap:10px;margin-top:14px;">
+            <button class="btn btn-primary" id="btn-broadsheet-next" style="font-size:14px;padding:8px 18px;">${btnLabel}</button>
+          </div>
+        </div>
+      `;
+
+      this.modalOverlayEl.querySelector('#btn-broadsheet-next')!.addEventListener('click', () => {
+        this.cb.onPlaySound('build');
+        if (step < 3) {
+          step = (step + 1) as 1 | 2 | 3;
+          renderStep();
+        } else {
+          this.modalOverlayEl.style.display = 'none';
+          this.modalOverlayEl.innerHTML = '';
+          this.state.introCompleted = true;
+          this.cb.onStartIntroUnveiling();
+        }
+      });
+    };
+    renderStep();
+  }
+
+  public showOfflineSummary(summary: OfflineCatchUpSummary): void {
+    const mins = Math.floor(summary.elapsedSeconds / 60);
+    const hrs = Math.floor(mins / 60);
+    const remMins = mins % 60;
+    const durLabel = hrs > 0 ? `${hrs}h ${remMins}m` : `${Math.max(1, remMins)}m`;
+
+    const stockLines = Object.entries(summary.stockChanges)
+      .filter(([, v]) => (v ?? 0) !== 0)
+      .map(([k, v]) => `<span><strong>+${v}</strong> ${k}</span>`)
+      .join(' · ');
+
+    this.modalOverlayEl.style.display = 'flex';
+    this.modalOverlayEl.innerHTML = `
+      <div class="broadsheet-card ledger-card panel">
+        <div class="broadsheet-masthead" style="font-size:22px;">Stationmaster’s Ledger</div>
+        <div class="broadsheet-dateline">WHILE YOU WERE AWAY (${durLabel}${summary.cappedAtMax ? ' · Capped at 8h max' : ''})</div>
+        <div class="card" style="margin-top:10px;">
+          <div class="row"><span>Revenue Earned</span><strong>+$${summary.cashEarned}</strong></div>
+          <div class="row"><span>Freight Delivered</span><strong>${summary.cargoDelivered} units</strong></div>
+          ${stockLines ? `<div class="muted" style="margin-top:4px;">Stockpiles: ${stockLines}</div>` : ''}
+        </div>
+        ${
+          summary.fullBuildings.length > 0
+            ? `<div class="card">
+                 <div style="font-weight:700;color:var(--accent-gold);">⏸ Storage Full (Paused cleanly without penalty)</div>
+                 <div class="muted">${summary.fullBuildings.join(', ')}</div>
+               </div>`
+            : ''
+        }
+        ${
+          summary.waitingTrains.length > 0
+            ? `<div class="card">
+                 <div style="font-weight:700;color:var(--accent-gold);">⏸ Trains Waiting With Cargo</div>
+                 <div class="muted">${summary.waitingTrains.join(', ')}</div>
+               </div>`
+            : ''
+        }
+        <div style="text-align:center;margin-top:12px;">
+          <button class="btn btn-primary" id="btn-ledger-close" style="padding:7px 20px;">Return to Railway Dispatch</button>
+        </div>
+      </div>
+    `;
+    this.modalOverlayEl.querySelector('#btn-ledger-close')!.addEventListener('click', () => {
+      this.modalOverlayEl.style.display = 'none';
+      this.modalOverlayEl.innerHTML = '';
+    });
+  }
+
   public showRolloutBanner(
-    train: TrainState | null,
+    target: TrainState | { title: string; dateLabel: string; locoType: LocoType; blurb: string; isOpeningIntro?: boolean } | null,
     onFollowCloseUp?: () => void,
     onDismiss?: () => void
   ): void {
-    if (!train) {
+    if (!target) {
       this.rolloutBannerEl.style.display = 'none';
       this.rolloutBannerEl.innerHTML = '';
       return;
     }
-    const spec = LOCO_SPECS[train.locoType];
+    const locoType = target.locoType;
+    const spec = LOCO_SPECS[locoType];
+    const isRealTrain = 'wagons' in target;
+    const title = isRealTrain ? `Engine Works Rollout · ${spec.label}` : target.title;
+    const dateBadge = isRealTrain ? `${spec.year}` : target.dateLabel;
+    const blurb = isRealTrain ? spec.historicalBlurb : target.blurb;
+    const subline = isRealTrain
+      ? `<strong>${target.name}</strong> · Max Speed ${spec.baseMaxSpeed.toFixed(2)} u/s · Tractive Power ${spec.tractivePower} · ${target.wagons.length} wagons`
+      : `<strong>${spec.label}</strong> · Max Speed ${spec.baseMaxSpeed.toFixed(2)} u/s · Tractive Power ${spec.tractivePower}`;
+
     this.rolloutBannerEl.style.display = 'block';
     this.rolloutBannerEl.innerHTML = `
       <div class="row" style="margin-bottom:4px;">
-        <strong style="color:var(--accent-gold);font-size:14px;">🏛 Engine Works Rollout · ${spec.label}</strong>
-        <span class="muted">${spec.year}</span>
+        <strong style="color:var(--accent-gold);font-size:14px;">🏛 ${title}</strong>
+        <span class="muted">${dateBadge}</span>
       </div>
-      <div style="font-size:12px;margin-bottom:5px;">${spec.historicalBlurb}</div>
-      <div class="muted" style="font-size:11px;margin-bottom:8px;">
-        <strong>${train.name}</strong> · Max Speed ${spec.baseMaxSpeed.toFixed(2)} u/s · Tractive Power ${spec.tractivePower} · ${train.wagons.length} wagons
-      </div>
+      <div style="font-size:12px;margin-bottom:5px;">${blurb}</div>
+      <div class="muted" style="font-size:11px;margin-bottom:8px;">${subline}</div>
       <div class="row" style="gap:6px;">
-        <button class="btn btn-primary" id="btn-rollout-closeup" style="flex:1;">👁 Railfan Close-Up Follow</button>
-        <button class="btn" id="btn-rollout-dismiss">Resume View (Esc)</button>
+        ${
+          isRealTrain
+            ? `<button class="btn btn-primary" id="btn-rollout-closeup" style="flex:1;">👁 Railfan Close-Up Follow</button>
+               <button class="btn" id="btn-rollout-dismiss">Resume View (Esc)</button>`
+            : `<button class="btn btn-primary" id="btn-rollout-dismiss" style="flex:1;">${target.isOpeningIntro ? 'Begin Chartered Railway →' : 'Continue to Railway →'}</button>`
+        }
       </div>
     `;
     this.rolloutBannerEl.querySelector('#btn-rollout-closeup')?.addEventListener('click', () => {
@@ -533,11 +669,14 @@ export class GameHud {
           : zoomT > 0.42
             ? 'Morphing'
             : '3D Diorama';
-    const dateInfo = getGameDate(this.state.time);
-    const nextHist = getNextHistoricalMilestone(this.state.time);
-    const dateTitle = nextHist
-      ? `${dateInfo.eraTitle} · Next historical era: ${nextHist.dateLabel} (${nextHist.title})`
-      : `${dateInfo.eraTitle} · Modern Steam Era`;
+    const dateInfo = getGameDate(this.state);
+    const eraSnap = evaluateEraProgress(this.state);
+    const goalChecklist = eraSnap.checks
+      .map((c) => `${c.met ? '✓' : '○'} ${c.label} (${Math.floor(c.current)}/${c.target})`)
+      .join(' · ');
+    const dateTitle = eraSnap.nextEra
+      ? `${dateInfo.eraTitle} → Next: ${eraSnap.nextEra.dateLabel} (${eraSnap.nextEra.title}) — ${goalChecklist}`
+      : `${dateInfo.eraTitle} · Golden Age of Steam`;
 
     if (!this.topBarEl.dataset.init) {
       this.topBarEl.dataset.init = '1';
@@ -552,7 +691,10 @@ export class GameHud {
           <div class="stock-item" title="Machined Parts (wheels, axles & boilers for building trains)"><span class="stock-label">Parts</span><span class="stock-val" id="hud-parts"></span></div>
           <div class="stock-item"><span class="stock-label">Water</span><span class="stock-val" id="hud-water"></span></div>
         </div>
-        <div class="panel date-pill hud-interactive" id="hud-date" title="${dateTitle}">📅 ${dateInfo.formatted}</div>
+        <div class="panel date-pill hud-interactive" id="hud-date-wrap" title="${dateTitle}">
+          <span id="hud-date">📅 ${dateInfo.formatted}</span>
+          <button class="btn btn-primary" id="btn-grand-unveiling" style="display:none;padding:2px 8px;font-size:11px;"></button>
+        </div>
         <div class="panel milestone-pill hud-interactive" id="hud-milestone">
           <div>
             <div class="milestone-title" id="ms-title"></div>
@@ -639,6 +781,9 @@ export class GameHud {
       this.topBarEl.querySelector('#btn-new')!.addEventListener('click', () => {
         this.cb.onNewGame();
       });
+      this.topBarEl.querySelector('#btn-grand-unveiling')?.addEventListener('click', () => {
+        this.cb.onTriggerEraUnveiling();
+      });
     }
 
     (this.topBarEl.querySelector('#hud-cash') as HTMLElement).textContent = `$${Math.floor(this.state.cash)}`;
@@ -649,10 +794,19 @@ export class GameHud {
     (this.topBarEl.querySelector('#hud-plates') as HTMLElement).textContent = `${plates}`;
     (this.topBarEl.querySelector('#hud-parts') as HTMLElement).textContent = `${parts}`;
     (this.topBarEl.querySelector('#hud-water') as HTMLElement).textContent = `${water}`;
+    const dateWrap = this.topBarEl.querySelector('#hud-date-wrap') as HTMLElement | null;
+    if (dateWrap) dateWrap.title = dateTitle;
     const dateEl = this.topBarEl.querySelector('#hud-date') as HTMLElement | null;
-    if (dateEl) {
-      dateEl.textContent = `📅 ${dateInfo.formatted}`;
-      dateEl.title = dateTitle;
+    if (dateEl) dateEl.textContent = `📅 ${dateInfo.formatted}`;
+    const unveilBtn = this.topBarEl.querySelector('#btn-grand-unveiling') as HTMLButtonElement | null;
+    if (unveilBtn) {
+      if (eraSnap.readyForUnveiling && eraSnap.nextEra) {
+        unveilBtn.style.display = 'inline-block';
+        unveilBtn.textContent = `🎺 Grand Unveiling: ${eraSnap.nextEra.dateLabel}`;
+        unveilBtn.title = `Unveil ${eraSnap.nextEra.title} (${LOCO_SPECS[eraSnap.nextEra.unveilsLoco].label})`;
+      } else {
+        unveilBtn.style.display = 'none';
+      }
     }
 
     if (ms) {
@@ -758,7 +912,7 @@ export class GameHud {
   }
 
   public renderHint(): void {
-    if (!this.showHint || this.activeDrawer !== 'none') {
+    if (!this.showHint || this.activeDrawer !== 'none' || this.introFlowActive) {
       this.hintEl.style.display = 'none';
       return;
     }
@@ -781,7 +935,7 @@ export class GameHud {
           ? 'var(--accent-green)'
           : c.index === snap.activeChapterIndex
             ? 'var(--accent-gold)'
-            : 'rgba(255,255,255,0.16)';
+            : 'rgba(112,79,36,0.22)';
         return `<span title="Chapter ${c.index + 1}: ${c.title}" style="flex:1;height:4px;border-radius:99px;background:${bg};"></span>`;
       })
       .join('');
@@ -1176,6 +1330,8 @@ export class GameHud {
       this.cb.onBuildFirstStation(sc.hexKey ?? rwHex);
       this.renderDrawer();
       this.renderInspector();
+    } else if (sc.kind === 'trigger_unveiling') {
+      this.cb.onTriggerEraUnveiling();
     }
   }
 
@@ -1727,7 +1883,7 @@ export class GameHud {
           <span style="font-weight:700;color:var(--accent-gold);">Manufacture Train</span>
           <span class="muted">Town Tier Lv ${maxTownLv}</span>
         </div>
-        <div class="muted" style="margin-bottom:6px;padding:4px 6px;background:rgba(255,255,255,0.04);border-radius:5px;">
+        <div class="muted" style="margin-bottom:6px;padding:4px 6px;background:rgba(112,79,36,0.1);border-radius:5px;">
           Stockpile: <strong>${Math.floor(stock.plates)}</strong> Plates · <strong>${Math.floor(stock.parts)}</strong> Machined Parts · <strong>${Math.floor(stock.ingots)}</strong> Ingots
         </div>
         ${
@@ -1749,7 +1905,7 @@ export class GameHud {
         <div class="row" style="margin-bottom:6px;flex-wrap:wrap;gap:4px;">
           ${renderLocoBtns(laterLocos)}
         </div>
-        <div class="muted" style="font-size:10px;padding:4px 6px;margin-bottom:6px;background:rgba(255,255,255,0.04);border-radius:5px;">
+        <div class="muted" style="font-size:10px;padding:4px 6px;margin-bottom:6px;background:rgba(112,79,36,0.1);border-radius:5px;">
           <strong>${selSpec.eraLabel}</strong> · Speed ${selSpec.baseMaxSpeed.toFixed(2)} u/s · Power ${selSpec.tractivePower}<br/>${selSpec.historicalBlurb}
         </div>
         <div class="row" style="margin-bottom:5px;flex-wrap:wrap;">

@@ -115,8 +115,8 @@ export class TrainRenderer {
     const gears: Array<{ obj: THREE.Object3D; dir: number }> = [];
 
     const woodTex = getWoodPlankTexture();
-    const castIronMat = new THREE.MeshStandardMaterial({ color: '#33383e', roughness: 0.65, metalness: 0.45 });
-    const darkIronMat = new THREE.MeshStandardMaterial({ color: '#24282e', roughness: 0.52, metalness: 0.5 });
+    const castIronMat = new THREE.MeshStandardMaterial({ color: '#4d5661', roughness: 0.58, metalness: 0.42 });
+    const darkIronMat = new THREE.MeshStandardMaterial({ color: '#39414a', roughness: 0.48, metalness: 0.46 });
     const brassMat = new THREE.MeshStandardMaterial({ color: '#e5b852', metalness: 0.82, roughness: 0.24 });
     const copperMat = new THREE.MeshStandardMaterial({ color: '#c47744', metalness: 0.72, roughness: 0.3 });
     const oakMat = new THREE.MeshStandardMaterial({ color: '#e8d0b5', map: woodTex, roughness: 0.85 });
@@ -272,8 +272,8 @@ export class TrainRenderer {
     const verticalYokes: Array<{ obj: THREE.Object3D; baseY: number; phase: number; amp: number }> = [];
 
     const woodTex = getWoodPlankTexture();
-    const boilerMat = new THREE.MeshStandardMaterial({ color: '#393e44', roughness: 0.56, metalness: 0.42 });
-    const darkIronMat = new THREE.MeshStandardMaterial({ color: '#22262b', roughness: 0.5, metalness: 0.5 });
+    const boilerMat = new THREE.MeshStandardMaterial({ color: '#4d5661', roughness: 0.52, metalness: 0.4 });
+    const darkIronMat = new THREE.MeshStandardMaterial({ color: '#39414a', roughness: 0.48, metalness: 0.46 });
     const brassMat = new THREE.MeshStandardMaterial({ color: '#e5b852', metalness: 0.82, roughness: 0.24 });
     const oakMat = new THREE.MeshStandardMaterial({ color: '#e5ccb0', map: woodTex, roughness: 0.85 });
     const beamMat = new THREE.MeshStandardMaterial({ color: '#b23b31', roughness: 0.62 });
@@ -915,6 +915,71 @@ export class TrainRenderer {
     }
 
     return { group2D: g, stallRing };
+  }
+
+  public createShowcaseModel(locoType: LocoType): {
+    root: THREE.Group;
+    animate: (wheelAngle: number) => void;
+    stackWorldPos: (out: THREE.Vector3) => void;
+  } {
+    const dummyTrain = {
+      id: 'showcase',
+      name: LOCO_SPECS[locoType].label,
+      locoType,
+    } as TrainState;
+    const loco3D = this.buildLoco3D(dummyTrain);
+    const root = new THREE.Group();
+    root.add(loco3D.group3D);
+    const animTargets: Array<{
+      wheels: THREE.Object3D[];
+      rods: THREE.Object3D[];
+      flywheels?: THREE.Object3D[];
+      gears?: Array<{ obj: THREE.Object3D; dir: number }>;
+      verticalYokes?: Array<{ obj: THREE.Object3D; baseY: number; phase: number; amp: number }>;
+      diagonalRods?: Array<{ obj: THREE.Object3D; baseY: number; baseZ: number; phase: number; amp: number }>;
+    }> = [loco3D];
+
+    if (LOCO_SPECS[locoType].hasTender) {
+      const t3 = this.buildTender3D(locoType);
+      t3.group3D.position.set(0, 0, -0.34);
+      root.add(t3.group3D);
+      animTargets.push({ wheels: t3.wheels, rods: [] });
+    }
+
+    return {
+      root,
+      animate: (wheelAngle: number) => {
+        for (const part of animTargets) {
+          for (const w of part.wheels) w.rotation.x = wheelAngle;
+          for (const rod of part.rods) {
+            rod.position.y = 0.04 + Math.sin(wheelAngle) * 0.013;
+            rod.position.z = Math.cos(wheelAngle) * 0.013;
+          }
+          if (part.flywheels) {
+            for (const fw of part.flywheels) fw.rotation.x = wheelAngle * 1.4;
+          }
+          if (part.gears) {
+            for (const gr of part.gears) gr.obj.rotation.x = wheelAngle * gr.dir;
+          }
+          if (part.verticalYokes) {
+            for (const vk of part.verticalYokes) {
+              vk.obj.position.y = vk.baseY + Math.sin(wheelAngle + vk.phase) * vk.amp;
+            }
+          }
+          if (part.diagonalRods) {
+            for (const dr of part.diagonalRods) {
+              const stroke = Math.sin(wheelAngle + dr.phase) * dr.amp;
+              dr.obj.position.y = dr.baseY + Math.sin(0.63) * stroke;
+              dr.obj.position.z = dr.baseZ - Math.cos(0.63) * stroke;
+            }
+          }
+        }
+      },
+      stackWorldPos: (out: THREE.Vector3) => {
+        root.updateMatrixWorld(true);
+        loco3D.stackAnchor.getWorldPosition(out);
+      },
+    };
   }
 
   private buildTrainVisual(state: GameState, train: TrainState): TrainVisual {
