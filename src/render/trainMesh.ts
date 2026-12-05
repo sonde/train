@@ -74,25 +74,25 @@ export class TrainRenderer {
     const isPacific = train.locoType === 'pacific_462';
 
     const boilerColor = isPacific
-      ? '#1b385c'
+      ? '#2b588e'
       : isAmerican
-        ? '#782525'
+        ? '#9e3836'
         : isHeavy
-          ? '#22272c'
-          : '#215438';
+          ? '#3b424a'
+          : '#2f734e';
     const cabColor = isPacific
-      ? '#213f66'
+      ? '#34639c'
       : isAmerican
-        ? '#6b2222'
+        ? '#8c3434'
         : isHeavy
-          ? '#302723'
-          : '#264b35';
+          ? '#4b4039'
+          : '#386a4c';
 
-    const boilerMat = new THREE.MeshStandardMaterial({ color: boilerColor, roughness: 0.42, metalness: 0.28 });
-    const smokeboxMat = new THREE.MeshStandardMaterial({ color: '#1b1e22', roughness: 0.48, metalness: 0.42 });
-    const brassMat = new THREE.MeshStandardMaterial({ color: '#d8a942', metalness: 0.82, roughness: 0.24 });
-    const chassisMat = new THREE.MeshStandardMaterial({ color: '#2b2522', roughness: 0.72 });
-    const bufferBeamMat = new THREE.MeshStandardMaterial({ color: '#8f2c24', roughness: 0.65 });
+    const boilerMat = new THREE.MeshStandardMaterial({ color: boilerColor, roughness: 0.4, metalness: 0.28 });
+    const smokeboxMat = new THREE.MeshStandardMaterial({ color: '#353a42', roughness: 0.45, metalness: 0.42 });
+    const brassMat = new THREE.MeshStandardMaterial({ color: '#e5b852', metalness: 0.8, roughness: 0.24 });
+    const chassisMat = new THREE.MeshStandardMaterial({ color: '#483f3a', roughness: 0.68 });
+    const bufferBeamMat = new THREE.MeshStandardMaterial({ color: '#b23b31', roughness: 0.6 });
     const cabMat = new THREE.MeshStandardMaterial({ color: cabColor, roughness: 0.62 });
     const fireboxMat = new THREE.MeshStandardMaterial({
       color: '#ffd275',
@@ -235,7 +235,7 @@ export class TrainRenderer {
   private buildTender3D(locoType: LocoType): { group3D: THREE.Group; wheels: THREE.Object3D[] } {
     const g = new THREE.Group();
     const wheels: THREE.Object3D[] = [];
-    const tint = locoType === 'pacific_462' ? '#1b385c' : locoType === 'american_440' ? '#782525' : '#24292e';
+    const tint = locoType === 'pacific_462' ? '#2b588e' : locoType === 'american_440' ? '#9e3836' : '#3d454d';
     const bodyMat = new THREE.MeshStandardMaterial({ color: tint, roughness: 0.52 });
     const brassMat = new THREE.MeshStandardMaterial({ color: '#d8a942', metalness: 0.8, roughness: 0.25 });
     const body = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.125, 0.29), bodyMat);
@@ -266,7 +266,7 @@ export class TrainRenderer {
     const g = new THREE.Group();
     const wheels: THREE.Object3D[] = [];
     const woodTex = getWoodPlankTexture();
-    const frameMat = new THREE.MeshStandardMaterial({ color: '#3b332d', roughness: 0.8 });
+    const frameMat = new THREE.MeshStandardMaterial({ color: '#584c43', roughness: 0.75 });
     const bed = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.03, 0.34), frameMat);
     bed.position.set(0, 0.055, 0);
     bed.castShadow = true;
@@ -280,7 +280,7 @@ export class TrainRenderer {
 
     let cargoMesh: THREE.Mesh;
     if (wagon.type === 'hopper') {
-      const wallMat = new THREE.MeshStandardMaterial({ color: '#6b4736', map: woodTex, roughness: 0.78 });
+      const wallMat = new THREE.MeshStandardMaterial({ color: '#c48d68', map: woodTex, roughness: 0.78 });
       const walls = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.09, 0.3), wallMat);
       walls.position.set(0, 0.11, 0);
       walls.castShadow = true;
@@ -293,8 +293,8 @@ export class TrainRenderer {
       cargoMesh.position.set(0, 0.155, 0);
       g.add(cargoMesh);
     } else if (wagon.type === 'boxcar') {
-      const boxMat = new THREE.MeshStandardMaterial({ color: '#8f3f2d', map: woodTex, roughness: 0.82 });
-      const roofMat = new THREE.MeshStandardMaterial({ color: '#3a4046', roughness: 0.7 });
+      const boxMat = new THREE.MeshStandardMaterial({ color: '#de785c', map: woodTex, roughness: 0.8 });
+      const roofMat = new THREE.MeshStandardMaterial({ color: '#555e67', roughness: 0.68 });
       const body = new THREE.Mesh(new THREE.BoxGeometry(0.165, 0.135, 0.32), boxMat);
       body.position.set(0, 0.132, 0);
       body.castShadow = true;
@@ -312,7 +312,7 @@ export class TrainRenderer {
       cargoMesh.position.set(0, 0.13, 0);
       g.add(cargoMesh);
     } else if (wagon.type === 'flatbed') {
-      const woodMat = new THREE.MeshStandardMaterial({ color: '#9c6c41', map: woodTex, roughness: 0.85 });
+      const woodMat = new THREE.MeshStandardMaterial({ color: '#f2dec6', map: woodTex, roughness: 0.82 });
       const deck = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.025, 0.32), woodMat);
       deck.position.set(0, 0.075, 0);
       g.add(deck);

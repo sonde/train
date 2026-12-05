@@ -66,12 +66,12 @@ export class BuildingRenderer {
     const stoneTex = getStoneMasonryTexture();
     const winTex = getWarmWindowTexture();
 
-    const brickMat = new THREE.MeshStandardMaterial({ color: '#b85a47', map: brickTex, roughness: 0.82 });
-    const woodMat = new THREE.MeshStandardMaterial({ color: '#9c7148', map: woodTex, roughness: 0.86 });
-    const darkTimberMat = new THREE.MeshStandardMaterial({ color: '#4d392b', map: woodTex, roughness: 0.88 });
-    const stoneMat = new THREE.MeshStandardMaterial({ color: '#9c988f', map: stoneTex, roughness: 0.9 });
-    const roofMat = new THREE.MeshStandardMaterial({ color: '#4c5661', map: slateTex, roughness: 0.78 });
-    const ironMat = new THREE.MeshStandardMaterial({ color: '#393e44', metalness: 0.45, roughness: 0.5 });
+    const brickMat = new THREE.MeshStandardMaterial({ color: '#ffffff', map: brickTex, roughness: 0.8 });
+    const woodMat = new THREE.MeshStandardMaterial({ color: '#ffffff', map: woodTex, roughness: 0.84 });
+    const darkTimberMat = new THREE.MeshStandardMaterial({ color: '#b89b80', map: woodTex, roughness: 0.86 });
+    const stoneMat = new THREE.MeshStandardMaterial({ color: '#ffffff', map: stoneTex, roughness: 0.88 });
+    const roofMat = new THREE.MeshStandardMaterial({ color: '#ffffff', map: slateTex, roughness: 0.76 });
+    const ironMat = new THREE.MeshStandardMaterial({ color: '#5a626b', metalness: 0.45, roughness: 0.46 });
     const brassMat = new THREE.MeshStandardMaterial({ color: '#d4a644', metalness: 0.75, roughness: 0.28 });
     const copperMat = new THREE.MeshStandardMaterial({ color: '#4e8a77', metalness: 0.35, roughness: 0.5 });
     const warmWinMat = new THREE.MeshStandardMaterial({
@@ -385,7 +385,7 @@ export class BuildingRenderer {
       base.receiveShadow = true;
       g.add(base);
 
-      const millHallMat = new THREE.MeshStandardMaterial({ color: '#456782', map: brickTex, roughness: 0.72 });
+      const millHallMat = new THREE.MeshStandardMaterial({ color: '#9fc0d9', map: brickTex, roughness: 0.72 });
       const hall = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.28, 0.44), millHallMat);
       hall.position.set(-0.04, 0.21, -0.04);
       hall.castShadow = true;
@@ -467,7 +467,7 @@ export class BuildingRenderer {
     } else if (bld.type === 'town') {
       // Town plaza pad: earthy village square at Lv1 -> paved cobblestone plaza at Lv2+
       const plazaMat = new THREE.MeshStandardMaterial({
-        color: bld.level === 1 ? '#b2a384' : '#858078',
+        color: bld.level === 1 ? '#d0c2a4' : '#e6e0d4',
         map: bld.level >= 2 ? stoneTex : null,
         roughness: 0.92,
       });
@@ -477,7 +477,7 @@ export class BuildingRenderer {
       g.add(plaza);
 
       // Cozy 1800s half-timbered cottages at Lv1 -> brick Victorian townhouses at Lv2+
-      const cottageRoofMat = new THREE.MeshStandardMaterial({ color: '#8a6248', map: slateTex, roughness: 0.84 });
+      const cottageRoofMat = new THREE.MeshStandardMaterial({ color: '#e6b89c', map: slateTex, roughness: 0.82 });
       const starterHouses: Array<[number, number, number, number, string, boolean]> = [
         [-0.24, -0.18, 0.92, 0.17, '#dfd0b8', false],
         [0.22, -0.15, 0.86, 0.16, '#d4c3a7', false],

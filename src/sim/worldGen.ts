@@ -427,6 +427,8 @@ export function createNewGame(seed = 4207): GameState {
     nextVillageSpawnTime: 90,
     guideCompletedChapters: [],
     guideCompletedSteps: [],
+    loanBalance: 0,
+    loanInterestTimer: 0,
     nextId,
   };
 }

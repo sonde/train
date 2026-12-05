@@ -37,13 +37,13 @@ export function getBrickTexture(): THREE.CanvasTexture | null {
     'brick',
     128,
     (ctx, s) => {
-      ctx.fillStyle = '#c9bfae';
+      ctx.fillStyle = '#ddd4c4';
       ctx.fillRect(0, 0, s, s);
       const rows = 8;
       const cols = 4;
       const rh = s / rows;
       const cw = s / cols;
-      const tones = ['#944133', '#87392c', '#a14b3b', '#7b3428', '#994737'];
+      const tones = ['#c86752', '#bb5b47', '#d4745d', '#b05340', '#ce6d58'];
       for (let r = 0; r < rows; r++) {
         const offset = (r % 2) * (cw * 0.5);
         for (let c = -1; c <= cols; c++) {
@@ -62,11 +62,11 @@ export function getWoodPlankTexture(): THREE.CanvasTexture | null {
     'wood',
     128,
     (ctx, s) => {
-      ctx.fillStyle = '#735032';
+      ctx.fillStyle = '#aa7d52';
       ctx.fillRect(0, 0, s, s);
       const planks = 6;
       const pw = s / planks;
-      const shades = ['#6d4c30', '#7b5636', '#654428', '#755233'];
+      const shades = ['#a3774d', '#b38659', '#976c44', '#ad8053'];
       for (let i = 0; i < planks; i++) {
         ctx.fillStyle = shades[i % shades.length];
         ctx.fillRect(0, i * pw + 1, s, pw - 2);
@@ -84,13 +84,13 @@ export function getSlateRoofTexture(): THREE.CanvasTexture | null {
     'slate',
     128,
     (ctx, s) => {
-      ctx.fillStyle = '#333b44';
+      ctx.fillStyle = '#535e69';
       ctx.fillRect(0, 0, s, s);
       const rows = 8;
       const cols = 6;
       const rh = s / rows;
       const cw = s / cols;
-      const shades = ['#3a434d', '#434d58', '#2f3740', '#3f4852'];
+      const shades = ['#5d6a76', '#677481', '#505b66', '#626f7c'];
       for (let r = 0; r < rows; r++) {
         const off = (r % 2) * (cw * 0.5);
         for (let c = -1; c <= cols; c++) {
@@ -109,13 +109,13 @@ export function getStoneMasonryTexture(): THREE.CanvasTexture | null {
     'stone',
     128,
     (ctx, s) => {
-      ctx.fillStyle = '#6f6b63';
+      ctx.fillStyle = '#979289';
       ctx.fillRect(0, 0, s, s);
       const rows = 6;
       const cols = 4;
       const rh = s / rows;
       const cw = s / cols;
-      const shades = ['#89857c', '#7c7870', '#928e85', '#827e75'];
+      const shades = ['#b5b0a6', '#a7a298', '#c0bbb0', '#aea99f'];
       for (let r = 0; r < rows; r++) {
         const off = (r % 2) * (cw * 0.45);
         for (let c = -1; c <= cols; c++) {
@@ -134,9 +134,9 @@ export function getBallastTexture(): THREE.CanvasTexture | null {
     'ballast',
     128,
     (ctx, s) => {
-      ctx.fillStyle = '#7e766b';
+      ctx.fillStyle = '#a89f91';
       ctx.fillRect(0, 0, s, s);
-      const specks = ['#676057', '#948c80', '#5a534b', '#a39b8e'];
+      const specks = ['#90877a', '#beb5a7', '#82796d', '#ccc3b4'];
       let h = 1337;
       for (let i = 0; i < 420; i++) {
         h = (h * 1664525 + 1013904223) >>> 0;

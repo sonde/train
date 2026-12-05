@@ -39,6 +39,12 @@ export function migrateGameState(state: GameState): GameState {
   if (!Array.isArray(state.guideCompletedSteps)) {
     state.guideCompletedSteps = [];
   }
+  if (typeof state.loanBalance !== 'number') {
+    state.loanBalance = 0;
+  }
+  if (typeof state.loanInterestTimer !== 'number') {
+    state.loanInterestTimer = 0;
+  }
   return state;
 }
 

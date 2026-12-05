@@ -1,5 +1,5 @@
 import { hexDistance, hexNeighbors, oppositePort } from './hex';
-import { canAffordCost, spendCost } from './trackBuilder';
+import { canAffordCost, getIndustrialPoolBuildings, spendCost } from './trackBuilder';
 import {
   BUILDING_SPECS,
   Building,
@@ -129,6 +129,33 @@ export function getAdjacentBuildings(state: GameState, hexKeyStr: string): Build
     }
   }
   return res;
+}
+
+/**
+ * Returns direct neighbor buildings plus buildings sharing any adjacent Train Stop
+ * (e.g. a Smelter at (0,-2) sharing Millbrook Station at (0,-1) with Millbrook (0,0)).
+ */
+export function getWorkshopSupplySources(state: GameState, hexKeyStr: string): Building[] {
+  const seen = new Set<string>();
+  const out: Building[] = [];
+  const direct = getAdjacentBuildings(state, hexKeyStr);
+  for (const b of direct) {
+    if (!seen.has(b.id)) {
+      seen.add(b.id);
+      out.push(b);
+    }
+  }
+  for (const b of direct) {
+    if (b.type === 'train_stop') {
+      for (const sb of getAdjacentBuildings(state, b.hexKey)) {
+        if (sb.hexKey !== hexKeyStr && !seen.has(sb.id)) {
+          seen.add(sb.id);
+          out.push(sb);
+        }
+      }
+    }
+  }
+  return out;
 }
 
 export function isAdjacentToWater(state: GameState, hexKeyStr: string): boolean {
@@ -471,6 +498,7 @@ export function tickBuildingsProduction(state: GameState, dt: number): void {
     const tile = state.tiles[bld.hexKey];
     if (!tile) continue;
     const rateMult = 1 + 0.65 * (bld.level - 1);
+    const workshopRateMult = 1 + 0.75 * (bld.level - 1);
 
     if (bld.type === 'coal_mine') {
       const rate = 2.4 * tile.resourceRichness * rateMult;
@@ -501,18 +529,19 @@ export function tickBuildingsProduction(state: GameState, dt: number): void {
         bld.storage.water = Math.min(bld.capacity, bld.storage.water + 1.8 * dt);
       }
     } else if (bld.type === 'smelter') {
-      const adj = getAdjacentBuildings(state, bld.hexKey);
-      // Pull iron & coal from adjacent Railworks, Towns (hub), Storage Yards, Stops, or Mines up to local buffer
+      const adj = getWorkshopSupplySources(state, bld.hexKey);
+      // Pull iron & coal from adjacent or station-shared Railworks, Towns, Storage Yards, Stops, or Mines
       for (const adjBld of adj) {
         if (
           adjBld.type === 'railworks' ||
           adjBld.id === state.railworksId ||
+          adjBld.type === 'town' ||
           adjBld.type === 'storage_yard' ||
           adjBld.type === 'train_stop' ||
           adjBld.type === 'iron_mine'
         ) {
           if (bld.storage.iron < 40 && adjBld.storage.iron > 0.5) {
-            const xfer = Math.min(6 * rateMult * dt, 40 - bld.storage.iron, adjBld.storage.iron);
+            const xfer = Math.min(7.5 * workshopRateMult * dt, 40 - bld.storage.iron, adjBld.storage.iron);
             adjBld.storage.iron -= xfer;
             bld.storage.iron += xfer;
           }
@@ -520,12 +549,13 @@ export function tickBuildingsProduction(state: GameState, dt: number): void {
         if (
           adjBld.type === 'railworks' ||
           adjBld.id === state.railworksId ||
+          adjBld.type === 'town' ||
           adjBld.type === 'storage_yard' ||
           adjBld.type === 'train_stop' ||
           adjBld.type === 'coal_mine'
         ) {
           if (bld.storage.coal < 40 && adjBld.storage.coal > 0.5) {
-            const xfer = Math.min(6 * rateMult * dt, 40 - bld.storage.coal, adjBld.storage.coal);
+            const xfer = Math.min(7.5 * workshopRateMult * dt, 40 - bld.storage.coal, adjBld.storage.coal);
             adjBld.storage.coal -= xfer;
             bld.storage.coal += xfer;
           }
@@ -533,7 +563,7 @@ export function tickBuildingsProduction(state: GameState, dt: number): void {
       }
 
       // Smelt 2 Iron + 1 Coal -> 1 Steel Ingot
-      const maxBatch = 0.85 * rateMult * dt;
+      const maxBatch = 1.35 * workshopRateMult * dt;
       const smeltQty = Math.min(
         maxBatch,
         bld.storage.iron / 2,
@@ -547,28 +577,33 @@ export function tickBuildingsProduction(state: GameState, dt: number): void {
         state.stats.ingotsProduced += smeltQty;
       }
 
-      // Push finished ingots into adjacent Storage Yards if available
+      // Push finished ingots into adjacent Storage Yards or Rolling Mills
       if (bld.storage.ingots > 0.5) {
-        for (const adjBld of adj) {
-          if (adjBld.type === 'storage_yard' && adjBld.storage.ingots < adjBld.capacity) {
-            const xfer = Math.min(4 * rateMult * dt, bld.storage.ingots, adjBld.capacity - adjBld.storage.ingots);
+        const directAdj = getAdjacentBuildings(state, bld.hexKey);
+        for (const adjBld of directAdj) {
+          if (
+            (adjBld.type === 'storage_yard' || adjBld.type === 'rolling_mill') &&
+            adjBld.storage.ingots < adjBld.capacity
+          ) {
+            const xfer = Math.min(6 * workshopRateMult * dt, bld.storage.ingots, adjBld.capacity - adjBld.storage.ingots);
             bld.storage.ingots -= xfer;
             adjBld.storage.ingots += xfer;
           }
         }
       }
     } else if (bld.type === 'rolling_mill') {
-      const adj = getAdjacentBuildings(state, bld.hexKey);
+      const adj = getWorkshopSupplySources(state, bld.hexKey);
       for (const adjBld of adj) {
         if (
           adjBld.type === 'smelter' ||
           adjBld.type === 'railworks' ||
           adjBld.id === state.railworksId ||
+          adjBld.type === 'town' ||
           adjBld.type === 'storage_yard' ||
           adjBld.type === 'train_stop'
         ) {
           if (bld.storage.ingots < 40 && adjBld.storage.ingots > 0.2) {
-            const xfer = Math.min(5 * rateMult * dt, 40 - bld.storage.ingots, adjBld.storage.ingots);
+            const xfer = Math.min(7.5 * workshopRateMult * dt, 40 - bld.storage.ingots, adjBld.storage.ingots);
             adjBld.storage.ingots -= xfer;
             bld.storage.ingots += xfer;
           }
@@ -576,12 +611,13 @@ export function tickBuildingsProduction(state: GameState, dt: number): void {
         if (
           adjBld.type === 'railworks' ||
           adjBld.id === state.railworksId ||
+          adjBld.type === 'town' ||
           adjBld.type === 'storage_yard' ||
           adjBld.type === 'train_stop' ||
           adjBld.type === 'coal_mine'
         ) {
           if (bld.storage.coal < 40 && adjBld.storage.coal > 0.2) {
-            const xfer = Math.min(5 * rateMult * dt, 40 - bld.storage.coal, adjBld.storage.coal);
+            const xfer = Math.min(7.5 * workshopRateMult * dt, 40 - bld.storage.coal, adjBld.storage.coal);
             adjBld.storage.coal -= xfer;
             bld.storage.coal += xfer;
           }
@@ -589,7 +625,7 @@ export function tickBuildingsProduction(state: GameState, dt: number): void {
       }
 
       // Roll 2 Steel Ingots + 1 Coal -> 2 Steel Plates
-      const maxBatch = 0.8 * rateMult * dt;
+      const maxBatch = 1.3 * workshopRateMult * dt;
       const rollQty = Math.min(
         maxBatch,
         bld.storage.ingots / 2,
@@ -603,31 +639,33 @@ export function tickBuildingsProduction(state: GameState, dt: number): void {
         state.stats.platesProduced = (state.stats.platesProduced ?? 0) + rollQty * 2;
       }
 
-      // Forward plates into adjacent Machine Works, Storage Yards, or Railworks
+      // Forward plates into directly adjacent Machine Works, Storage Yards, or Railworks
       if (bld.storage.plates > 0.5) {
-        for (const adjBld of adj) {
+        const directAdj = getAdjacentBuildings(state, bld.hexKey);
+        for (const adjBld of directAdj) {
           if (
             (adjBld.type === 'machine_works' || adjBld.type === 'storage_yard' || adjBld.id === state.railworksId) &&
             adjBld.storage.plates < adjBld.capacity
           ) {
-            const xfer = Math.min(4 * rateMult * dt, bld.storage.plates, adjBld.capacity - adjBld.storage.plates);
+            const xfer = Math.min(6 * workshopRateMult * dt, bld.storage.plates, adjBld.capacity - adjBld.storage.plates);
             bld.storage.plates -= xfer;
             adjBld.storage.plates += xfer;
           }
         }
       }
     } else if (bld.type === 'machine_works') {
-      const adj = getAdjacentBuildings(state, bld.hexKey);
+      const adj = getWorkshopSupplySources(state, bld.hexKey);
       for (const adjBld of adj) {
         if (
           adjBld.type === 'rolling_mill' ||
           adjBld.type === 'railworks' ||
           adjBld.id === state.railworksId ||
+          adjBld.type === 'town' ||
           adjBld.type === 'storage_yard' ||
           adjBld.type === 'train_stop'
         ) {
           if (bld.storage.plates < 40 && adjBld.storage.plates > 0.2) {
-            const xfer = Math.min(5 * rateMult * dt, 40 - bld.storage.plates, adjBld.storage.plates);
+            const xfer = Math.min(7.5 * workshopRateMult * dt, 40 - bld.storage.plates, adjBld.storage.plates);
             adjBld.storage.plates -= xfer;
             bld.storage.plates += xfer;
           }
@@ -636,11 +674,12 @@ export function tickBuildingsProduction(state: GameState, dt: number): void {
           adjBld.type === 'smelter' ||
           adjBld.type === 'railworks' ||
           adjBld.id === state.railworksId ||
+          adjBld.type === 'town' ||
           adjBld.type === 'storage_yard' ||
           adjBld.type === 'train_stop'
         ) {
           if (bld.storage.ingots < 40 && adjBld.storage.ingots > 0.2) {
-            const xfer = Math.min(5 * rateMult * dt, 40 - bld.storage.ingots, adjBld.storage.ingots);
+            const xfer = Math.min(7.5 * workshopRateMult * dt, 40 - bld.storage.ingots, adjBld.storage.ingots);
             adjBld.storage.ingots -= xfer;
             bld.storage.ingots += xfer;
           }
@@ -648,7 +687,7 @@ export function tickBuildingsProduction(state: GameState, dt: number): void {
       }
 
       // Machine 2 Steel Plates + 1 Steel Ingot -> 2 Machined Parts
-      const maxBatch = 0.75 * rateMult * dt;
+      const maxBatch = 1.2 * workshopRateMult * dt;
       const machQty = Math.min(
         maxBatch,
         bld.storage.plates / 2,
@@ -663,12 +702,13 @@ export function tickBuildingsProduction(state: GameState, dt: number): void {
       }
 
       if (bld.storage.parts > 0.5) {
-        for (const adjBld of adj) {
+        const directAdj = getAdjacentBuildings(state, bld.hexKey);
+        for (const adjBld of directAdj) {
           if (
             (adjBld.type === 'storage_yard' || adjBld.id === state.railworksId) &&
             adjBld.storage.parts < adjBld.capacity
           ) {
-            const xfer = Math.min(4 * rateMult * dt, bld.storage.parts, adjBld.capacity - adjBld.storage.parts);
+            const xfer = Math.min(6 * workshopRateMult * dt, bld.storage.parts, adjBld.capacity - adjBld.storage.parts);
             bld.storage.parts -= xfer;
             adjBld.storage.parts += xfer;
           }
@@ -770,9 +810,9 @@ export function getCargoCashValue(cargo: CargoType, townElevation: number): numb
     timber: 6,
     iron: 8,
     water: 4,
-    ingots: 20,
-    plates: 32,
-    parts: 48,
+    ingots: 24,
+    plates: 38,
+    parts: 56,
   };
   const elevBonus = townElevation >= 3 ? 1.65 : townElevation === 2 ? 1.3 : 1.0;
   return base[cargo] * elevBonus;
@@ -1136,4 +1176,141 @@ export function buildFirstStationBeside(
     portB: spot.portB,
     cost: totalCost,
   };
+}
+
+export function isBankMarketUnlocked(state: GameState): boolean {
+  return (state.guideCompletedChapters ?? []).includes(0) || getHighestTownLevel(state) >= 2;
+}
+
+export function getLoanCreditLimit(state: GameState): number {
+  const maxLv = getHighestTownLevel(state);
+  const lineCount = Object.keys(state.lines).length;
+  return 400 + (maxLv - 1) * 350 + Math.min(4, lineCount) * 75;
+}
+
+export function takeBankLoan(state: GameState, amount: number): { ok: boolean; reason?: string } {
+  if (!isBankMarketUnlocked(state)) {
+    return { ok: false, reason: 'Finish the Quick Start guide to unlock the Railway Bank' };
+  }
+  const clean = Math.round(amount);
+  if (clean <= 0) return { ok: false, reason: 'Invalid loan amount' };
+  const limit = getLoanCreditLimit(state);
+  const current = state.loanBalance ?? 0;
+  if (current + clean > limit) {
+    return { ok: false, reason: `Credit limit $${limit} reached (owed $${Math.round(current)})` };
+  }
+  state.loanBalance = current + clean;
+  state.cash += clean;
+  return { ok: true };
+}
+
+export function repayBankLoan(
+  state: GameState,
+  amount: number
+): { ok: boolean; repaid?: number; reason?: string } {
+  const owed = state.loanBalance ?? 0;
+  if (owed <= 0) return { ok: false, reason: 'No active loan balance' };
+  const toPay = Math.min(owed, Math.floor(state.cash), Math.max(0, Math.round(amount)));
+  if (toPay <= 0) return { ok: false, reason: 'Not enough cash to repay loan' };
+  state.cash -= toPay;
+  state.loanBalance = Math.max(0, owed - toPay);
+  return { ok: true, repaid: toPay };
+}
+
+export const BANK_INTEREST_INTERVAL = 20;
+export const BANK_INTEREST_RATE = 0.04;
+
+export function tickBankLoan(state: GameState, dt: number): void {
+  const owed = state.loanBalance ?? 0;
+  if (owed <= 0) {
+    state.loanInterestTimer = 0;
+    return;
+  }
+  state.loanInterestTimer = (state.loanInterestTimer ?? 0) + dt;
+  while (state.loanInterestTimer >= BANK_INTEREST_INTERVAL && state.loanBalance > 0) {
+    state.loanInterestTimer -= BANK_INTEREST_INTERVAL;
+    const interest = Math.max(1, Math.round(state.loanBalance * BANK_INTEREST_RATE));
+    if (state.cash >= interest) {
+      state.cash -= interest;
+    } else {
+      // Unpaid interest capitalizes into loan balance so player never soft-locks
+      const unpaid = interest - Math.max(0, Math.floor(state.cash));
+      state.cash = 0;
+      state.loanBalance += unpaid;
+    }
+  }
+}
+
+export const MARKET_CATALOG: Array<{
+  cargo: CargoType;
+  label: string;
+  batchSize: number;
+  sellPrice: number;
+  buyPrice: number;
+  requiredTownLevel: 1 | 2;
+}> = [
+  { cargo: 'coal', label: 'Coal', batchSize: 10, sellPrice: 5, buyPrice: 9, requiredTownLevel: 1 },
+  { cargo: 'timber', label: 'Timber', batchSize: 10, sellPrice: 6, buyPrice: 10, requiredTownLevel: 1 },
+  { cargo: 'iron', label: 'Iron Ore', batchSize: 10, sellPrice: 8, buyPrice: 12, requiredTownLevel: 1 },
+  { cargo: 'ingots', label: 'Steel Ingots', batchSize: 5, sellPrice: 22, buyPrice: 36, requiredTownLevel: 1 },
+  { cargo: 'plates', label: 'Steel Plates', batchSize: 5, sellPrice: 35, buyPrice: 56, requiredTownLevel: 2 },
+  { cargo: 'parts', label: 'Machined Parts', batchSize: 5, sellPrice: 52, buyPrice: 80, requiredTownLevel: 2 },
+];
+
+export function buyMarketGoods(
+  state: GameState,
+  cargo: CargoType,
+  qty: number
+): { ok: boolean; totalCost?: number; reason?: string } {
+  if (!isBankMarketUnlocked(state)) {
+    return { ok: false, reason: 'Finish Quick Start to unlock the Commodity Exchange' };
+  }
+  const entry = MARKET_CATALOG.find((m) => m.cargo === cargo);
+  if (!entry) return { ok: false, reason: 'Goods not traded on exchange' };
+  if (getHighestTownLevel(state) < entry.requiredTownLevel) {
+    return { ok: false, reason: `Requires Lv ${entry.requiredTownLevel} Foundry Town to trade ${entry.label}` };
+  }
+  const cleanQty = Math.max(1, Math.round(qty));
+  const totalCost = entry.buyPrice * cleanQty;
+  if (state.cash < totalCost) {
+    return { ok: false, reason: `Need $${totalCost} (have $${Math.floor(state.cash)})` };
+  }
+  const rw = state.buildings[state.railworksId];
+  if (!rw) return { ok: false, reason: 'Missing Central Railworks' };
+
+  state.cash -= totalCost;
+  rw.storage[cargo] = Math.min(rw.capacity * 2, (rw.storage[cargo] ?? 0) + cleanQty);
+  return { ok: true, totalCost };
+}
+
+export function sellMarketGoods(
+  state: GameState,
+  cargo: CargoType,
+  qty: number
+): { ok: boolean; revenue?: number; sold?: number; reason?: string } {
+  if (!isBankMarketUnlocked(state)) {
+    return { ok: false, reason: 'Finish Quick Start to unlock the Commodity Exchange' };
+  }
+  const entry = MARKET_CATALOG.find((m) => m.cargo === cargo);
+  if (!entry) return { ok: false, reason: 'Goods not traded on exchange' };
+  const pool = getIndustrialPoolBuildings(state);
+  let avail = 0;
+  for (const b of pool) avail += Math.floor(b.storage[cargo] ?? 0);
+  const toSell = Math.min(avail, Math.max(1, Math.round(qty)));
+  if (toSell <= 0) {
+    return { ok: false, reason: `No ${entry.label} in Millbrook industrial storage to sell` };
+  }
+  let rem = toSell;
+  for (const b of pool) {
+    if (rem <= 0) break;
+    const whole = Math.floor(b.storage[cargo] ?? 0);
+    if (whole <= 0) continue;
+    const take = Math.min(whole, rem);
+    b.storage[cargo] -= take;
+    rem -= take;
+  }
+  const revenue = toSell * entry.sellPrice;
+  state.cash += revenue;
+  state.stats.totalCashEarned += revenue;
+  return { ok: true, revenue, sold: toSell };
 }

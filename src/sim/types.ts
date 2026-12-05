@@ -219,6 +219,8 @@ export interface GameState {
   nextVillageSpawnTime: number;
   guideCompletedChapters: number[];
   guideCompletedSteps: string[];
+  loanBalance: number;
+  loanInterestTimer: number;
   nextId: number;
 }
 

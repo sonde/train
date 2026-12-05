@@ -69,38 +69,38 @@ export class RailRenderer {
     const ballastTex = getBallastTexture();
 
     const sleeperMat = new THREE.MeshStandardMaterial({
-      color: '#6b4d32',
-      map: woodTex,
-      roughness: 0.9,
-    });
-
-    const railBarGeo = new THREE.BoxGeometry(0.026, 0.024, 1);
-    const ironRailMat = new THREE.MeshStandardMaterial({ color: '#555c63', metalness: 0.55, roughness: 0.38 });
-    const steelRailMat = new THREE.MeshStandardMaterial({ color: '#c5d4e2', metalness: 0.8, roughness: 0.22 });
-
-    const timberBridgeMat = new THREE.MeshStandardMaterial({
-      color: '#88613d',
+      color: '#e6d3bd',
       map: woodTex,
       roughness: 0.88,
     });
-    const stonePortalMat = new THREE.MeshStandardMaterial({
-      color: '#8a857c',
-      map: stoneTex,
-      roughness: 0.92,
+
+    const railBarGeo = new THREE.BoxGeometry(0.026, 0.024, 1);
+    const ironRailMat = new THREE.MeshStandardMaterial({ color: '#78828c', metalness: 0.55, roughness: 0.35 });
+    const steelRailMat = new THREE.MeshStandardMaterial({ color: '#d4e2ef', metalness: 0.8, roughness: 0.22 });
+
+    const timberBridgeMat = new THREE.MeshStandardMaterial({
+      color: '#f2dec6',
+      map: woodTex,
+      roughness: 0.86,
     });
-    const darkArchMat = new THREE.MeshStandardMaterial({ color: '#17191c', roughness: 0.95 });
+    const stonePortalMat = new THREE.MeshStandardMaterial({
+      color: '#f0ece4',
+      map: stoneTex,
+      roughness: 0.9,
+    });
+    const darkArchMat = new THREE.MeshStandardMaterial({ color: '#272a30', roughness: 0.92 });
     const ballastMat = new THREE.MeshStandardMaterial({
-      color: '#8e8679',
+      color: '#ece6db',
       map: ballastTex,
-      roughness: 0.95,
+      roughness: 0.92,
       polygonOffset: true,
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -1,
     });
     const rampBankMat = new THREE.MeshStandardMaterial({
-      color: '#8e7b5a',
+      color: '#dfd0b8',
       map: ballastTex,
-      roughness: 0.92,
+      roughness: 0.9,
       side: THREE.DoubleSide,
     });
 

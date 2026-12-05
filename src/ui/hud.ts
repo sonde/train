@@ -1,9 +1,22 @@
 import { ViewportInsets } from '../render/camera';
 import {
+  UnblockAdvice,
+  UnblockShortcut,
+  findBestWorkshopPlot,
+  getBuildingPlacementAdvice,
+  getCostUnblockAdvice,
+  getTrainBuildAdvice,
+  getUpgradeUnblockAdvice,
+} from '../sim/advisor';
+import {
+  BANK_INTEREST_INTERVAL,
+  BANK_INTEREST_RATE,
   EMERGENCY_SUPPLY_AMOUNT,
   EMERGENCY_SUPPLY_COST,
+  MARKET_CATALOG,
   addStopToExistingLine,
   buildTrainAtDepot,
+  buyMarketGoods,
   canBuildTrain,
   canPlaceBuilding,
   computeTrainComposeCost,
@@ -14,11 +27,16 @@ import {
   getBuildingUpgradeCost,
   getHighestTownLevel,
   getHubStopBuilding,
+  getLoanCreditLimit,
   getRecommendedStopRoute,
   getTownNextTierRequirements,
   getTownTierInfo,
   getTrainUpgradeCost,
   isAdjacentToWater,
+  isBankMarketUnlocked,
+  repayBankLoan,
+  sellMarketGoods,
+  takeBankLoan,
   upgradeBuilding,
   upgradeTrain,
 } from '../sim/economy';
@@ -53,7 +71,7 @@ import {
 import { UndoAction } from '../sim/undo';
 
 export type ToolMode = 'select' | 'track' | 'steel' | 'demolish' | 'build';
-export type DrawerMode = 'none' | 'lines' | 'fleet';
+export type DrawerMode = 'none' | 'lines' | 'fleet' | 'bank';
 
 export interface HudCallbacks {
   onZoomChange: (zoomT: number) => void;
@@ -107,9 +125,11 @@ export class GameHud {
   public activeDrawer: DrawerMode = 'none';
   public selectedHexKey: string | null = null;
   public selectedTrainId: string | null = null;
+  public blockedBuildType: BuildingType | null = null;
   public addingStopToLineId: string | null = null;
   public activeCityTownId: string | null = null;
   private showHint = true;
+  private shortcutRegistry = new Map<string, UnblockShortcut>();
 
   // Train composer state
   private composeDepotId = '';
@@ -247,6 +267,10 @@ export class GameHud {
   }
 
   toggleDrawer(mode: DrawerMode): void {
+    if (mode === 'bank' && !isBankMarketUnlocked(this.state)) {
+      this.pushToast('Finish the Quick Start guide first to unlock Railway Bank & Market.');
+      return;
+    }
     this.activeDrawer = this.activeDrawer === mode ? 'none' : mode;
     if (this.activeDrawer !== 'lines') this.addingStopToLineId = null;
     this.renderHint();
@@ -257,13 +281,25 @@ export class GameHud {
   selectTrain(trainId: string): void {
     this.selectedTrainId = trainId;
     this.selectedHexKey = null;
+    this.blockedBuildType = null;
     this.renderInspector();
   }
 
   selectHex(hexKey: string | null): void {
     this.selectedHexKey = hexKey;
     this.selectedTrainId = null;
+    this.blockedBuildType = null;
     this.renderInspector();
+  }
+
+  selectHexWithBlockedBuild(hexKey: string, buildingType: BuildingType): void {
+    this.selectedHexKey = hexKey;
+    this.selectedTrainId = null;
+    this.blockedBuildType = buildingType;
+    this.activeTool = 'select';
+    this.renderDock();
+    this.renderInspector();
+    this.cb.onToolChanged();
   }
 
   updateTrackTooltip(
@@ -324,11 +360,16 @@ export class GameHud {
     this.tooltipEl.style.display = 'block';
     this.tooltipEl.style.left = `${Math.min(window.innerWidth - 240, clientX + 16)}px`;
     this.tooltipEl.style.top = `${Math.max(10, clientY - 12)}px`;
-    this.tooltipEl.innerHTML = check.ok
-      ? `<div style="color:var(--accent-green);font-weight:700;">✓ Build ${spec.label}</div>
-         <div class="muted">Cost: $${spec.cost.cash} · ${spec.cost.iron} Fe · ${spec.cost.timber} Timber</div>`
-      : `<div style="color:var(--accent-red);font-weight:700;">✗ ${spec.label}</div>
-         <div class="muted">${check.reason ?? 'Cannot place here'}</div>`;
+    if (check.ok) {
+      this.tooltipEl.innerHTML = `<div style="color:var(--accent-green);font-weight:700;">✓ Build ${spec.label}</div>
+         <div class="muted">Cost: $${spec.cost.cash} · ${spec.cost.iron} Fe · ${spec.cost.timber} Timber</div>`;
+    } else {
+      const advice = getBuildingPlacementAdvice(this.state, this.activeBuildType, hexKey);
+      const firstSc = advice?.shortcuts[0];
+      this.tooltipEl.innerHTML = `<div style="color:var(--accent-red);font-weight:700;">✗ ${spec.label}</div>
+         <div class="muted">${advice?.reason ?? check.reason ?? 'Cannot place here'}</div>
+         ${firstSc ? `<div style="color:var(--accent-gold);font-size:10px;margin-top:3px;">Click hex to unblock: ${firstSc.label}</div>` : ''}`;
+    }
   }
 
   updateReshapeTooltip(
@@ -874,6 +915,7 @@ export class GameHud {
 
   renderDock(): void {
     const steelLocked = !this.state.unlocked.steelRails;
+    const bankUnlocked = isBankMarketUnlocked(this.state);
     const buildSub =
       this.activeTool === 'build'
         ? `<div class="panel build-subbar hud-interactive">
@@ -881,10 +923,14 @@ export class GameHud {
               const s = BUILDING_SPECS[bt];
               const act = this.activeBuildType === bt ? 'active' : '';
               const tierLocked = Boolean(s.requiredTownLevel && getHighestTownLevel(this.state) < s.requiredTownLevel);
+              const afford = canAffordCost(this.state, s.cost);
+              const lockBadge = tierLocked ? `🔒 Lv${s.requiredTownLevel} · ` : !afford.ok ? '⚠ ' : '';
               const title = tierLocked
-                ? `Requires Town Lv ${s.requiredTownLevel} (${getTownTierInfo(s.requiredTownLevel!).title}) · ${s.description}`
-                : s.description;
-              return `<button class="btn ${act}" data-build="${bt}" title="${title}" ${tierLocked ? 'disabled' : ''}>${s.label} (${this.formatCost(s.cost)})</button>`;
+                ? `Requires Town Lv ${s.requiredTownLevel} (${getTownTierInfo(s.requiredTownLevel!).title}) — click to see how to unlock`
+                : !afford.ok
+                  ? `${afford.reason ?? 'Short on supplies'} — click any hex to unblock`
+                  : s.description;
+              return `<button class="btn ${act}" data-build="${bt}" data-build-locked="${tierLocked ? '1' : '0'}" title="${title}" style="${tierLocked || !afford.ok ? 'opacity:0.72;' : ''}">${lockBadge}${s.label} (${this.formatCost(s.cost)})</button>`;
             }).join('')}
           </div>`
         : '';
@@ -907,6 +953,7 @@ export class GameHud {
         <span style="width:1px;height:20px;background:var(--border-subtle);margin:0 2px;"></span>
         <button class="btn ${this.activeDrawer === 'lines' ? 'active' : ''}" id="btn-drawer-lines">Lines (L)</button>
         <button class="btn ${this.activeDrawer === 'fleet' ? 'active' : ''}" id="btn-drawer-fleet">Fleet / Depot (T)</button>
+        ${bankUnlocked ? `<button class="btn ${this.activeDrawer === 'bank' ? 'active' : ''}" id="btn-drawer-bank">Bank / Market (B)</button>` : ''}
       </div>
     `;
 
@@ -917,7 +964,19 @@ export class GameHud {
     });
     this.dockEl.querySelectorAll('[data-build]').forEach((el) => {
       el.addEventListener('click', () => {
-        this.setTool('build', (el as HTMLElement).dataset.build as BuildingType);
+        const bt = (el as HTMLElement).dataset.build as BuildingType;
+        const locked = (el as HTMLElement).dataset.buildLocked === '1';
+        if (locked) {
+          const targetHex =
+            this.selectedHexKey ??
+            findBestWorkshopPlot(this.state) ??
+            this.state.buildings[this.state.railworksId]?.hexKey ??
+            '0,0';
+          this.selectHexWithBlockedBuild(targetHex, bt);
+          this.cb.onFocusHex(targetHex, false);
+          return;
+        }
+        this.setTool('build', bt);
       });
     });
     this.dockEl.querySelector('#btn-grade-toggle')?.addEventListener('click', () => {
@@ -930,6 +989,7 @@ export class GameHud {
     });
     this.dockEl.querySelector('#btn-drawer-lines')!.addEventListener('click', () => this.toggleDrawer('lines'));
     this.dockEl.querySelector('#btn-drawer-fleet')!.addEventListener('click', () => this.toggleDrawer('fleet'));
+    this.dockEl.querySelector('#btn-drawer-bank')?.addEventListener('click', () => this.toggleDrawer('bank'));
   }
 
   renderDrawer(): void {
@@ -941,6 +1001,8 @@ export class GameHud {
 
     if (this.activeDrawer === 'lines') {
       this.renderLinesDrawer();
+    } else if (this.activeDrawer === 'bank') {
+      this.renderBankDrawer();
     } else {
       this.renderFleetDrawer();
     }
@@ -957,26 +1019,237 @@ export class GameHud {
     return parts.join(' · ') || 'Free';
   }
 
-  private renderShortageSupplyHtml(cost: ResourceCost | null | undefined): string {
-    if (!cost) return '';
-    const rw = this.state.buildings[this.state.railworksId];
-    if (!rw) return '';
-    const needIron = Math.max(0, cost.iron - Math.floor(rw.storage.iron));
-    const needTimber = Math.max(0, cost.timber - Math.floor(rw.storage.timber));
-    if (needIron <= 0 && needTimber <= 0) return '';
-
-    const missing: string[] = [];
-    if (needIron > 0) missing.push(`${needIron} Iron`);
-    if (needTimber > 0) missing.push(`${needTimber} Timber`);
-    const canOrder = this.state.cash >= EMERGENCY_SUPPLY_COST;
+  private renderUnblockAdviceHtml(advice: UnblockAdvice | null, title = 'How to Unblock'): string {
+    if (!advice) return '';
+    for (const sc of advice.shortcuts) {
+      this.shortcutRegistry.set(sc.id, sc);
+    }
+    const btns = advice.shortcuts
+      .map(
+        (sc) => `
+          <button class="btn" data-unblock-sc="${sc.id}" style="width:100%;margin-top:4px;text-align:left;" title="${sc.hint}">
+            ➜ ${sc.label}
+          </button>
+          <div class="muted" style="font-size:10px;margin:1px 0 3px 4px;">${sc.hint}</div>`
+      )
+      .join('');
     return `
       <div class="card" style="border-color:var(--accent-gold);margin-top:6px;margin-bottom:6px;padding:7px;">
-        <div class="muted" style="margin-bottom:5px;">Short ${missing.join(' & ')} at Central Railworks.</div>
-        <button class="btn" data-order-supply="1" style="width:100%;" ${!canOrder ? 'disabled' : ''}>
-          🚂 Order Supply ($${EMERGENCY_SUPPLY_COST} → +${EMERGENCY_SUPPLY_AMOUNT} Fe, +${EMERGENCY_SUPPLY_AMOUNT} T)
-        </button>
+        <div style="font-weight:700;color:var(--accent-gold);margin-bottom:3px;">${title}</div>
+        <div class="muted" style="margin-bottom:4px;">${advice.reason}</div>
+        ${btns}
       </div>
     `;
+  }
+
+  private renderShortageSupplyHtml(cost: ResourceCost | null | undefined): string {
+    if (!cost) return '';
+    const advice = getCostUnblockAdvice(this.state, cost);
+    return this.renderUnblockAdviceHtml(advice, 'Unblock Required Resources');
+  }
+
+  private bindUnblockButtons(container: HTMLElement): void {
+    container.querySelectorAll('[data-unblock-sc]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const id = (el as HTMLElement).dataset.unblockSc;
+        const sc = id ? this.shortcutRegistry.get(id) : undefined;
+        if (sc) this.runUnblockShortcut(sc);
+      });
+    });
+  }
+
+  private runUnblockShortcut(sc: UnblockShortcut): void {
+    if (sc.kind === 'city_view') {
+      const town =
+        (sc.townId ? this.state.buildings[sc.townId] : undefined) ??
+        Object.values(this.state.buildings).find((b) => b.type === 'town');
+      if (town) this.cb.onEnterCityView(town.id);
+    } else if (sc.kind === 'focus_hex' && sc.hexKey) {
+      this.setTool('select');
+      this.selectHex(sc.hexKey);
+      this.cb.onFocusHex(sc.hexKey, true);
+    } else if (sc.kind === 'build_at_plot' && sc.buildingType && sc.hexKey) {
+      const check = canPlaceBuilding(this.state, sc.buildingType, sc.hexKey);
+      if (check.ok) {
+        this.cb.onPlaceBuilding(sc.buildingType, sc.hexKey);
+      } else {
+        this.selectHexWithBlockedBuild(sc.hexKey, sc.buildingType);
+        this.cb.onFocusHex(sc.hexKey, true);
+        this.pushToast(check.reason ?? 'Select plot to unblock build');
+      }
+    } else if (sc.kind === 'order_supply') {
+      this.cb.onBuyEmergencyMaterials();
+      this.renderDrawer();
+      this.renderInspector();
+    } else if (sc.kind === 'open_lines') {
+      this.activeDrawer = 'lines';
+      this.renderHint();
+      this.renderDrawer();
+      this.renderDock();
+    } else if (sc.kind === 'open_fleet') {
+      this.activeDrawer = 'fleet';
+      this.renderHint();
+      this.renderDrawer();
+      this.renderDock();
+    } else if (sc.kind === 'open_bank') {
+      if (!isBankMarketUnlocked(this.state)) {
+        this.pushToast('Finish the Quick Start guide to unlock Railway Bank & Market.');
+        return;
+      }
+      this.activeDrawer = 'bank';
+      this.renderHint();
+      this.renderDrawer();
+      this.renderDock();
+    } else if (sc.kind === 'lay_track') {
+      this.setTool('track');
+      if (sc.hexKey) this.cb.onFocusHex(sc.hexKey, false);
+    } else if (sc.kind === 'speed_boost') {
+      this.state.speedMultiplier = this.state.speedMultiplier < 2 ? 2 : 4;
+      this.pushToast(`Sim speed set to ${this.state.speedMultiplier}x`);
+      this.renderDrawer();
+      this.renderInspector();
+      this.cb.onToolChanged();
+    } else if (sc.kind === 'build_first_station') {
+      const rwHex = this.state.buildings[this.state.railworksId]?.hexKey ?? '0,0';
+      this.cb.onBuildFirstStation(sc.hexKey ?? rwHex);
+      this.renderDrawer();
+      this.renderInspector();
+    }
+  }
+
+  private renderBankDrawer(): void {
+    const owed = Math.round(this.state.loanBalance ?? 0);
+    const limit = getLoanCreditLimit(this.state);
+    const availCredit = Math.max(0, limit - owed);
+    const maxLv = getHighestTownLevel(this.state);
+    const stock = getNetworkStock(this.state);
+    const nextInterestIn = owed > 0 ? Math.max(1, Math.ceil(BANK_INTEREST_INTERVAL - (this.state.loanInterestTimer ?? 0))) : 0;
+
+    const marketRows = MARKET_CATALOG.map((m) => {
+      const locked = maxLv < m.requiredTownLevel;
+      const inStock = Math.floor(stock[m.cargo] ?? 0);
+      const batchCost = m.buyPrice * m.batchSize;
+      const canBuy = !locked && this.state.cash >= batchCost;
+      const sellQty = Math.min(inStock, m.batchSize);
+      const canSell = inStock >= 1;
+      return `
+        <div class="card" style="padding:7px;margin-bottom:5px;${locked ? 'opacity:0.7;' : ''}">
+          <div class="row">
+            <strong>${m.label} ${locked ? `<span class="muted">[Lv ${m.requiredTownLevel}]</span>` : ''}</strong>
+            <span class="muted">Stock: <strong>${inStock}</strong></span>
+          </div>
+          <div class="muted" style="font-size:10px;margin:2px 0;">Buy $${m.buyPrice}/u · Sell $${m.sellPrice}/u</div>
+          <div class="row" style="gap:4px;margin-top:4px;">
+            <button class="btn" data-mkt-buy="${m.cargo}" style="flex:1;" ${!canBuy ? 'disabled' : ''}>
+              Buy +${m.batchSize} ($${batchCost})
+            </button>
+            <button class="btn" data-mkt-sell="${m.cargo}" style="flex:1;" ${!canSell ? 'disabled' : ''}>
+              Sell -${sellQty || 1} (+$${(sellQty || 1) * m.sellPrice})
+            </button>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    this.drawerEl.innerHTML = `
+      <div class="drawer-header">
+        <span class="drawer-title">Railway Bank &amp; Exchange</span>
+        <button class="btn" id="btn-close-drawer">✕</button>
+      </div>
+      <div class="card" style="border-color:var(--border-brass);margin-bottom:8px;">
+        <div class="row">
+          <strong style="color:var(--accent-gold);">🏦 Railway Credit</strong>
+          <span>Cash: <strong class="val-cash">$${Math.floor(this.state.cash)}</strong></span>
+        </div>
+        <div class="row" style="margin-top:4px;">
+          <span class="muted">Loan Debt</span>
+          <strong style="color:${owed > 0 ? 'var(--accent-red)' : 'var(--accent-green)'};">$${owed} / $${limit}</strong>
+        </div>
+        <div class="muted" style="font-size:10px;margin:3px 0 6px 0;">
+          Interest: ${Math.round(BANK_INTEREST_RATE * 100)}% per ${BANK_INTEREST_INTERVAL}s${owed > 0 ? ` · Next in ${nextInterestIn}s (~$${Math.max(1, Math.round(owed * BANK_INTEREST_RATE))})` : ' · Debt-free'}
+        </div>
+        <div class="row" style="gap:4px;margin-bottom:4px;">
+          <button class="btn btn-primary" id="btn-loan-100" style="flex:1;" ${availCredit < 100 ? 'disabled' : ''}>Borrow $100</button>
+          <button class="btn btn-primary" id="btn-loan-250" style="flex:1;" ${availCredit < 250 ? 'disabled' : ''}>Borrow $250</button>
+        </div>
+        <div class="row" style="gap:4px;">
+          <button class="btn" id="btn-repay-100" style="flex:1;" ${owed <= 0 || this.state.cash < 1 ? 'disabled' : ''}>Repay $100</button>
+          <button class="btn" id="btn-repay-all" style="flex:1;" ${owed <= 0 || this.state.cash < 1 ? 'disabled' : ''}>Repay Max</button>
+        </div>
+      </div>
+      <div style="font-weight:700;color:var(--accent-gold);margin-bottom:5px;">📦 Commodity Exchange (Millbrook Depot)</div>
+      <div class="muted" style="font-size:10px;margin-bottom:6px;">Buy scarce materials directly to unblock builds, or sell surplus stockpile for instant capital.</div>
+      ${marketRows}
+    `;
+
+    this.bindUnblockButtons(this.drawerEl);
+    this.drawerEl.querySelector('#btn-close-drawer')!.addEventListener('click', () => this.toggleDrawer('none'));
+    this.drawerEl.querySelector('#btn-loan-100')?.addEventListener('click', () => {
+      const res = takeBankLoan(this.state, 100);
+      if (res.ok) {
+        this.cb.onPlaySound('cash');
+        this.pushToast('Borrowed $100 from Railway Bank');
+        this.renderBankDrawer();
+        this.renderInspector();
+      } else if (res.reason) this.pushToast(res.reason);
+    });
+    this.drawerEl.querySelector('#btn-loan-250')?.addEventListener('click', () => {
+      const res = takeBankLoan(this.state, 250);
+      if (res.ok) {
+        this.cb.onPlaySound('cash');
+        this.pushToast('Borrowed $250 from Railway Bank');
+        this.renderBankDrawer();
+        this.renderInspector();
+      } else if (res.reason) this.pushToast(res.reason);
+    });
+    this.drawerEl.querySelector('#btn-repay-100')?.addEventListener('click', () => {
+      const res = repayBankLoan(this.state, 100);
+      if (res.ok) {
+        this.cb.onPlaySound('cash');
+        this.pushToast(`Repaid $${res.repaid} of loan`);
+        this.renderBankDrawer();
+        this.renderInspector();
+      } else if (res.reason) this.pushToast(res.reason);
+    });
+    this.drawerEl.querySelector('#btn-repay-all')?.addEventListener('click', () => {
+      const res = repayBankLoan(this.state, this.state.loanBalance);
+      if (res.ok) {
+        this.cb.onPlaySound('cash');
+        this.pushToast(`Repaid $${res.repaid} of loan`);
+        this.renderBankDrawer();
+        this.renderInspector();
+      } else if (res.reason) this.pushToast(res.reason);
+    });
+    this.drawerEl.querySelectorAll('[data-mkt-buy]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const cargo = (el as HTMLElement).dataset.mktBuy as CargoType;
+        const entry = MARKET_CATALOG.find((m) => m.cargo === cargo);
+        if (!entry) return;
+        const res = buyMarketGoods(this.state, cargo, entry.batchSize);
+        if (res.ok) {
+          this.cb.onPlaySound('build');
+          this.pushToast(`Purchased ${entry.batchSize} ${entry.label} (-$${res.totalCost})`);
+          this.renderBankDrawer();
+          this.renderInspector();
+          this.renderDock();
+        } else if (res.reason) this.pushToast(res.reason);
+      });
+    });
+    this.drawerEl.querySelectorAll('[data-mkt-sell]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const cargo = (el as HTMLElement).dataset.mktSell as CargoType;
+        const entry = MARKET_CATALOG.find((m) => m.cargo === cargo);
+        if (!entry) return;
+        const res = sellMarketGoods(this.state, cargo, entry.batchSize);
+        if (res.ok) {
+          this.cb.onPlaySound('cash');
+          this.pushToast(`Sold ${res.sold} ${entry.label} (+$${res.revenue})`);
+          this.renderBankDrawer();
+          this.renderInspector();
+          this.renderDock();
+        } else if (res.reason) this.pushToast(res.reason);
+      });
+    });
   }
 
   private ensureLineForStop(stopBld: Building): { lineId: string; rec: ReturnType<typeof getRecommendedStopRoute> } | null {
@@ -1195,6 +1468,7 @@ export class GameHud {
         .join('')}
     `;
 
+    this.bindUnblockButtons(this.drawerEl);
     this.drawerEl.querySelector('#btn-close-drawer')!.addEventListener('click', () => this.toggleDrawer('none'));
     this.drawerEl.querySelector('#btn-quickstart-first-line')?.addEventListener('click', () => {
       if (!firstConnectedStop) return;
@@ -1325,6 +1599,9 @@ export class GameHud {
     const stock = getNetworkStock(this.state);
     const cost = computeTrainComposeCost(this.composeLoco, this.composeWagons);
     const buildCheck = depots.length > 0 ? canBuildTrain(this.state, this.composeDepotId, this.composeLoco, this.composeWagons) : { ok: false, reason: 'Build Station Beside Town First' };
+    const trainAdvice = !buildCheck.ok
+      ? getTrainBuildAdvice(this.state, this.composeDepotId, this.composeLoco, this.composeWagons)
+      : null;
     const amerLocked = maxTownLv < 2;
     const heavyLocked = !this.state.unlocked.freight280 && maxTownLv < 3;
     const pacificLocked = maxTownLv < 4;
@@ -1388,9 +1665,9 @@ export class GameHud {
         }
         <div class="row" style="margin-bottom:6px;flex-wrap:wrap;gap:4px;">
           <button class="btn ${this.composeLoco === 'tank_040' ? 'active' : ''}" data-loco="tank_040" style="flex:1 1 45%;">0-4-0 Tank</button>
-          <button class="btn ${this.composeLoco === 'american_440' ? 'active' : ''}" data-loco="american_440" style="flex:1 1 45%;" ${amerLocked ? 'disabled title="Requires Town Lv 2 (Foundry Town)"' : ''}>4-4-0 Mixed</button>
-          <button class="btn ${this.composeLoco === 'freight_280' ? 'active' : ''}" data-loco="freight_280" style="flex:1 1 45%;" ${heavyLocked ? 'disabled title="Requires Town Lv 3 (Steel City) or Milestone 2"' : ''}>2-8-0 Freight</button>
-          <button class="btn ${this.composeLoco === 'pacific_462' ? 'active' : ''}" data-loco="pacific_462" style="flex:1 1 45%;" ${pacificLocked ? 'disabled title="Requires Town Lv 4 (Railway Metropolis)"' : ''}>4-6-2 Pacific</button>
+          <button class="btn ${this.composeLoco === 'american_440' ? 'active' : ''}" data-loco="american_440" style="flex:1 1 45%;${amerLocked ? 'opacity:0.72;' : ''}" title="${amerLocked ? 'Requires Town Lv 2 (Foundry Town)' : 'Fast mixed locomotive'}">${amerLocked ? '🔒 ' : ''}4-4-0 Mixed</button>
+          <button class="btn ${this.composeLoco === 'freight_280' ? 'active' : ''}" data-loco="freight_280" style="flex:1 1 45%;${heavyLocked ? 'opacity:0.72;' : ''}" title="${heavyLocked ? 'Requires Town Lv 3 (Steel City) or Milestone 2' : 'Heavy mountain freight'}">${heavyLocked ? '🔒 ' : ''}2-8-0 Freight</button>
+          <button class="btn ${this.composeLoco === 'pacific_462' ? 'active' : ''}" data-loco="pacific_462" style="flex:1 1 45%;${pacificLocked ? 'opacity:0.72;' : ''}" title="${pacificLocked ? 'Requires Town Lv 4 (Railway Metropolis)' : 'Express flagship'}">${pacificLocked ? '🔒 ' : ''}4-6-2 Pacific</button>
         </div>
         <div class="row" style="margin-bottom:5px;flex-wrap:wrap;">
           <span class="muted" style="font-size:10px;">Presets:</span>
@@ -1403,7 +1680,7 @@ export class GameHud {
         <div class="row" style="margin-bottom:6px;flex-wrap:wrap;gap:4px;">
           <button class="btn" data-add-wag="hopper" title="Carries Coal or Iron Ore">+ Hopper</button>
           <button class="btn" data-add-wag="flatbed" title="Carries Timber, Steel Ingots & Plates">+ Flatbed</button>
-          <button class="btn" data-add-wag="boxcar" ${boxcarLocked ? 'disabled title="Requires Town Lv 2 (Foundry Town)"' : 'title="Carries Ingots, Steel Plates & Machined Parts (25 cap)"'}>+ Boxcar</button>
+          <button class="btn" data-add-wag="boxcar" style="${boxcarLocked ? 'opacity:0.72;' : ''}" title="${boxcarLocked ? 'Requires Town Lv 2 (Foundry Town)' : 'Carries Ingots, Steel Plates & Machined Parts (25 cap)'}">${boxcarLocked ? '🔒 ' : ''}+ Boxcar</button>
           <button class="btn" data-add-wag="tanker" title="Carries Water for Highland Towers">+ Tanker</button>
           <button class="btn" id="comp-clear-wag">Clear</button>
         </div>
@@ -1416,10 +1693,12 @@ export class GameHud {
         </div>
         <div class="muted" style="margin-bottom:6px;">Cost: ${this.formatCost(cost)}</div>
         <button class="btn btn-primary" id="btn-build-train" style="width:100%;" ${!buildCheck.ok || depots.length === 0 ? 'disabled' : ''}>${buildCheck.ok ? 'Manufacture & Dispatch Train' : buildCheck.reason}</button>
+        ${trainAdvice ? this.renderUnblockAdviceHtml(trainAdvice, 'How to Manufacture This Train') : ''}
       </div>
       ${trainsHtml}
     `;
 
+    this.bindUnblockButtons(this.drawerEl);
     this.drawerEl.querySelector('#btn-close-drawer')!.addEventListener('click', () => this.toggleDrawer('none'));
     this.drawerEl.querySelector('#btn-fleet-build-first-station')?.addEventListener('click', () => {
       const rwHex = this.state.buildings[this.state.railworksId]?.hexKey ?? '0,0';
@@ -1530,6 +1809,10 @@ export class GameHud {
       const towFee = getEmergencyTowFee(this.state, t);
       const boilerCost = getTrainUpgradeCost('boiler', t.boilerLevel);
       const tenderCost = getTrainUpgradeCost('tender', t.tenderLevel);
+      const boilerAdvice = boilerCost
+        ? getUpgradeUnblockAdvice(this.state, boilerCost, t.boilerLevel === 2 ? 3 : undefined, 'Superheater Boiler Lv3')
+        : null;
+      const tenderAdvice = tenderCost ? getUpgradeUnblockAdvice(this.state, tenderCost) : null;
       const lines = Object.values(this.state.lines);
 
       this.inspectorEl.style.display = 'block';
@@ -1565,11 +1848,15 @@ export class GameHud {
           <button class="btn" id="insp-up-boiler" style="width:100%;margin-bottom:5px;" ${!boilerCost || !canAffordCost(this.state, boilerCost).ok || (t.boilerLevel === 2 && getHighestTownLevel(this.state) < 3) ? 'disabled' : ''}>
             ${boilerCost ? `Upgrade Boiler Lv${t.boilerLevel + 1} (${this.formatCost(boilerCost)})${t.boilerLevel === 2 && getHighestTownLevel(this.state) < 3 ? ' [Town Lv 3]' : ''}` : 'Boiler Lv3 Superheater (Max)'}
           </button>
+          ${boilerAdvice ? this.renderUnblockAdviceHtml(boilerAdvice, 'Unblock Boiler Upgrade') : ''}
           <button class="btn" id="insp-up-tender" style="width:100%;" ${!tenderCost || !canAffordCost(this.state, tenderCost).ok ? 'disabled' : ''}>
             ${tenderCost ? `Upgrade Tender Lv2 (${this.formatCost(tenderCost)})` : 'Tender Lv2 (Max)'}
           </button>
+          ${!boilerAdvice && tenderAdvice ? this.renderUnblockAdviceHtml(tenderAdvice, 'Unblock Tender Upgrade') : ''}
         </div>
       `;
+
+      this.bindUnblockButtons(this.inspectorEl);
 
       this.inspectorEl.querySelector('#btn-close-insp')!.addEventListener('click', () => {
         this.selectedTrainId = null;
@@ -1651,7 +1938,7 @@ export class GameHud {
                          ${trainCheck.ok ? `🚂 Create Route & Send Train (${this.formatCost(trainCost)})` : trainCheck.reason}
                        </button>`
                 }
-                ${this.renderShortageSupplyHtml(trainCost)}
+                ${!trainCheck.ok ? this.renderUnblockAdviceHtml(getTrainBuildAdvice(this.state, depotId, 'tank_040', rec.wagons), 'How to Launch Train') : ''}
                 <button class="btn" id="btn-quick-line" style="width:100%;">+ Create Route Only</button>
                 ${
                   otherLines.length > 0
@@ -1684,7 +1971,7 @@ export class GameHud {
               <button class="btn ${idleTrains.length === 0 ? 'btn-primary' : ''}" id="btn-send-another-train" data-line-id="${primaryLine.id}" style="width:100%;margin-bottom:5px;" ${!trainCheck.ok ? 'disabled' : ''}>
                 ${trainCheck.ok ? `🚂 ${trainsOnLines.length === 0 ? 'Manufacture & Send Train' : 'Manufacture Extra Train'} (${this.formatCost(trainCost)})` : trainCheck.reason}
               </button>
-              ${this.renderShortageSupplyHtml(trainCost)}
+              ${!trainCheck.ok ? this.renderUnblockAdviceHtml(getTrainBuildAdvice(this.state, depotId, 'tank_040', rec.wagons), 'How to Launch Train') : ''}
               <div class="row" style="gap:4px;">
                 <button class="btn" id="btn-open-lines" style="flex:1;">Edit Lines (L)</button>
                 ${otherLines.length > 0 ? `<button class="btn" id="btn-add-stop-toggle" style="flex:1;" data-line-id="${otherLines[0].id}">+ Add to ${otherLines[0].name}</button>` : ''}
@@ -1921,6 +2208,7 @@ export class GameHud {
           this.selectedHexKey = null;
           this.renderInspector();
         });
+        this.bindUnblockButtons(this.inspectorEl);
         this.inspectorEl.querySelectorAll('[data-order-supply]').forEach((el) => {
           el.addEventListener('click', () => this.cb.onBuyEmergencyMaterials());
         });
@@ -2151,6 +2439,10 @@ export class GameHud {
           })
           .join('');
 
+        const blockedAdvice = this.blockedBuildType
+          ? getBuildingPlacementAdvice(this.state, this.blockedBuildType, tile.key)
+          : null;
+
         this.inspectorEl.innerHTML = `
           <div class="drawer-header">
             <span class="drawer-title">Hex (${tile.q}, ${tile.r})</span>
@@ -2159,6 +2451,7 @@ export class GameHud {
           <div class="row"><span>Terrain</span><strong>${elevNames[tile.elevation]}</strong></div>
           <div class="row"><span>Resource</span><strong>${tile.resource === 'none' ? 'None' : `${tile.resource.toUpperCase()} (${Math.round(tile.resourceRichness * 100)}%)`}</strong></div>
           <div class="row"><span>Tracks</span><strong>${tile.rails.length} (${tile.rails.map((r) => `${r.kind}/${r.tier}`).join(', ') || 'none'})</strong></div>
+          ${blockedAdvice && this.blockedBuildType ? this.renderUnblockAdviceHtml(blockedAdvice, `Blocked: Build ${BUILDING_SPECS[this.blockedBuildType].label}`) : ''}
           ${
             snapPlan
               ? `<button class="btn btn-primary" id="btn-snap-nearby" style="width:100%;margin-top:8px;" ${!snapAfford?.ok ? 'disabled' : ''}>
@@ -2204,6 +2497,7 @@ export class GameHud {
           this.selectedHexKey = null;
           this.renderInspector();
         });
+        this.bindUnblockButtons(this.inspectorEl);
         this.inspectorEl.querySelectorAll('[data-order-supply]').forEach((el) => {
           el.addEventListener('click', () => this.cb.onBuyEmergencyMaterials());
         });

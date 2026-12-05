@@ -569,17 +569,18 @@ canvas.addEventListener('pointerdown', (e) => {
       hud.selectHex(hitHex);
       return;
     }
-    const check = canPlaceBuilding(state, hud.activeBuildType, hitHex);
+    const attempted = hud.activeBuildType;
+    const check = canPlaceBuilding(state, attempted, hitHex);
     if (check.ok) {
-      doPlaceBuilding(hud.activeBuildType, hitHex, e.shiftKey);
+      doPlaceBuilding(attempted, hitHex, e.shiftKey);
       return;
     }
-    if (check.reason && check.reason.startsWith('Need ')) {
+    if (check.reason) {
       hud.pushToast(check.reason);
     }
-    // Clicked another hex (or short on supplies): switch cleanly to Select & show what can be done on that tile
-    hud.setTool('select');
-    hud.selectHex(hitHex);
+    // Clicked a hex where build is blocked: switch to Select & surface actionable unblock steps
+    hud.selectHexWithBlockedBuild(hitHex, attempted);
+    focusHexInSafeArea(hitHex, false);
     return;
   }
 
@@ -736,6 +737,7 @@ window.addEventListener('keydown', (e) => {
     hud.renderDock();
   } else if (e.key.toLowerCase() === 'l') hud.toggleDrawer('lines');
   else if (e.key.toLowerCase() === 't') hud.toggleDrawer('fleet');
+  else if (e.key.toLowerCase() === 'b') hud.toggleDrawer('bank');
   else if (e.key.toLowerCase() === 'c') {
     if (hud.activeCityTownId) {
       sceneMgr.cameraCtrl.exitCityView();
