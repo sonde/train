@@ -1,6 +1,6 @@
 import { GameState } from './types';
 
-export const SAVE_STORAGE_KEY = 'iron_and_steam_save_v4';
+export const SAVE_STORAGE_KEY = 'iron_and_steam_save_v5';
 
 export function serializeGame(state: GameState): string {
   return JSON.stringify(state);
@@ -9,17 +9,23 @@ export function serializeGame(state: GameState): string {
 export function migrateGameState(state: GameState): GameState {
   for (const bld of Object.values(state.buildings)) {
     if (bld.storage.ingots === undefined) bld.storage.ingots = 0;
+    if (bld.storage.plates === undefined) bld.storage.plates = 0;
+    if (bld.storage.parts === undefined) bld.storage.parts = 0;
   }
   if (state.stats) {
-    if (state.stats.deliveredToRailworks && state.stats.deliveredToRailworks.ingots === undefined) {
-      state.stats.deliveredToRailworks.ingots = 0;
+    if (state.stats.deliveredToRailworks) {
+      if (state.stats.deliveredToRailworks.ingots === undefined) state.stats.deliveredToRailworks.ingots = 0;
+      if (state.stats.deliveredToRailworks.plates === undefined) state.stats.deliveredToRailworks.plates = 0;
+      if (state.stats.deliveredToRailworks.parts === undefined) state.stats.deliveredToRailworks.parts = 0;
     }
-    if (state.stats.deliveredToTowns && state.stats.deliveredToTowns.ingots === undefined) {
-      state.stats.deliveredToTowns.ingots = 0;
+    if (state.stats.deliveredToTowns) {
+      if (state.stats.deliveredToTowns.ingots === undefined) state.stats.deliveredToTowns.ingots = 0;
+      if (state.stats.deliveredToTowns.plates === undefined) state.stats.deliveredToTowns.plates = 0;
+      if (state.stats.deliveredToTowns.parts === undefined) state.stats.deliveredToTowns.parts = 0;
     }
-    if (state.stats.ingotsProduced === undefined) {
-      state.stats.ingotsProduced = 0;
-    }
+    if (state.stats.ingotsProduced === undefined) state.stats.ingotsProduced = 0;
+    if (state.stats.platesProduced === undefined) state.stats.platesProduced = 0;
+    if (state.stats.partsProduced === undefined) state.stats.partsProduced = 0;
   }
   if (!Array.isArray(state.pendingVillages)) {
     state.pendingVillages = [];

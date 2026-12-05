@@ -1,4 +1,4 @@
-import { getAdjacentBuildings, getCargoCashValue, getHubStopBuilding } from './economy';
+import { evaluateTownIndustrialization, getAdjacentBuildings, getCargoCashValue, getHubStopBuilding } from './economy';
 import {
   hexDistance,
   hexNeighbors,
@@ -241,7 +241,9 @@ export function updateMilestoneProgress(state: GameState): void {
       state.stats.deliveredToTowns.coal +
         state.stats.deliveredToTowns.iron +
         state.stats.deliveredToTowns.timber +
-        state.stats.deliveredToTowns.ingots
+        state.stats.deliveredToTowns.ingots +
+        (state.stats.deliveredToTowns.plates ?? 0) +
+        (state.stats.deliveredToTowns.parts ?? 0)
     );
   } else if (active.targetType === 'deliver_highland_water') {
     active.currentAmount = Math.floor(state.stats.deliveredHighlandWater);
@@ -425,7 +427,49 @@ function processStopCargo(state: GameState, train: TrainState, stop: LineStop): 
         }
       }
 
-      // Deliver Coal / Iron / Timber / Steel Ingots to adjacent Towns for Cash!
+      // Deliver Ingots / Coal to adjacent Steel Rolling Mill
+      if ((w.cargo === 'ingots' || w.cargo === 'coal') && w.amount > 0.01) {
+        const cargoKey = w.cargo;
+        const mills = adj.filter((b) => b.type === 'rolling_mill');
+        for (const rm of mills) {
+          if (w.amount <= 0.01) break;
+          const space = Math.max(0, rm.capacity - rm.storage[cargoKey]);
+          const drop = Math.min(w.amount, space);
+          if (drop > 0.01) {
+            rm.storage[cargoKey] += drop;
+            w.amount -= drop;
+            if (w.amount < 0.01) {
+              w.amount = 0;
+              w.cargo = null;
+            }
+            state.stats.totalDeliveredAll += drop;
+            transferred = true;
+          }
+        }
+      }
+
+      // Deliver Plates / Ingots to adjacent Machine Works
+      if ((w.cargo === 'plates' || w.cargo === 'ingots') && w.amount > 0.01) {
+        const cargoKey = w.cargo;
+        const works = adj.filter((b) => b.type === 'machine_works');
+        for (const mw of works) {
+          if (w.amount <= 0.01) break;
+          const space = Math.max(0, mw.capacity - mw.storage[cargoKey]);
+          const drop = Math.min(w.amount, space);
+          if (drop > 0.01) {
+            mw.storage[cargoKey] += drop;
+            w.amount -= drop;
+            if (w.amount < 0.01) {
+              w.amount = 0;
+              w.cargo = null;
+            }
+            state.stats.totalDeliveredAll += drop;
+            transferred = true;
+          }
+        }
+      }
+
+      // Deliver Coal / Iron / Timber / Steel Ingots / Plates / Parts to adjacent Towns for Cash & Growth!
       if (w.cargo && w.cargo !== 'water' && w.amount > 0.01) {
         const towns = adj.filter((b) => b.type === 'town');
         for (const town of towns) {
@@ -437,7 +481,9 @@ function processStopCargo(state: GameState, train: TrainState, stop: LineStop): 
           const cashEarned = Math.round(drop * getCargoCashValue(cargoKey, townTile?.elevation ?? 1));
           w.amount = 0;
           w.cargo = null;
-          town.totalDelivered += cargoKey === 'ingots' ? drop * 2.5 : drop;
+          const growthWeight =
+            cargoKey === 'parts' ? 4.5 : cargoKey === 'plates' ? 3.5 : cargoKey === 'ingots' ? 2.5 : 1.0;
+          town.totalDelivered += drop * growthWeight;
           town.storage[cargoKey] = Math.min(town.capacity, town.storage[cargoKey] + drop);
           state.cash += cashEarned;
           state.stats.deliveredToTowns[cargoKey] += drop;
@@ -452,9 +498,7 @@ function processStopCargo(state: GameState, train: TrainState, stop: LineStop): 
             trainId: train.id,
             amount: cashEarned,
           });
-          // Town grows visually on large cumulative deliveries
-          if (town.level === 1 && town.totalDelivered >= 80) town.level = 2;
-          else if (town.level === 2 && town.totalDelivered >= 220) town.level = 3;
+          evaluateTownIndustrialization(state, town);
         }
       }
 
@@ -496,6 +540,8 @@ function processStopCargo(state: GameState, train: TrainState, stop: LineStop): 
         a.type === 'lumber_camp' ||
         a.type === 'water_pump' ||
         a.type === 'smelter' ||
+        a.type === 'rolling_mill' ||
+        a.type === 'machine_works' ||
         a.type === 'storage_yard'
       ) {
         loadSources.push(a);
@@ -522,6 +568,8 @@ function processStopCargo(state: GameState, train: TrainState, stop: LineStop): 
           if (stop.cargoFilter !== 'any' && stop.cargoFilter !== cargo) continue;
           if (!allowed.includes(cargo)) continue;
           if (src.type === 'smelter' && cargo !== 'ingots') continue;
+          if (src.type === 'rolling_mill' && cargo !== 'plates') continue;
+          if (src.type === 'machine_works' && cargo !== 'parts') continue;
           // Don't drain Railworks below a tiny reserve unless explicitly requested
           const available = src.storage[cargo];
           if (available <= 0.2) continue;
@@ -745,7 +793,8 @@ export function tickTrains(state: GameState, dt: number, signalIndex: SignalInde
     const railSpeedMult = rail?.tier === 'steel' ? 1.35 : 1.0;
 
     const totalMass = computeTrainMass(train);
-    const tractivePower = spec.tractivePower * (train.boilerLevel === 2 ? 1.25 : 1.0);
+    const tractivePower =
+      spec.tractivePower * (train.boilerLevel === 3 ? 1.5 : train.boilerLevel === 2 ? 1.25 : 1.0);
     const upSlope = Math.max(0, sample.slope);
     const gradeLoad = (totalMass * upSlope * 2.4) / tractivePower;
     const overloadPenalty = Math.max(0, totalMass - tractivePower) * 0.012;
@@ -965,8 +1014,9 @@ export function getTrainCarTransforms(state: GameState, train: TrainState): CarT
   const locoSample = sampleDistanceBack(state, curStep, curProgress, train.trail, 0);
   cars.push({ kind: 'loco', ...locoSample });
 
-  let offset = train.locoType === 'freight_280' ? 0.56 : 0.46;
-  if (train.locoType === 'freight_280') {
+  const hasTender = LOCO_SPECS[train.locoType].hasTender;
+  let offset = hasTender ? 0.54 : 0.46;
+  if (hasTender) {
     const tenderSample = sampleDistanceBack(state, curStep, curProgress, train.trail, offset);
     cars.push({ kind: 'tender', ...tenderSample });
     offset += 0.48;

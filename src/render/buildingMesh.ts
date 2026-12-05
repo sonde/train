@@ -2,6 +2,13 @@ import * as THREE from 'three';
 import { getAdjacentBuildings } from '../sim/economy';
 import { elevationToY, hexToWorld, isStraightRailPair } from '../sim/hex';
 import { Building, BuildingType, GameState } from '../sim/types';
+import {
+  getBrickTexture,
+  getSlateRoofTexture,
+  getStoneMasonryTexture,
+  getWarmWindowTexture,
+  getWoodPlankTexture,
+} from './textures';
 
 interface BuildingVisual {
   root: THREE.Group;
@@ -24,6 +31,8 @@ const ICON_COLORS: Record<BuildingType, string> = {
   depot: '#8c4b39',
   storage_yard: '#7a6345',
   smelter: '#d95e28',
+  rolling_mill: '#4e7a9e',
+  machine_works: '#b87c32',
   town: '#d9b573',
 };
 
@@ -51,12 +60,28 @@ export class BuildingRenderer {
     }
     g.rotation.y = rotY;
 
-    const brickMat = new THREE.MeshStandardMaterial({ color: '#9c4334', roughness: 0.8 });
-    const woodMat = new THREE.MeshStandardMaterial({ color: '#7c5534', roughness: 0.85 });
-    const darkTimberMat = new THREE.MeshStandardMaterial({ color: '#453428', roughness: 0.85 });
-    const stoneMat = new THREE.MeshStandardMaterial({ color: '#86837c', roughness: 0.9 });
-    const roofMat = new THREE.MeshStandardMaterial({ color: '#434b54', roughness: 0.75 });
+    const brickTex = getBrickTexture();
+    const woodTex = getWoodPlankTexture();
+    const slateTex = getSlateRoofTexture();
+    const stoneTex = getStoneMasonryTexture();
+    const winTex = getWarmWindowTexture();
+
+    const brickMat = new THREE.MeshStandardMaterial({ color: '#b85a47', map: brickTex, roughness: 0.82 });
+    const woodMat = new THREE.MeshStandardMaterial({ color: '#9c7148', map: woodTex, roughness: 0.86 });
+    const darkTimberMat = new THREE.MeshStandardMaterial({ color: '#4d392b', map: woodTex, roughness: 0.88 });
+    const stoneMat = new THREE.MeshStandardMaterial({ color: '#9c988f', map: stoneTex, roughness: 0.9 });
+    const roofMat = new THREE.MeshStandardMaterial({ color: '#4c5661', map: slateTex, roughness: 0.78 });
     const ironMat = new THREE.MeshStandardMaterial({ color: '#393e44', metalness: 0.45, roughness: 0.5 });
+    const brassMat = new THREE.MeshStandardMaterial({ color: '#d4a644', metalness: 0.75, roughness: 0.28 });
+    const copperMat = new THREE.MeshStandardMaterial({ color: '#4e8a77', metalness: 0.35, roughness: 0.5 });
+    const warmWinMat = new THREE.MeshStandardMaterial({
+      color: '#ffd88a',
+      map: winTex,
+      emissive: '#ffaa38',
+      emissiveMap: winTex,
+      emissiveIntensity: 0.85,
+      roughness: 0.3,
+    });
     const waterMat = new THREE.MeshStandardMaterial({ color: '#3da2df', roughness: 0.25 });
 
     let waterwheel: THREE.Object3D | undefined;
@@ -109,6 +134,16 @@ export class BuildingRenderer {
       shed.position.set(0.16, 0.18, 0.1);
       shed.castShadow = true;
       g.add(shed);
+
+      const shedWin = new THREE.Mesh(new THREE.PlaneGeometry(0.08, 0.08), warmWinMat);
+      shedWin.position.set(0.16, 0.2, 0.252);
+      g.add(shedWin);
+
+      // Spoked winding sheave wheel atop headframe
+      const sheave = new THREE.Mesh(new THREE.TorusGeometry(0.075, 0.015, 6, 10), ironMat);
+      sheave.position.set(-0.1, 0.62, -0.05);
+      sheave.castShadow = true;
+      g.add(sheave);
 
       const pileColor = bld.type === 'coal_mine' ? '#202428' : '#a34930';
       const pile = new THREE.Mesh(
@@ -170,21 +205,49 @@ export class BuildingRenderer {
       pipe.position.set(-0.15, 0.28, 0);
       g.add(pipe);
     } else if (bld.type === 'train_stop') {
-      const plat = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.06, 0.26), woodMat);
-      plat.position.set(0, 0.03, 0.25);
+      const curb = new THREE.Mesh(new THREE.BoxGeometry(0.79, 0.03, 0.3), stoneMat);
+      curb.position.set(0, 0.015, 0.25);
+      curb.receiveShadow = true;
+      g.add(curb);
+
+      const plat = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.045, 0.26), woodMat);
+      plat.position.set(0, 0.042, 0.25);
       plat.receiveShadow = true;
       g.add(plat);
 
-      const canopy = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.04, 0.24), roofMat);
-      canopy.position.set(0, 0.24, 0.25);
+      // Pitched slate station canopy with Victorian brick ticket kiosk
+      const canopy = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.2, 0.66, 3), roofMat);
+      canopy.rotation.z = Math.PI / 2;
+      canopy.rotation.y = Math.PI;
+      canopy.scale.set(1, 0.55, 1.15);
+      canopy.position.set(0, 0.27, 0.25);
       canopy.castShadow = true;
       g.add(canopy);
 
       for (const px of [-0.25, 0.25]) {
-        const post = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.2, 0.04), darkTimberMat);
-        post.position.set(px, 0.13, 0.25);
+        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.026, 0.2, 6), ironMat);
+        post.position.set(px, 0.14, 0.25);
         g.add(post);
       }
+
+      const kiosk = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.16, 0.14), brickMat);
+      kiosk.position.set(0, 0.14, 0.28);
+      kiosk.castShadow = true;
+      g.add(kiosk);
+
+      const kioskWin = new THREE.Mesh(new THREE.PlaneGeometry(0.1, 0.07), warmWinMat);
+      kioskWin.position.set(0, 0.15, 0.208);
+      kioskWin.rotation.y = Math.PI;
+      g.add(kioskWin);
+
+      // Warm station platform lantern
+      const lampPost = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.018, 0.18, 6), ironMat);
+      lampPost.position.set(0.34, 0.14, 0.18);
+      g.add(lampPost);
+      const lantern = new THREE.Mesh(new THREE.SphereGeometry(0.028, 8, 6), warmWinMat);
+      lantern.position.set(0.34, 0.24, 0.18);
+      g.add(lantern);
+
       if (bld.level >= 2) {
         const crate = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.14, 0.14), woodMat);
         crate.position.set(-0.15, 0.12, -0.25);
@@ -210,13 +273,21 @@ export class BuildingRenderer {
         leg.position.set(lx, 0.14, lz);
         g.add(leg);
       }
-      const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.17, 0.24, 10), woodMat);
+      const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.17, 0.24, 12), woodMat);
       barrel.position.set(0, 0.38, 0.25);
       barrel.castShadow = true;
       g.add(barrel);
 
-      const cap = new THREE.Mesh(new THREE.ConeGeometry(0.19, 0.1, 10), roofMat);
-      cap.position.set(0, 0.55, 0.25);
+      // Twin wrought-iron barrel hoops
+      for (const hy of [0.31, 0.45]) {
+        const hoop = new THREE.Mesh(new THREE.TorusGeometry(0.173, 0.01, 6, 14), ironMat);
+        hoop.rotation.x = Math.PI / 2;
+        hoop.position.set(0, hy, 0.25);
+        g.add(hoop);
+      }
+
+      const cap = new THREE.Mesh(new THREE.ConeGeometry(0.195, 0.11, 12), roofMat);
+      cap.position.set(0, 0.555, 0.25);
       g.add(cap);
 
       const ring = new THREE.Mesh(new THREE.TorusGeometry(0.175, 0.018, 6, 14), waterMat);
@@ -225,14 +296,21 @@ export class BuildingRenderer {
       g.add(ring);
       waterRing = ring;
     } else if (bld.type === 'depot') {
-      const shed = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.28, 0.34), brickMat);
+      const shed = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.28, 0.36), brickMat);
       shed.position.set(0, 0.14, -0.26);
       shed.castShadow = true;
       g.add(shed);
 
-      const roof = new THREE.Mesh(new THREE.BoxGeometry(0.74, 0.06, 0.38), roofMat);
-      roof.position.set(0, 0.3, -0.26);
+      const roof = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.72, 3), roofMat);
+      roof.rotation.z = Math.PI / 2;
+      roof.scale.set(0.65, 1, 1);
+      roof.position.set(0, 0.34, -0.26);
+      roof.castShadow = true;
       g.add(roof);
+
+      const sideWin = new THREE.Mesh(new THREE.PlaneGeometry(0.16, 0.09), warmWinMat);
+      sideWin.position.set(0, 0.16, -0.078);
+      g.add(sideWin);
     } else if (bld.type === 'storage_yard') {
       const deck = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.05, 0.62), stoneMat);
       deck.position.set(0, 0.025, 0);
@@ -301,48 +379,147 @@ export class BuildingRenderer {
         chimney2.castShadow = true;
         g.add(chimney2);
       }
+    } else if (bld.type === 'rolling_mill') {
+      const base = new THREE.Mesh(new THREE.BoxGeometry(0.74, 0.07, 0.66), stoneMat);
+      base.position.set(0, 0.035, 0);
+      base.receiveShadow = true;
+      g.add(base);
+
+      const millHallMat = new THREE.MeshStandardMaterial({ color: '#456782', map: brickTex, roughness: 0.72 });
+      const hall = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.28, 0.44), millHallMat);
+      hall.position.set(-0.04, 0.21, -0.04);
+      hall.castShadow = true;
+      g.add(hall);
+
+      const roof = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 0.58, 3), roofMat);
+      roof.rotation.z = Math.PI / 2;
+      roof.scale.set(0.65, 1, 1);
+      roof.position.set(-0.04, 0.4, -0.04);
+      roof.castShadow = true;
+      g.add(roof);
+
+      const furnaceGlow = new THREE.Mesh(
+        new THREE.BoxGeometry(0.16, 0.1, 0.08),
+        new THREE.MeshStandardMaterial({ color: '#ff7b24', emissive: '#ff5200', emissiveIntensity: 1.15 })
+      );
+      furnaceGlow.position.set(-0.18, 0.14, 0.2);
+      g.add(furnaceGlow);
+
+      for (const sx of [-0.18, 0.1]) {
+        const stack = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.07, 0.54, 8), ironMat);
+        stack.position.set(sx, 0.34, -0.2);
+        stack.castShadow = true;
+        g.add(stack);
+      }
+
+      // Stacked bright steel plates waiting on stone apron
+      const plateMat = new THREE.MeshStandardMaterial({ color: '#c4d1de', metalness: 0.72, roughness: 0.28 });
+      for (let i = 0; i < 3; i++) {
+        const pl = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.025, 0.18), plateMat);
+        pl.position.set(0.18, 0.085 + i * 0.028, 0.2);
+        pl.castShadow = true;
+        g.add(pl);
+      }
+    } else if (bld.type === 'machine_works') {
+      const base = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.07, 0.68), stoneMat);
+      base.position.set(0, 0.035, 0);
+      base.receiveShadow = true;
+      g.add(base);
+
+      const shop = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.3, 0.44), brickMat);
+      shop.position.set(-0.04, 0.22, -0.02);
+      shop.castShadow = true;
+      g.add(shop);
+
+      // Victorian sawtooth skylight roofs
+      for (const rx of [-0.15, 0.08]) {
+        const saw = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.24, 3), roofMat);
+        saw.rotation.z = Math.PI / 2;
+        saw.scale.set(0.65, 1, 1);
+        saw.position.set(rx, 0.41, -0.02);
+        saw.castShadow = true;
+        g.add(saw);
+      }
+
+      const shopWin = new THREE.Mesh(new THREE.PlaneGeometry(0.28, 0.11), warmWinMat);
+      shopWin.position.set(-0.04, 0.2, 0.203);
+      g.add(shopWin);
+
+      // Animated spoked brass flywheel on workshop facade
+      const flywheel = new THREE.Group();
+      flywheel.position.set(0.25, 0.2, 0.02);
+      const wheelRim = new THREE.Mesh(new THREE.TorusGeometry(0.13, 0.024, 6, 14), brassMat);
+      wheelRim.rotation.y = Math.PI / 2;
+      wheelRim.castShadow = true;
+      flywheel.add(wheelRim);
+      for (let a = 0; a < 3; a++) {
+        const spoke = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.24, 0.018), ironMat);
+        spoke.rotation.x = (a * Math.PI) / 3;
+        flywheel.add(spoke);
+      }
+      g.add(flywheel);
+      waterwheel = flywheel;
+
+      // Overhead gantry beam
+      const gantry = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.04, 0.34), ironMat);
+      g.add(gantry);
+      gantry.position.set(0.26, 0.36, 0.02);
     } else if (bld.type === 'town') {
       // Town plaza pad: earthy village square at Lv1 -> paved cobblestone plaza at Lv2+
       const plazaMat = new THREE.MeshStandardMaterial({
-        color: bld.level === 1 ? '#a89878' : '#7f7c76',
+        color: bld.level === 1 ? '#b2a384' : '#858078',
+        map: bld.level >= 2 ? stoneTex : null,
         roughness: 0.92,
       });
-      const plaza = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.5, 0.03, 6), plazaMat);
+      const plaza = new THREE.Mesh(new THREE.CylinderGeometry(0.48, 0.52, 0.03, 6), plazaMat);
       plaza.position.set(0, 0.015, 0);
       plaza.receiveShadow = true;
       g.add(plaza);
 
-      // Modest nondescript cottages & timber shed at Lv1; taller brick town blocks at Lv2+
-      const cottageRoofMat = new THREE.MeshStandardMaterial({ color: '#7e6f5c', roughness: 0.85 });
+      // Cozy 1800s half-timbered cottages at Lv1 -> brick Victorian townhouses at Lv2+
+      const cottageRoofMat = new THREE.MeshStandardMaterial({ color: '#8a6248', map: slateTex, roughness: 0.84 });
       const starterHouses: Array<[number, number, number, number, string, boolean]> = [
-        [-0.24, -0.18, 0.92, 0.16, '#d8cab2', false],
-        [0.22, -0.15, 0.86, 0.15, '#cbbba0', false],
-        [-0.14, 0.24, 1.0, 0.17, '#c4b49a', false],
-        [0.24, 0.21, 0.9, 0.14, '#8d6b47', true], // small wooden shed / barn
+        [-0.24, -0.18, 0.92, 0.17, '#dfd0b8', false],
+        [0.22, -0.15, 0.86, 0.16, '#d4c3a7', false],
+        [-0.14, 0.24, 1.0, 0.18, '#cab89d', false],
+        [0.24, 0.21, 0.9, 0.15, '#99744d', true],
       ];
       for (const [hx, hz, s, h, col, isBarn] of starterHouses) {
         const bodyMat =
           bld.level >= 3 && !isBarn
             ? brickMat
-            : new THREE.MeshStandardMaterial({ color: col, roughness: 0.85 });
-        const bh = h * (bld.level >= 2 ? 1.25 : 1.0);
+            : bld.level >= 2 && !isBarn
+              ? new THREE.MeshStandardMaterial({ color: '#be6a54', map: brickTex, roughness: 0.85 })
+              : new THREE.MeshStandardMaterial({ color: col, roughness: 0.86 });
+        const bh = h * (bld.level >= 3 ? 1.45 : bld.level >= 2 ? 1.25 : 1.0);
         const body = new THREE.Mesh(new THREE.BoxGeometry(0.2 * s, bh, 0.18 * s), bodyMat);
         body.position.set(hx, bh * 0.5 + 0.03, hz);
         body.castShadow = true;
         g.add(body);
 
+        // Warm lit Victorian cottage/townhouse window
+        const win = new THREE.Mesh(new THREE.PlaneGeometry(0.085 * s, 0.075 * s), warmWinMat);
+        win.position.set(hx, bh * 0.55 + 0.03, hz + 0.092 * s);
+        g.add(win);
+
         const roof = new THREE.Mesh(
-          new THREE.ConeGeometry(0.165 * s, 0.11 * s, 4),
-          bld.level >= 2 ? brickMat : isBarn ? woodMat : cottageRoofMat
+          new THREE.ConeGeometry(0.168 * s, 0.115 * s, 4),
+          bld.level >= 2 ? roofMat : isBarn ? woodMat : cottageRoofMat
         );
         roof.position.set(hx, bh + 0.03 + 0.055 * s, hz);
         roof.rotation.y = Math.PI / 4;
         roof.castShadow = true;
         g.add(roof);
+
+        if (!isBarn) {
+          const ch = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.08, 0.035), brickMat);
+          ch.position.set(hx + 0.04 * s, bh + 0.09 + 0.055 * s, hz - 0.03 * s);
+          g.add(ch);
+        }
       }
 
       if (bld.level === 1) {
-        // Simple courtyard well & low wooden fence posts showing modest rural start
+        // Simple courtyard well & low greenery showing cozy rural village start
         const well = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.06, 0.06, 8), stoneMat);
         well.position.set(0.02, 0.06, 0.02);
         g.add(well);
@@ -353,7 +530,7 @@ export class BuildingRenderer {
           [0.36, 0.06],
         ]) {
           const bush = new THREE.Mesh(
-            new THREE.SphereGeometry(0.042, 6, 5),
+            new THREE.SphereGeometry(0.044, 6, 5),
             new THREE.MeshStandardMaterial({ color: '#4c7742', roughness: 0.9 })
           );
           bush.position.set(fx, 0.05, fz);
@@ -366,35 +543,61 @@ export class BuildingRenderer {
         hall.position.set(0.02, 0.19, -0.02);
         hall.castShadow = true;
         g.add(hall);
-        const spire = new THREE.Mesh(new THREE.ConeGeometry(0.1, 0.22, 4), roofMat);
+        const spire = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.22, 4), roofMat);
         spire.position.set(0.02, 0.47, -0.02);
         spire.rotation.y = Math.PI / 4;
         g.add(spire);
+        const hallWin = new THREE.Mesh(new THREE.PlaneGeometry(0.12, 0.12), warmWinMat);
+        hallWin.position.set(0.02, 0.2, 0.092);
+        g.add(hallWin);
       }
 
       if (bld.level >= 3) {
-        // Warm glowing factory/exchange annex & streetlamps for industrialized City View
-        const winMat = new THREE.MeshStandardMaterial({
-          color: '#ffd078',
-          emissive: '#ffa830',
-          emissiveIntensity: 0.95,
-          roughness: 0.3,
-        });
+        // Warm glowing factory/exchange annex & Victorian gas streetlamps
         const annex = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.24, 0.16), brickMat);
         annex.position.set(-0.02, 0.15, -0.26);
         annex.castShadow = true;
         g.add(annex);
-        const glowWin = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.08, 0.17), winMat);
+        const glowWin = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.08, 0.17), warmWinMat);
         glowWin.position.set(-0.02, 0.16, -0.26);
         g.add(glowWin);
         for (const [lx, lz] of [
-          [-0.14, 0.05],
-          [0.16, 0.05],
+          [-0.16, 0.06],
+          [0.18, 0.06],
         ]) {
-          const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.028, 6, 6), winMat);
-          lamp.position.set(lx, 0.14, lz);
+          const post = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.015, 0.13, 6), ironMat);
+          post.position.set(lx, 0.08, lz);
+          g.add(post);
+          const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.028, 6, 6), warmWinMat);
+          lamp.position.set(lx, 0.16, lz);
           g.add(lamp);
         }
+      }
+
+      if (bld.level >= 4) {
+        // Grand Metropolis Copper-Domed Exchange & Brass Clocktower
+        const domeBase = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.28, 0.26), stoneMat);
+        domeBase.position.set(-0.02, 0.17, 0.02);
+        domeBase.castShadow = true;
+        g.add(domeBase);
+
+        const copperDome = new THREE.Mesh(new THREE.SphereGeometry(0.135, 12, 8), copperMat);
+        copperDome.position.set(-0.02, 0.34, 0.02);
+        copperDome.castShadow = true;
+        g.add(copperDome);
+
+        const clockTower = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.56, 0.14), brickMat);
+        clockTower.position.set(0.02, 0.3, -0.02);
+        clockTower.castShadow = true;
+        g.add(clockTower);
+
+        const clockFace = new THREE.Mesh(new THREE.CircleGeometry(0.052, 12), warmWinMat);
+        clockFace.position.set(0.02, 0.5, 0.052);
+        g.add(clockFace);
+
+        const crown = new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.18, 6), brassMat);
+        crown.position.set(0.02, 0.67, -0.02);
+        g.add(crown);
       }
     }
 
@@ -539,8 +742,13 @@ export class BuildingRenderer {
             adj.type === 'water_pump' ||
             adj.type === 'storage_yard' ||
             adj.type === 'smelter' ||
+            adj.type === 'rolling_mill' ||
+            adj.type === 'machine_works' ||
             adj.type === 'town'
-          : adj.type === 'storage_yard' || adj.type === 'smelter';
+          : adj.type === 'storage_yard' ||
+            adj.type === 'smelter' ||
+            adj.type === 'rolling_mill' ||
+            adj.type === 'machine_works';
         if (!validTarget) continue;
 
         const pairKey = bld.id < adj.id ? `${bld.id}:${adj.id}` : `${adj.id}:${bld.id}`;

@@ -50,7 +50,7 @@ export type UndoAction =
       kind: 'upgrade_building';
       label: string;
       buildingId: string;
-      prevLevel: 1 | 2 | 3;
+      prevLevel: 1 | 2 | 3 | 4;
       prevCapacity: number;
       cost: ResourceCost;
     }
@@ -87,6 +87,9 @@ function refundCost(state: GameState, cost: ResourceCost): void {
   if (rw) {
     rw.storage.iron = Math.min(rw.capacity, rw.storage.iron + cost.iron);
     rw.storage.timber = Math.min(rw.capacity, rw.storage.timber + cost.timber);
+    if (cost.ingots) rw.storage.ingots = Math.min(rw.capacity, (rw.storage.ingots ?? 0) + cost.ingots);
+    if (cost.plates) rw.storage.plates = Math.min(rw.capacity, (rw.storage.plates ?? 0) + cost.plates);
+    if (cost.parts) rw.storage.parts = Math.min(rw.capacity, (rw.storage.parts ?? 0) + cost.parts);
   }
 }
 

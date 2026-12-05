@@ -278,9 +278,18 @@ describe('simulation', () => {
       tr.segProgress = 0.05;
     }
 
-    // Check car transforms include Tender for freight_280 (1 loco + 1 tender + 3 wagons = 5) vs 4 for tank_040
+    // Check car transforms include Tender for road engines (freight_280, american_440, pacific_462) vs no tender for tank_040
     expect(getTrainCarTransforms(state, light)).toHaveLength(4);
     expect(getTrainCarTransforms(state, heavy)).toHaveLength(5);
+    const millTown = Object.values(state.buildings).find((b) => b.type === 'town')!;
+    millTown.level = 2;
+    const amer = buildTrainAtDepot(state, rw.id, 'american_440', ['boxcar'], line.id)!;
+    expect(amer.ok).toBe(true);
+    expect(getTrainCarTransforms(state, amer.train!)).toHaveLength(3); // Loco + Tender + Boxcar
+    millTown.level = 4;
+    const pacific = buildTrainAtDepot(state, rw.id, 'pacific_462', ['boxcar'], line.id)!;
+    expect(pacific.ok).toBe(true);
+    expect(getTrainCarTransforms(state, pacific.train!)).toHaveLength(3); // Loco + Tender + Boxcar
 
     for (let i = 0; i < 6; i++) {
       runner.step(state, 0.05);
@@ -425,14 +434,19 @@ describe('simulation', () => {
     expect(state.stats.deliveredToTowns.ingots).toBeGreaterThan(0);
     expect(state.cash).toBeGreaterThan(cashBeforeHaul);
 
-    // Legacy v1 save migration backfills ingots, pendingVillages, guideCompletedChapters, guideCompletedSteps
+    // Legacy v1 save migration backfills ingots, plates, parts, pendingVillages, guideCompletedChapters, guideCompletedSteps
     const legacyRaw = JSON.parse(serializeGame(state)) as Record<string, unknown>;
     delete legacyRaw.pendingVillages;
     delete legacyRaw.guideCompletedChapters;
     delete legacyRaw.guideCompletedSteps;
+    const legacyStats = legacyRaw.stats as Record<string, unknown>;
+    delete legacyStats.platesProduced;
+    delete legacyStats.partsProduced;
     const legacyBlds = legacyRaw.buildings as Record<string, { storage: Record<string, unknown> }>;
     for (const b of Object.values(legacyBlds)) {
       delete b.storage.ingots;
+      delete b.storage.plates;
+      delete b.storage.parts;
     }
     const migrated = deserializeGame(JSON.stringify(legacyRaw));
     expect(migrated).not.toBeNull();
@@ -440,6 +454,10 @@ describe('simulation', () => {
     expect(Array.isArray(migrated!.guideCompletedChapters)).toBe(true);
     expect(Array.isArray(migrated!.guideCompletedSteps)).toBe(true);
     expect(migrated!.buildings[migrated!.railworksId].storage.ingots).toBe(0);
+    expect(migrated!.buildings[migrated!.railworksId].storage.plates).toBe(0);
+    expect(migrated!.buildings[migrated!.railworksId].storage.parts).toBe(0);
+    expect(migrated!.stats.platesProduced).toBe(0);
+    expect(migrated!.stats.partsProduced).toBe(0);
   });
 
   it('keeps Chapter 1 affordable and completable even when building the Mine before the Deposit Station', () => {

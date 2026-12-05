@@ -1,4 +1,4 @@
-export type CargoType = 'coal' | 'iron' | 'timber' | 'water' | 'ingots';
+export type CargoType = 'coal' | 'iron' | 'timber' | 'water' | 'ingots' | 'plates' | 'parts';
 
 export type Elevation = 0 | 1 | 2 | 3;
 
@@ -16,11 +16,13 @@ export type BuildingType =
   | 'depot'
   | 'storage_yard'
   | 'smelter'
+  | 'rolling_mill'
+  | 'machine_works'
   | 'town';
 
-export type LocoType = 'tank_040' | 'freight_280';
+export type LocoType = 'tank_040' | 'american_440' | 'freight_280' | 'pacific_462';
 
-export type WagonType = 'hopper' | 'flatbed' | 'tanker';
+export type WagonType = 'hopper' | 'flatbed' | 'boxcar' | 'tanker';
 
 export type RailTier = 'iron' | 'steel';
 
@@ -51,7 +53,7 @@ export interface Building {
   type: BuildingType;
   hexKey: string;
   name: string;
-  level: 1 | 2 | 3;
+  level: 1 | 2 | 3 | 4;
   trackAxis?: number;
   storage: Record<CargoType, number>;
   capacity: number;
@@ -115,7 +117,7 @@ export interface TrainState {
   locoType: LocoType;
   lineId: string | null;
   wagons: WagonState[];
-  boilerLevel: 1 | 2;
+  boilerLevel: 1 | 2 | 3;
   tenderLevel: 1 | 2;
   coal: number;
   maxCoal: number;
@@ -177,6 +179,9 @@ export interface ResourceCost {
   cash: number;
   iron: number;
   timber: number;
+  ingots?: number;
+  plates?: number;
+  parts?: number;
 }
 
 export interface SimStats {
@@ -184,6 +189,8 @@ export interface SimStats {
   deliveredToTowns: Record<CargoType, number>;
   deliveredHighlandWater: number;
   ingotsProduced: number;
+  platesProduced: number;
+  partsProduced: number;
   totalCashEarned: number;
   totalDeliveredAll: number;
 }
@@ -219,6 +226,9 @@ export const LOCO_SPECS: Record<
   LocoType,
   {
     label: string;
+    eraLabel: string;
+    requiredTownLevel: 1 | 2 | 3 | 4;
+    hasTender: boolean;
     cost: ResourceCost;
     mass: number;
     tractivePower: number;
@@ -231,7 +241,10 @@ export const LOCO_SPECS: Record<
 > = {
   tank_040: {
     label: '0-4-0 Tank Engine',
-    cost: { cash: 150, iron: 8, timber: 5 },
+    eraLabel: 'Era 1 · Starter Steam',
+    requiredTownLevel: 1,
+    hasTender: false,
+    cost: { cash: 150, iron: 4, timber: 4, plates: 5, parts: 4 },
     mass: 18,
     tractivePower: 38,
     baseMaxSpeed: 1.55,
@@ -240,16 +253,47 @@ export const LOCO_SPECS: Record<
     coalBurnRate: 0.42,
     waterBurnRate: 0.65,
   },
+  american_440: {
+    label: '4-4-0 American Mixed',
+    eraLabel: 'Era 2 · Foundry Town (Lv 2)',
+    requiredTownLevel: 2,
+    hasTender: true,
+    cost: { cash: 360, iron: 8, timber: 6, plates: 10, parts: 8 },
+    mass: 24,
+    tractivePower: 60,
+    baseMaxSpeed: 1.95,
+    baseCoal: 65,
+    baseWater: 90,
+    coalBurnRate: 0.56,
+    waterBurnRate: 0.84,
+  },
   freight_280: {
     label: '2-8-0 Mountain Freight',
-    cost: { cash: 360, iron: 22, timber: 10 },
+    eraLabel: 'Era 3 · Steel City (Lv 3)',
+    requiredTownLevel: 3,
+    hasTender: true,
+    cost: { cash: 520, iron: 12, timber: 8, plates: 16, parts: 12 },
     mass: 32,
-    tractivePower: 96,
-    baseMaxSpeed: 1.38,
-    baseCoal: 85,
-    baseWater: 120,
+    tractivePower: 104,
+    baseMaxSpeed: 1.42,
+    baseCoal: 90,
+    baseWater: 130,
     coalBurnRate: 0.72,
     waterBurnRate: 1.05,
+  },
+  pacific_462: {
+    label: '4-6-2 Pacific Express',
+    eraLabel: 'Era 4 · Metropolis (Lv 4)',
+    requiredTownLevel: 4,
+    hasTender: true,
+    cost: { cash: 760, iron: 16, timber: 8, plates: 24, parts: 18 },
+    mass: 30,
+    tractivePower: 88,
+    baseMaxSpeed: 2.35,
+    baseCoal: 100,
+    baseWater: 145,
+    coalBurnRate: 0.80,
+    waterBurnRate: 1.15,
   },
 };
 
@@ -257,6 +301,7 @@ export const WAGON_SPECS: Record<
   WagonType,
   {
     label: string;
+    requiredTownLevel: 1 | 2;
     cost: ResourceCost;
     emptyMass: number;
     capacity: number;
@@ -265,21 +310,32 @@ export const WAGON_SPECS: Record<
 > = {
   hopper: {
     label: 'Open Hopper',
-    cost: { cash: 35, iron: 3, timber: 2 },
+    requiredTownLevel: 1,
+    cost: { cash: 35, iron: 2, timber: 2, plates: 1, parts: 1 },
     emptyMass: 5,
     capacity: 20,
     allowedCargo: ['coal', 'iron'],
   },
   flatbed: {
-    label: 'Flatbed (Timber/Ingots)',
-    cost: { cash: 35, iron: 2, timber: 3 },
+    label: 'Flatbed (Timber/Ingots/Plates)',
+    requiredTownLevel: 1,
+    cost: { cash: 35, iron: 1, timber: 3, plates: 1, parts: 1 },
     emptyMass: 4,
     capacity: 20,
-    allowedCargo: ['timber', 'ingots'],
+    allowedCargo: ['timber', 'ingots', 'plates'],
+  },
+  boxcar: {
+    label: 'Industrial Boxcar (Ingots/Plates/Parts)',
+    requiredTownLevel: 2,
+    cost: { cash: 70, iron: 2, timber: 4, plates: 2, parts: 2 },
+    emptyMass: 5,
+    capacity: 25,
+    allowedCargo: ['ingots', 'plates', 'parts'],
   },
   tanker: {
     label: 'Water Tanker',
-    cost: { cash: 50, iron: 4, timber: 2 },
+    requiredTownLevel: 1,
+    cost: { cash: 50, iron: 2, timber: 2, plates: 2, parts: 1 },
     emptyMass: 6,
     capacity: 30,
     allowedCargo: ['water'],
@@ -293,6 +349,7 @@ export const BUILDING_SPECS: Record<
     cost: ResourceCost;
     trackMounted: boolean;
     baseCapacity: number;
+    requiredTownLevel?: 1 | 2 | 3 | 4;
     description: string;
   }
 > = {
@@ -364,7 +421,7 @@ export const BUILDING_SPECS: Record<
     cost: { cash: 70, iron: 4, timber: 6 },
     trackMounted: false,
     baseCapacity: 240,
-    description: 'Stores Coal, Iron, Timber & Ingots beside Stops, Smelters, or Towns, and expands Railworks storage capacity.',
+    description: 'Stores Coal, Iron, Timber, Ingots, Plates & Parts beside Stops, Workshops, or Towns.',
   },
   smelter: {
     label: 'Ingot Smelter',
@@ -373,12 +430,28 @@ export const BUILDING_SPECS: Record<
     baseCapacity: 120,
     description: 'Smelts 2 Iron + 1 Coal into high-value Steel Ingots to industrialize Towns via Flatbed wagons.',
   },
+  rolling_mill: {
+    label: 'Steel Rolling Mill',
+    cost: { cash: 220, iron: 8, timber: 8, ingots: 4 },
+    trackMounted: false,
+    baseCapacity: 140,
+    requiredTownLevel: 2,
+    description: 'Rolls 2 Steel Ingots + 1 Coal into 2 Steel Plates for boilers, hulls, Steel Rails & City growth.',
+  },
+  machine_works: {
+    label: 'Machine Works',
+    cost: { cash: 280, iron: 10, timber: 10, plates: 4 },
+    trackMounted: false,
+    baseCapacity: 140,
+    requiredTownLevel: 2,
+    description: 'Machines 2 Steel Plates + 1 Ingot into 2 Machined Parts (wheels, axles & boilers) needed to build trains.',
+  },
   town: {
     label: 'Town',
     cost: { cash: 0, iron: 0, timber: 0 },
     trackMounted: false,
     baseCapacity: 500,
-    description: 'Pays Cash for Coal, Iron, Timber & Steel Ingots delivered to adjacent Train Stops.',
+    description: 'Pays Cash and industrializes from Lv 1 to Lv 4 when supplied with Freight, Ingots, Plates & Parts.',
   },
 };
 
@@ -389,7 +462,7 @@ export const RAIL_COSTS: Record<RailKind, ResourceCost> = {
   tunnel: { cash: 75, iron: 5, timber: 2 },
 };
 
-export const STEEL_UPGRADE_COST: ResourceCost = { cash: 25, iron: 2, timber: 0 };
+export const STEEL_UPGRADE_COST: ResourceCost = { cash: 25, iron: 1, timber: 0, plates: 1 };
 
 export const LINE_COLORS = [
   '#d9534f',

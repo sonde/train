@@ -332,7 +332,15 @@ export class TerrainRenderer {
             for (const snb of hexNeighbors(nbTile.q, nbTile.r)) {
               const sTile = state.tiles[snb.key];
               const sBld = sTile?.buildingId ? state.buildings[sTile.buildingId] : null;
-              if (sTile && sTile.elevation >= 1 && sBld && (sBld.type === 'storage_yard' || sBld.type === 'smelter')) {
+              if (
+                sTile &&
+                sTile.elevation >= 1 &&
+                sBld &&
+                (sBld.type === 'storage_yard' ||
+                  sBld.type === 'smelter' ||
+                  sBld.type === 'rolling_mill' ||
+                  sBld.type === 'machine_works')
+              ) {
                 setTint(sTile.key, 'urban');
               }
             }

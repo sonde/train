@@ -9,12 +9,15 @@ import {
   canPlaceBuilding,
   computeTrainComposeCost,
   createTrainLine,
+  evaluateTownIndustrialization,
   findAdjacentTrackForStop,
   findBestNewStationHexBeside,
   getAdjacentBuildings,
   getBuildingUpgradeCost,
   getCargoCashValue,
+  getHighestTownLevel,
   getRecommendedStopRoute,
+  getTownNextTierRequirements,
   getTrainUpgradeCost,
   isAdjacentToWater,
   placeBuilding,
@@ -23,7 +26,7 @@ import {
   upgradeBuilding,
   upgradeTrain,
 } from '../economy';
-import { commitTrackPlan, demolishHex, getRailworksConnectedHexes, planTrackPath } from '../trackBuilder';
+import { commitTrackPlan, demolishHex, getNetworkStock, getRailworksConnectedHexes, planTrackPath } from '../trackBuilder';
 import { createNewGame } from '../worldGen';
 import { createStarterNetworkState } from './testHelpers';
 
@@ -146,13 +149,16 @@ describe('economy', () => {
     expect(heavyRes.ok).toBe(true);
     const train = heavyRes.train!;
 
-    // Boiler & Tender upgrades
+    // Boiler & Tender upgrades (Lv1 -> Lv2 -> Lv3 Superheater)
     expect(getTrainUpgradeCost('boiler', 1)).not.toBeNull();
-    expect(getTrainUpgradeCost('boiler', 2)).toBeNull();
+    expect(getTrainUpgradeCost('boiler', 2)).not.toBeNull();
+    expect(getTrainUpgradeCost('boiler', 3)).toBeNull();
     const spdBefore = train.maxSpeed;
     const coalBefore = train.maxCoal;
     expect(upgradeTrain(state, train.id, 'boiler').ok).toBe(true);
     expect(train.maxSpeed).toBeGreaterThan(spdBefore);
+    // Superheater Lv 3 requires Town Lv 3
+    expect(upgradeTrain(state, train.id, 'boiler').ok).toBe(false);
     expect(upgradeTrain(state, train.id, 'tender').ok).toBe(true);
     expect(train.maxCoal).toBeGreaterThan(coalBefore);
     expect(upgradeTrain(state, train.id, 'tender').ok).toBe(false);
@@ -278,5 +284,85 @@ describe('economy', () => {
     expect(newVillage!.type).toBe('town');
     expect(state.pendingVillages.length).toBe(pendingBefore - 1);
     expect(state.events.some((e) => e.type === 'village')).toBe(true);
+  });
+
+  it('gates 2nd trains behind Steel Plates, Machined Parts & Town Industrialization Tiers Lv 1..4', () => {
+    const state = createNewGame(4207);
+    const millbrook = state.buildings[state.railworksId];
+
+    // 1. Starter station & Train #1 consume starter kit (8 Plates -> 1, 6 Parts -> 0)
+    const st = buildFirstStationBeside(state, millbrook.hexKey).building!;
+    const t1 = buildTrainAtDepot(state, st.id, 'tank_040', ['hopper', 'flatbed'], null, 'Starter');
+    expect(t1.ok).toBe(true);
+    expect(millbrook.storage.parts).toBe(0);
+
+    // Even with plenty of cash & iron, cannot pop out a 2nd train without Steel Plates & Machined Parts
+    state.cash = 5000;
+    millbrook.storage.iron = 200;
+    millbrook.storage.timber = 200;
+    millbrook.storage.coal = 200;
+    const t2NoPlates = buildTrainAtDepot(state, st.id, 'tank_040', ['hopper'], null, 'TooEarly');
+    expect(t2NoPlates.ok).toBe(false);
+    expect(t2NoPlates.reason).toContain('Steel Plates');
+
+    millbrook.storage.plates = 10;
+    const t2NoParts = buildTrainAtDepot(state, st.id, 'tank_040', ['hopper'], null, 'TooEarly');
+    expect(t2NoParts.ok).toBe(false);
+    expect(t2NoParts.reason).toContain('Machined Parts');
+    millbrook.storage.plates = 1;
+
+    // Rolling Mill & Machine Works locked at Town Lv 1
+    expect(canPlaceBuilding(state, 'rolling_mill', '1,-2').ok).toBe(false);
+    expect(canPlaceBuilding(state, 'machine_works', '0,-2').ok).toBe(false);
+
+    // 2. Grow Millbrook Lv 1 -> Lv 2 Foundry Town
+    millbrook.totalDelivered = 65;
+    expect(getTownNextTierRequirements(state, millbrook).allMet).toBe(true);
+    expect(evaluateTownIndustrialization(state, millbrook)).toBe(true);
+    expect(millbrook.level).toBe(2);
+    expect(getHighestTownLevel(state)).toBe(2);
+
+    // Now Rolling Mill & Smelter unlock!
+    expect(commitTrackPlan(state, planTrackPath(state, '0,-1', '-1,-1')).ok).toBe(true);
+    expect(commitTrackPlan(state, planTrackPath(state, '0,-1', '1,-1')).ok).toBe(true);
+    const smelter = placeBuilding(state, 'smelter', '-1,0').building!;
+    smelter.storage.iron = 80;
+    smelter.storage.coal = 80;
+    tickBuildingsProduction(state, 15);
+    expect(smelter.storage.ingots).toBeGreaterThanOrEqual(4);
+
+    // Transfer ingots into Railworks/connected storage and build Rolling Mill + Machine Works beside Millbrook
+    millbrook.storage.ingots += 30;
+    const mill = placeBuilding(state, 'rolling_mill', '0,-2').building!;
+    expect(mill.type).toBe('rolling_mill');
+    mill.storage.ingots = 40;
+    mill.storage.coal = 40;
+    tickBuildingsProduction(state, 15);
+    expect(state.stats.platesProduced).toBeGreaterThanOrEqual(8);
+    expect(getNetworkStock(state).plates).toBeGreaterThanOrEqual(8);
+
+    // Rail-connect Machine Works beside (-1,-1) at (-1,0) — use (-2,0) & Machine Works at (-1,0) already taken by smelter, put at (1,-2) beside (1,-1)!
+    const works = placeBuilding(state, 'machine_works', '1,-2').building!;
+    works.storage.plates = 30;
+    works.storage.ingots = 30;
+    tickBuildingsProduction(state, 15);
+    expect(works.storage.parts).toBeGreaterThanOrEqual(10);
+
+    // Networked stock pools Parts & Plates from connected Machine Works / Rolling Mill, enabling 4-4-0 Mixed + Boxcar!
+    const netStock = getNetworkStock(state);
+    expect(netStock.plates).toBeGreaterThanOrEqual(12);
+    expect(netStock.parts).toBeGreaterThanOrEqual(10);
+    const t2American = buildTrainAtDepot(state, st.id, 'american_440', ['boxcar', 'flatbed'], null, 'No. 2 American');
+    expect(t2American.ok).toBe(true);
+
+    // 3. Advance to Lv 3 Steel City (unlocks 2-8-0 Freight) & Lv 4 Railway Metropolis (unlocks 4-6-2 Pacific)
+    millbrook.totalDelivered = 360;
+    expect(evaluateTownIndustrialization(state, millbrook)).toBe(true);
+    expect(millbrook.level).toBe(4);
+
+    millbrook.storage.plates += 40;
+    millbrook.storage.parts += 40;
+    const t3Pacific = buildTrainAtDepot(state, st.id, 'pacific_462', ['boxcar'], null, 'No. 3 Pacific');
+    expect(t3Pacific.ok).toBe(true);
   });
 });

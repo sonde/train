@@ -10,6 +10,8 @@ import {
 import { findTrainPath } from './trains';
 import {
   BUILDING_SPECS,
+  Building,
+  CargoType,
   GameState,
   HexTile,
   RAIL_COSTS,
@@ -733,12 +735,87 @@ export function planTrackPath(
   };
 }
 
+export function getIndustrialPoolBuildings(state: GameState): Building[] {
+  const pool: Building[] = [];
+  const rw = state.buildings[state.railworksId];
+  if (!rw) return pool;
+  pool.push(rw);
+
+  const rwTile = state.tiles[rw.hexKey];
+  const adjRwKeys = new Set<string>(rwTile ? hexNeighbors(rwTile.q, rwTile.r).map((n) => n.key) : []);
+  const rwHexes = getRailworksConnectedHexes(state);
+
+  for (const b of Object.values(state.buildings)) {
+    if (b.id === rw.id) continue;
+    if (
+      b.type !== 'storage_yard' &&
+      b.type !== 'smelter' &&
+      b.type !== 'rolling_mill' &&
+      b.type !== 'machine_works'
+    ) {
+      continue;
+    }
+    const bTile = state.tiles[b.hexKey];
+    const connected =
+      adjRwKeys.has(b.hexKey) ||
+      rwHexes.has(b.hexKey) ||
+      Boolean(bTile && hexNeighbors(bTile.q, bTile.r).some((n) => rwHexes.has(n.key)));
+    if (connected) pool.push(b);
+  }
+  return pool;
+}
+
+export function getNetworkStock(state: GameState): Record<CargoType, number> {
+  const stock: Record<CargoType, number> = {
+    coal: 0,
+    iron: 0,
+    timber: 0,
+    water: 0,
+    ingots: 0,
+    plates: 0,
+    parts: 0,
+  };
+  for (const b of getIndustrialPoolBuildings(state)) {
+    for (const c of Object.keys(stock) as CargoType[]) {
+      stock[c] += b.storage[c] ?? 0;
+    }
+  }
+  return stock;
+}
+
 export function canAffordCost(state: GameState, cost: ResourceCost): { ok: boolean; reason?: string } {
   if (state.cash < cost.cash) return { ok: false, reason: `Need $${cost.cash}` };
   const rw = state.buildings[state.railworksId];
   if (!rw) return { ok: false, reason: 'Missing Central Railworks' };
-  if (rw.storage.iron < cost.iron) return { ok: false, reason: `Need ${cost.iron} Iron at Railworks` };
-  if (rw.storage.timber < cost.timber) return { ok: false, reason: `Need ${cost.timber} Timber at Railworks` };
+
+  const stock = getNetworkStock(state);
+  if (stock.iron < cost.iron) {
+    return { ok: false, reason: `Need ${cost.iron} Iron in storage (have ${Math.floor(stock.iron)})` };
+  }
+  if (stock.timber < cost.timber) {
+    return { ok: false, reason: `Need ${cost.timber} Timber in storage (have ${Math.floor(stock.timber)})` };
+  }
+  const needIngots = cost.ingots ?? 0;
+  if (needIngots > 0 && stock.ingots < needIngots) {
+    return {
+      ok: false,
+      reason: `Need ${needIngots} Steel Ingots in storage (have ${Math.floor(stock.ingots)})`,
+    };
+  }
+  const needPlates = cost.plates ?? 0;
+  if (needPlates > 0 && stock.plates < needPlates) {
+    return {
+      ok: false,
+      reason: `Need ${needPlates} Steel Plates in storage (have ${Math.floor(stock.plates)})`,
+    };
+  }
+  const needParts = cost.parts ?? 0;
+  if (needParts > 0 && stock.parts < needParts) {
+    return {
+      ok: false,
+      reason: `Need ${needParts} Machined Parts in storage (have ${Math.floor(stock.parts)} — build Machine Works)`,
+    };
+  }
   return { ok: true };
 }
 
@@ -746,9 +823,26 @@ export function spendCost(state: GameState, cost: ResourceCost): boolean {
   const check = canAffordCost(state, cost);
   if (!check.ok) return false;
   state.cash -= cost.cash;
-  const rw = state.buildings[state.railworksId];
-  rw.storage.iron -= cost.iron;
-  rw.storage.timber -= cost.timber;
+
+  const pool = getIndustrialPoolBuildings(state);
+  const spendMat = (mat: CargoType, amount: number) => {
+    let rem = amount;
+    for (const b of pool) {
+      if (rem <= 0) break;
+      const avail = b.storage[mat] ?? 0;
+      const take = Math.min(rem, avail);
+      if (take > 0) {
+        b.storage[mat] -= take;
+        rem -= take;
+      }
+    }
+  };
+
+  spendMat('iron', cost.iron);
+  spendMat('timber', cost.timber);
+  if (cost.ingots) spendMat('ingots', cost.ingots);
+  if (cost.plates) spendMat('plates', cost.plates);
+  if (cost.parts) spendMat('parts', cost.parts);
   return true;
 }
 

@@ -1,5 +1,12 @@
 import * as THREE from 'three';
 
+export interface ViewportInsets {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+}
+
 export function smoothstep(edge0: number, edge1: number, x: number): number {
   const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
   return t * t * (3 - 2 * t);
@@ -53,11 +60,34 @@ export class CameraController {
     return Boolean(this.cityViewHexKey);
   }
 
-  enterCityView(hexKey: string, x: number, y: number, z: number): void {
+  private computeSafeTargetOffset(
+    targetDist: number,
+    targetPitchDeg: number,
+    targetFov: number,
+    insets?: ViewportInsets
+  ): { dx: number; dz: number } {
+    if (!insets || typeof window === 'undefined') return { dx: 0, dz: 0 };
+    const vw = Math.max(1, window.innerWidth);
+    const vh = Math.max(1, window.innerHeight);
+    const ndcX = (insets.left - insets.right) / vw;
+    const ndcY = (insets.bottom - insets.top) / vh;
+    const halfH = targetDist * Math.tan(THREE.MathUtils.degToRad(targetFov) * 0.5);
+    const halfW = halfH * this.camera.aspect;
+    const sinPitch = Math.max(0.4, Math.sin(THREE.MathUtils.degToRad(targetPitchDeg)));
+    const shiftRight = THREE.MathUtils.clamp(-ndcX * halfW, -3.5, 3.5);
+    const shiftForward = THREE.MathUtils.clamp(-ndcY * (halfH / sinPitch), -3.5, 3.5);
+    return {
+      dx: Math.cos(this.desiredYaw) * shiftRight - Math.sin(this.desiredYaw) * shiftForward,
+      dz: -Math.sin(this.desiredYaw) * shiftRight - Math.cos(this.desiredYaw) * shiftForward,
+    };
+  }
+
+  enterCityView(hexKey: string, x: number, y: number, z: number, insets?: ViewportInsets): void {
     this.followTrainId = null;
     this.cityViewHexKey = hexKey;
-    this.desiredTarget.set(x, y + 0.08, z);
     this.desiredZoomT = 0;
+    const off = this.computeSafeTargetOffset(4.3, 27, 45, insets);
+    this.desiredTarget.set(x + off.dx, y + 0.08, z + off.dz);
   }
 
   exitCityView(): void {
@@ -68,13 +98,18 @@ export class CameraController {
     }
   }
 
-  focusOn(x: number, y: number, z: number, closeZoom = false): void {
+  focusOn(x: number, y: number, z: number, closeZoom = false, insets?: ViewportInsets): void {
     this.followTrainId = null;
     this.cityViewHexKey = null;
-    this.desiredTarget.set(x, y, z);
+    const nextZoomT = closeZoom && this.desiredZoomT > 0.24 ? 0.18 : this.desiredZoomT;
     if (closeZoom && this.desiredZoomT > 0.24) {
       this.desiredZoomT = 0.18;
     }
+    const dist = THREE.MathUtils.lerp(4.4, 44, Math.pow(nextZoomT, 1.35));
+    const pitchDeg = THREE.MathUtils.lerp(28, 86, smoothstep(0.16, 0.92, nextZoomT));
+    const fov = THREE.MathUtils.lerp(46, 24, smoothstep(0.25, 0.95, nextZoomT));
+    const off = this.computeSafeTargetOffset(dist, pitchDeg, fov, insets);
+    this.desiredTarget.set(x + off.dx, y, z + off.dz);
   }
 
   attachEvents(dom: HTMLElement, options?: { canLeftDragPan?: (e: PointerEvent) => boolean }): () => void {

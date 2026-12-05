@@ -18,6 +18,105 @@ import {
 } from './types';
 import { emptyStorage } from './worldGen';
 
+export function getHighestTownLevel(state: GameState): 1 | 2 | 3 | 4 {
+  let maxLv: 1 | 2 | 3 | 4 = 1;
+  for (const b of Object.values(state.buildings)) {
+    if (b.type === 'town' && b.level > maxLv) {
+      maxLv = b.level as 1 | 2 | 3 | 4;
+    }
+  }
+  return maxLv;
+}
+
+export function getTownTierInfo(level: 1 | 2 | 3 | 4): { title: string; nextGoal: number; unlockSummary: string } {
+  if (level === 1) {
+    return {
+      title: 'Rural Settlement',
+      nextGoal: 60,
+      unlockSummary: 'Lv 2 unlocks Rolling Mill, Machine Works, Boxcar & 4-4-0 Mixed Loco',
+    };
+  }
+  if (level === 2) {
+    return {
+      title: 'Foundry Town',
+      nextGoal: 160,
+      unlockSummary: 'Lv 3 unlocks 2-8-0 Mountain Freight & Superheater Boiler Lv 3',
+    };
+  }
+  if (level === 3) {
+    return {
+      title: 'Steel & Machine City',
+      nextGoal: 340,
+      unlockSummary: 'Lv 4 unlocks 4-6-2 Pacific Express & Grand Metropolitan Contracts',
+    };
+  }
+  return {
+    title: 'Railway Metropolis',
+    nextGoal: 600,
+    unlockSummary: 'Maximum Industrial Tier Reached',
+  };
+}
+
+export function getTownNextTierRequirements(
+  state: GameState,
+  town: Building
+): { nextLevel: 2 | 3 | 4 | null; checks: Array<{ label: string; met: boolean }>; allMet: boolean } {
+  if (town.type !== 'town' || town.level >= 4) {
+    return { nextLevel: null, checks: [], allMet: false };
+  }
+  const allBlds = Object.values(state.buildings);
+  const adjStop = getAdjacentBuildings(state, town.hexKey).some((b) => b.type === 'train_stop');
+
+  if (town.level === 1) {
+    const checks = [
+      { label: `Deliver ${Math.min(60, Math.floor(town.totalDelivered))}/60 town freight`, met: town.totalDelivered >= 60 },
+      { label: 'Train Station adjacent to Town', met: adjStop },
+    ];
+    return { nextLevel: 2, checks, allMet: checks.every((c) => c.met) };
+  }
+  if (town.level === 2) {
+    const hasSmelt = allBlds.some((b) => b.type === 'smelter' || b.type === 'rolling_mill');
+    const ingotsDone = state.stats.ingotsProduced >= 10 || (state.stats.deliveredToTowns.ingots ?? 0) >= 6;
+    const checks = [
+      { label: `Deliver ${Math.min(160, Math.floor(town.totalDelivered))}/160 industrial freight`, met: town.totalDelivered >= 160 },
+      { label: 'Found an Ingot Smelter', met: hasSmelt },
+      { label: 'Smelt or ship 10+ Steel Ingots', met: ingotsDone },
+    ];
+    return { nextLevel: 3, checks, allMet: checks.every((c) => c.met) };
+  }
+
+  const hasMachine = allBlds.some((b) => b.type === 'machine_works');
+  const steelCrafted = (state.stats.platesProduced ?? 0) >= 10 || (state.stats.partsProduced ?? 0) >= 6;
+  const checks = [
+    { label: `Deliver ${Math.min(340, Math.floor(town.totalDelivered))}/340 metropolitan freight`, met: town.totalDelivered >= 340 },
+    { label: 'Build a Machine Works', met: hasMachine },
+    { label: 'Roll 10+ Plates or machine 6+ Parts', met: steelCrafted },
+  ];
+  return { nextLevel: 4, checks, allMet: checks.every((c) => c.met) };
+}
+
+export function evaluateTownIndustrialization(state: GameState, town: Building): boolean {
+  let promoted = false;
+  while (town.type === 'town' && town.level < 4) {
+    const req = getTownNextTierRequirements(state, town);
+    if (!req.allMet || !req.nextLevel) break;
+    town.level = req.nextLevel;
+    promoted = true;
+    const info = getTownTierInfo(town.level);
+    state.events.push({
+      id: state.nextId++,
+      type: 'milestone',
+      hexKey: town.hexKey,
+      text: `${town.name} industrialized to Lv ${town.level}: ${info.title}!`,
+      time: state.time,
+    });
+    if (state.events.length > 40) {
+      state.events.splice(0, state.events.length - 40);
+    }
+  }
+  return promoted;
+}
+
 export function getAdjacentBuildings(state: GameState, hexKeyStr: string): Building[] {
   const tile = state.tiles[hexKeyStr];
   if (!tile) return [];
@@ -51,6 +150,12 @@ export function canPlaceBuilding(
   }
 
   const spec = BUILDING_SPECS[type];
+  if (spec.requiredTownLevel && getHighestTownLevel(state) < spec.requiredTownLevel) {
+    return {
+      ok: false,
+      reason: `Requires a Level ${spec.requiredTownLevel} Town (${getTownTierInfo(spec.requiredTownLevel).title})`,
+    };
+  }
   if (spec.trackMounted) {
     if (tile.rails.length !== 1) {
       return { ok: false, reason: 'Must place on a single flat track' };
@@ -154,6 +259,7 @@ export function getBuildingUpgradeCost(bld: Building): ResourceCost | null {
     cash: Math.max(60, Math.round((base.cash || 80) * mult)),
     iron: Math.max(4, Math.round((base.iron || 4) * mult)),
     timber: Math.max(4, Math.round((base.timber || 4) * mult)),
+    plates: bld.level === 2 ? 4 : undefined,
   };
 }
 
@@ -166,7 +272,7 @@ export function upgradeBuilding(state: GameState, buildingId: string): { ok: boo
   if (!afford.ok) return afford;
 
   spendCost(state, cost);
-  bld.level = (bld.level + 1) as 2 | 3;
+  bld.level = (bld.level + 1) as 2 | 3 | 4;
   bld.capacity = Math.round(BUILDING_SPECS[bld.type].baseCapacity * (1 + 0.5 * (bld.level - 1)));
   return { ok: true };
 }
@@ -186,14 +292,65 @@ export function createTrainLine(state: GameState, name?: string): TrainLine {
 
 export function computeTrainComposeCost(locoType: LocoType, wagonTypes: WagonType[]): ResourceCost {
   const l = LOCO_SPECS[locoType].cost;
-  const cost: ResourceCost = { cash: l.cash, iron: l.iron, timber: l.timber };
+  const cost: ResourceCost = {
+    cash: l.cash,
+    iron: l.iron,
+    timber: l.timber,
+    plates: l.plates ?? 0,
+    parts: l.parts ?? 0,
+  };
   for (const w of wagonTypes) {
     const wc = WAGON_SPECS[w].cost;
     cost.cash += wc.cash;
     cost.iron += wc.iron;
     cost.timber += wc.timber;
+    cost.plates = (cost.plates ?? 0) + (wc.plates ?? 0);
+    cost.parts = (cost.parts ?? 0) + (wc.parts ?? 0);
   }
   return cost;
+}
+
+export function canBuildTrain(
+  state: GameState,
+  depotId: string,
+  locoType: LocoType,
+  wagonTypes: WagonType[]
+): { ok: boolean; reason?: string } {
+  const maxTownLv = getHighestTownLevel(state);
+  const locoSpec = LOCO_SPECS[locoType];
+
+  if (locoType === 'freight_280') {
+    if (!state.unlocked.freight280 && maxTownLv < 3) {
+      return { ok: false, reason: 'Requires Town Lv 3 (Steel City) or Milestone 2 to unlock 2-8-0 Freight' };
+    }
+  } else if (maxTownLv < locoSpec.requiredTownLevel) {
+    return {
+      ok: false,
+      reason: `Requires Town Lv ${locoSpec.requiredTownLevel} (${getTownTierInfo(locoSpec.requiredTownLevel).title}) to unlock ${locoSpec.label}`,
+    };
+  }
+
+  for (const wt of wagonTypes) {
+    const req = WAGON_SPECS[wt].requiredTownLevel;
+    if (maxTownLv < req) {
+      return {
+        ok: false,
+        reason: `${WAGON_SPECS[wt].label} requires Town Lv ${req} (${getTownTierInfo(req).title})`,
+      };
+    }
+  }
+
+  const depot = state.buildings[depotId];
+  if (!depot || (depot.type !== 'railworks' && depot.type !== 'depot' && depot.type !== 'train_stop')) {
+    return { ok: false, reason: 'Must build train at a Station, Depot, or Railworks' };
+  }
+  const tile = state.tiles[depot.hexKey];
+  if (!tile || tile.rails.length === 0) {
+    return { ok: false, reason: 'Station has no track' };
+  }
+
+  const cost = computeTrainComposeCost(locoType, wagonTypes);
+  return canAffordCost(state, cost);
 }
 
 export function buildTrainAtDepot(
@@ -204,30 +361,31 @@ export function buildTrainAtDepot(
   lineId: string | null,
   customName?: string
 ): { ok: boolean; train?: TrainState; reason?: string } {
-  if (locoType === 'freight_280' && !state.unlocked.freight280) {
-    return { ok: false, reason: 'Complete Milestone 2 to unlock 2-8-0 Mountain Freight' };
-  }
-  const depot = state.buildings[depotId];
-  if (!depot || (depot.type !== 'railworks' && depot.type !== 'depot' && depot.type !== 'train_stop')) {
-    return { ok: false, reason: 'Must build train at a Station, Depot, or Railworks' };
-  }
-  const tile = state.tiles[depot.hexKey];
-  if (!tile || tile.rails.length === 0) {
-    return { ok: false, reason: 'Station has no track' };
-  }
-  const cost = computeTrainComposeCost(locoType, wagonTypes);
-  const afford = canAffordCost(state, cost);
-  if (!afford.ok) return afford;
+  const check = canBuildTrain(state, depotId, locoType, wagonTypes);
+  if (!check.ok) return check;
 
-  spendCost(state, cost);
+  const depot = state.buildings[depotId]!;
+  const tile = state.tiles[depot.hexKey]!;
+  const cost = computeTrainComposeCost(locoType, wagonTypes);
+  if (!spendCost(state, cost)) {
+    return { ok: false, reason: 'Insufficient manufacturing materials' };
+  }
 
   const spec = LOCO_SPECS[locoType];
   const rail = tile.rails[0];
   const num = Object.keys(state.trains).length + 1;
   const id = `trn_${state.nextId++}`;
+  const defaultTitle =
+    locoType === 'tank_040'
+      ? `No. ${num} Tank`
+      : locoType === 'american_440'
+        ? `No. ${num} American`
+        : locoType === 'pacific_462'
+          ? `No. ${num} Pacific`
+          : `No. ${num} Mogul`;
   const train: TrainState = {
     id,
-    name: customName ?? (locoType === 'tank_040' ? `No. ${num} Tank` : `No. ${num} Mogul`),
+    name: customName ?? defaultTitle,
     locoType,
     lineId,
     wagons: wagonTypes.map((wt) => ({
@@ -262,15 +420,27 @@ export function buildTrainAtDepot(
   return { ok: true, train };
 }
 
-export function getTrainUpgradeCost(kind: 'boiler' | 'tender', currentLevel: 1 | 2): ResourceCost | null {
-  if (currentLevel >= 2) return null;
-  return kind === 'boiler' ? { cash: 140, iron: 10, timber: 2 } : { cash: 110, iron: 8, timber: 4 };
+export function getTrainUpgradeCost(kind: 'boiler' | 'tender', currentLevel: 1 | 2 | 3): ResourceCost | null {
+  if (kind === 'tender') {
+    if (currentLevel >= 2) return null;
+    return { cash: 110, iron: 6, timber: 4, plates: 3, parts: 2 };
+  }
+  if (currentLevel === 1) {
+    return { cash: 140, iron: 6, timber: 2, plates: 4, parts: 3 };
+  }
+  if (currentLevel === 2) {
+    return { cash: 260, iron: 8, timber: 2, plates: 8, parts: 6 };
+  }
+  return null;
 }
 
 export function upgradeTrain(state: GameState, trainId: string, kind: 'boiler' | 'tender'): { ok: boolean; reason?: string } {
   const train = state.trains[trainId];
   if (!train) return { ok: false, reason: 'Train not found' };
   const level = kind === 'boiler' ? train.boilerLevel : train.tenderLevel;
+  if (kind === 'boiler' && level === 2 && getHighestTownLevel(state) < 3) {
+    return { ok: false, reason: 'Superheater Boiler Lv 3 requires Town Lv 3 (Steel City)' };
+  }
   const cost = getTrainUpgradeCost(kind, level);
   if (!cost) return { ok: false, reason: 'Already upgraded' };
   const afford = canAffordCost(state, cost);
@@ -279,8 +449,13 @@ export function upgradeTrain(state: GameState, trainId: string, kind: 'boiler' |
   spendCost(state, cost);
   const spec = LOCO_SPECS[train.locoType];
   if (kind === 'boiler') {
-    train.boilerLevel = 2;
-    train.maxSpeed = spec.baseMaxSpeed * 1.22;
+    if (train.boilerLevel === 1) {
+      train.boilerLevel = 2;
+      train.maxSpeed = spec.baseMaxSpeed * 1.22;
+    } else {
+      train.boilerLevel = 3;
+      train.maxSpeed = spec.baseMaxSpeed * 1.38;
+    }
   } else {
     train.tenderLevel = 2;
     train.maxCoal = Math.round(spec.baseCoal * 1.5);
@@ -382,12 +557,138 @@ export function tickBuildingsProduction(state: GameState, dt: number): void {
           }
         }
       }
+    } else if (bld.type === 'rolling_mill') {
+      const adj = getAdjacentBuildings(state, bld.hexKey);
+      for (const adjBld of adj) {
+        if (
+          adjBld.type === 'smelter' ||
+          adjBld.type === 'railworks' ||
+          adjBld.id === state.railworksId ||
+          adjBld.type === 'storage_yard' ||
+          adjBld.type === 'train_stop'
+        ) {
+          if (bld.storage.ingots < 40 && adjBld.storage.ingots > 0.2) {
+            const xfer = Math.min(5 * rateMult * dt, 40 - bld.storage.ingots, adjBld.storage.ingots);
+            adjBld.storage.ingots -= xfer;
+            bld.storage.ingots += xfer;
+          }
+        }
+        if (
+          adjBld.type === 'railworks' ||
+          adjBld.id === state.railworksId ||
+          adjBld.type === 'storage_yard' ||
+          adjBld.type === 'train_stop' ||
+          adjBld.type === 'coal_mine'
+        ) {
+          if (bld.storage.coal < 40 && adjBld.storage.coal > 0.2) {
+            const xfer = Math.min(5 * rateMult * dt, 40 - bld.storage.coal, adjBld.storage.coal);
+            adjBld.storage.coal -= xfer;
+            bld.storage.coal += xfer;
+          }
+        }
+      }
+
+      // Roll 2 Steel Ingots + 1 Coal -> 2 Steel Plates
+      const maxBatch = 0.8 * rateMult * dt;
+      const rollQty = Math.min(
+        maxBatch,
+        bld.storage.ingots / 2,
+        bld.storage.coal,
+        Math.max(0, (bld.capacity - bld.storage.plates) / 2)
+      );
+      if (rollQty > 0.001) {
+        bld.storage.ingots -= rollQty * 2;
+        bld.storage.coal -= rollQty;
+        bld.storage.plates += rollQty * 2;
+        state.stats.platesProduced = (state.stats.platesProduced ?? 0) + rollQty * 2;
+      }
+
+      // Forward plates into adjacent Machine Works, Storage Yards, or Railworks
+      if (bld.storage.plates > 0.5) {
+        for (const adjBld of adj) {
+          if (
+            (adjBld.type === 'machine_works' || adjBld.type === 'storage_yard' || adjBld.id === state.railworksId) &&
+            adjBld.storage.plates < adjBld.capacity
+          ) {
+            const xfer = Math.min(4 * rateMult * dt, bld.storage.plates, adjBld.capacity - adjBld.storage.plates);
+            bld.storage.plates -= xfer;
+            adjBld.storage.plates += xfer;
+          }
+        }
+      }
+    } else if (bld.type === 'machine_works') {
+      const adj = getAdjacentBuildings(state, bld.hexKey);
+      for (const adjBld of adj) {
+        if (
+          adjBld.type === 'rolling_mill' ||
+          adjBld.type === 'railworks' ||
+          adjBld.id === state.railworksId ||
+          adjBld.type === 'storage_yard' ||
+          adjBld.type === 'train_stop'
+        ) {
+          if (bld.storage.plates < 40 && adjBld.storage.plates > 0.2) {
+            const xfer = Math.min(5 * rateMult * dt, 40 - bld.storage.plates, adjBld.storage.plates);
+            adjBld.storage.plates -= xfer;
+            bld.storage.plates += xfer;
+          }
+        }
+        if (
+          adjBld.type === 'smelter' ||
+          adjBld.type === 'railworks' ||
+          adjBld.id === state.railworksId ||
+          adjBld.type === 'storage_yard' ||
+          adjBld.type === 'train_stop'
+        ) {
+          if (bld.storage.ingots < 40 && adjBld.storage.ingots > 0.2) {
+            const xfer = Math.min(5 * rateMult * dt, 40 - bld.storage.ingots, adjBld.storage.ingots);
+            adjBld.storage.ingots -= xfer;
+            bld.storage.ingots += xfer;
+          }
+        }
+      }
+
+      // Machine 2 Steel Plates + 1 Steel Ingot -> 2 Machined Parts
+      const maxBatch = 0.75 * rateMult * dt;
+      const machQty = Math.min(
+        maxBatch,
+        bld.storage.plates / 2,
+        bld.storage.ingots,
+        Math.max(0, (bld.capacity - bld.storage.parts) / 2)
+      );
+      if (machQty > 0.001) {
+        bld.storage.plates -= machQty * 2;
+        bld.storage.ingots -= machQty;
+        bld.storage.parts += machQty * 2;
+        state.stats.partsProduced = (state.stats.partsProduced ?? 0) + machQty * 2;
+      }
+
+      if (bld.storage.parts > 0.5) {
+        for (const adjBld of adj) {
+          if (
+            (adjBld.type === 'storage_yard' || adjBld.id === state.railworksId) &&
+            adjBld.storage.parts < adjBld.capacity
+          ) {
+            const xfer = Math.min(4 * rateMult * dt, bld.storage.parts, adjBld.capacity - adjBld.storage.parts);
+            bld.storage.parts -= xfer;
+            adjBld.storage.parts += xfer;
+          }
+        }
+      }
     } else if (bld.type === 'storage_yard') {
       const rw = state.buildings[state.railworksId];
       if (rw && getAdjacentBuildings(state, bld.hexKey).some((a) => a.id === rw.id)) {
-        for (const cargo of ['iron', 'timber', 'coal'] as const) {
+        for (const cargo of ['iron', 'timber', 'coal', 'ingots', 'plates', 'parts'] as const) {
           if (bld.storage[cargo] > 1 && rw.storage[cargo] < rw.capacity) {
-            const space = Math.max(0, rw.capacity - (rw.storage.coal + rw.storage.iron + rw.storage.timber));
+            const space = Math.max(
+              0,
+              rw.capacity -
+                (rw.storage.coal +
+                  rw.storage.iron +
+                  rw.storage.timber +
+                  rw.storage.ingots +
+                  rw.storage.plates +
+                  rw.storage.parts)
+            );
             const xfer = Math.min(4 * rateMult * dt, bld.storage[cargo], space, rw.capacity - rw.storage[cargo]);
             if (xfer > 0.01) {
               bld.storage[cargo] -= xfer;
@@ -396,6 +697,8 @@ export function tickBuildingsProduction(state: GameState, dt: number): void {
           }
         }
       }
+    } else if (bld.type === 'town') {
+      evaluateTownIndustrialization(state, bld);
     }
   }
 }
@@ -468,6 +771,8 @@ export function getCargoCashValue(cargo: CargoType, townElevation: number): numb
     iron: 8,
     water: 4,
     ingots: 20,
+    plates: 32,
+    parts: 48,
   };
   const elevBonus = townElevation >= 3 ? 1.65 : townElevation === 2 ? 1.3 : 1.0;
   return base[cargo] * elevBonus;
@@ -527,6 +832,8 @@ export function getRecommendedStopRoute(state: GameState, stopBld: Building): Re
     (b) => b.type === 'coal_mine' || b.type === 'iron_mine' || b.type === 'lumber_camp' || b.type === 'water_pump'
   );
   const smelter = adj.find((b) => b.type === 'smelter');
+  const rollingMill = adj.find((b) => b.type === 'rolling_mill');
+  const machineWorks = adj.find((b) => b.type === 'machine_works');
   const yard = adj.find((b) => b.type === 'storage_yard');
   const town = adj.find((b) => b.type === 'town');
 
@@ -547,6 +854,16 @@ export function getRecommendedStopRoute(state: GameState, stopBld: Building): Re
     lineName = `${mine.name} → ${hubName}`;
     stopAction = 'load';
     rwAction = 'unload';
+  } else if (machineWorks) {
+    cargoFilter = 'parts';
+    lineName = `${machineWorks.name} → ${hubName}`;
+    stopAction = 'load';
+    rwAction = 'unload';
+  } else if (rollingMill) {
+    cargoFilter = 'plates';
+    lineName = `${rollingMill.name} → ${hubName}`;
+    stopAction = 'load';
+    rwAction = 'unload';
   } else if (smelter) {
     cargoFilter = 'ingots';
     lineName = `${smelter.name} → Town`;
@@ -558,7 +875,7 @@ export function getRecommendedStopRoute(state: GameState, stopBld: Building): Re
     cargoFilter = 'any';
     rwAction = 'load';
   } else if (yard) {
-    const candidates: CargoType[] = ['ingots', 'timber', 'iron', 'coal'];
+    const candidates: CargoType[] = ['parts', 'plates', 'ingots', 'timber', 'iron', 'coal'];
     let bestCargo: CargoType = 'iron';
     let bestAmt = -1;
     for (const c of candidates) {
@@ -584,11 +901,13 @@ export function getRecommendedStopRoute(state: GameState, stopBld: Building): Re
   }
 
   const wagons: WagonType[] =
-    cargoFilter === 'timber' || cargoFilter === 'ingots'
-      ? ['flatbed', 'flatbed']
-      : cargoFilter === 'water'
-        ? ['tanker', 'tanker']
-        : ['hopper', 'hopper'];
+    cargoFilter === 'parts'
+      ? [getHighestTownLevel(state) >= 2 ? 'boxcar' : 'flatbed']
+      : cargoFilter === 'timber' || cargoFilter === 'ingots' || cargoFilter === 'plates'
+        ? ['flatbed', 'flatbed']
+        : cargoFilter === 'water'
+          ? ['tanker', 'tanker']
+          : ['hopper', 'hopper'];
 
   return { lineName, stopAction, rwAction, cargoFilter, wagons };
 }
@@ -621,6 +940,8 @@ export function addStopToExistingLine(
     (a) => a.type === 'coal_mine' || a.type === 'iron_mine' || a.type === 'lumber_camp' || a.type === 'water_pump'
   );
   const adjSmelter = adj.find((a) => a.type === 'smelter');
+  const adjRollingMill = adj.find((a) => a.type === 'rolling_mill');
+  const adjMachineWorks = adj.find((a) => a.type === 'machine_works');
   const adjYard = adj.find((a) => a.type === 'storage_yard');
   const adjTown = adj.find((a) => a.type === 'town');
 
@@ -646,6 +967,12 @@ export function addStopToExistingLine(
           : adjMine.type === 'lumber_camp'
             ? 'timber'
             : 'water';
+  } else if (adjMachineWorks) {
+    defaultAction = 'load';
+    cargoFilter = 'parts';
+  } else if (adjRollingMill) {
+    defaultAction = 'load';
+    cargoFilter = 'plates';
   } else if (adjSmelter) {
     defaultAction = 'load';
     cargoFilter = 'ingots';
@@ -653,7 +980,7 @@ export function addStopToExistingLine(
     defaultAction = 'unload';
     cargoFilter = 'any';
   } else if (adjYard) {
-    const candidates: CargoType[] = ['ingots', 'timber', 'iron', 'coal'];
+    const candidates: CargoType[] = ['parts', 'plates', 'ingots', 'timber', 'iron', 'coal'];
     let bestCargo: CargoType = 'iron';
     let bestAmt = -1;
     for (const c of candidates) {

@@ -1,8 +1,8 @@
 import * as THREE from 'three';
 import { CameraController } from './camera';
 
-const SKY_3D = new THREE.Color('#cfe0d7');
-const SKY_2D = new THREE.Color('#e8dfc8');
+const SKY_3D = new THREE.Color('#d7e2da');
+const SKY_2D = new THREE.Color('#ece2ca');
 
 export class SceneManager {
   public readonly renderer: THREE.WebGLRenderer;
@@ -33,10 +33,10 @@ export class SceneManager {
 
     this.cameraCtrl = new CameraController(window.innerWidth / window.innerHeight);
 
-    this.hemiLight = new THREE.HemisphereLight('#f8f4e8', '#687860', 0.85);
+    this.hemiLight = new THREE.HemisphereLight('#fff6e4', '#787b62', 0.9);
     this.scene.add(this.hemiLight);
 
-    this.sunLight = new THREE.DirectionalLight('#fff5de', 1.45);
+    this.sunLight = new THREE.DirectionalLight('#ffefd2', 1.55);
     this.sunLight.position.set(18, 28, 14);
     this.sunLight.castShadow = true;
     this.sunLight.shadow.mapSize.set(2048, 2048);
@@ -67,8 +67,8 @@ export class SceneManager {
     this.fog.far = THREE.MathUtils.lerp(72, 175, m);
 
     // Soften shadows in 2D topographic mode so flat map colors stay crisp
-    this.sunLight.intensity = THREE.MathUtils.lerp(1.45, 0.72, m);
-    this.hemiLight.intensity = THREE.MathUtils.lerp(0.85, 1.38, m);
+    this.sunLight.intensity = THREE.MathUtils.lerp(1.55, 0.72, m);
+    this.hemiLight.intensity = THREE.MathUtils.lerp(0.9, 1.38, m);
 
     // Keep shadow frustum centered near camera target
     this.sunLight.position.set(

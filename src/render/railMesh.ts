@@ -3,6 +3,7 @@ import { elevationToY, hexToWorld, parseHexKey, sampleRailBezier } from '../sim/
 import { TrackPlanResult, TrackReshapePlan } from '../sim/trackBuilder';
 import { findTrainPath } from '../sim/trains';
 import { GameState } from '../sim/types';
+import { getBallastTexture, getStoneMasonryTexture, getWoodPlankTexture } from './textures';
 
 function pushQuad(
   positions: number[],
@@ -63,17 +64,42 @@ export class RailRenderer {
     this.lineRibbons.clear();
 
     const sleeperGeo = new THREE.BoxGeometry(0.25, 0.026, 0.058);
-    const sleeperMat = new THREE.MeshStandardMaterial({ color: '#5c4129', roughness: 0.9 });
+    const woodTex = getWoodPlankTexture();
+    const stoneTex = getStoneMasonryTexture();
+    const ballastTex = getBallastTexture();
+
+    const sleeperMat = new THREE.MeshStandardMaterial({
+      color: '#6b4d32',
+      map: woodTex,
+      roughness: 0.9,
+    });
 
     const railBarGeo = new THREE.BoxGeometry(0.026, 0.024, 1);
     const ironRailMat = new THREE.MeshStandardMaterial({ color: '#555c63', metalness: 0.55, roughness: 0.38 });
     const steelRailMat = new THREE.MeshStandardMaterial({ color: '#c5d4e2', metalness: 0.8, roughness: 0.22 });
 
-    const timberBridgeMat = new THREE.MeshStandardMaterial({ color: '#7a5433', roughness: 0.88 });
-    const stonePortalMat = new THREE.MeshStandardMaterial({ color: '#73706a', roughness: 0.92 });
+    const timberBridgeMat = new THREE.MeshStandardMaterial({
+      color: '#88613d',
+      map: woodTex,
+      roughness: 0.88,
+    });
+    const stonePortalMat = new THREE.MeshStandardMaterial({
+      color: '#8a857c',
+      map: stoneTex,
+      roughness: 0.92,
+    });
     const darkArchMat = new THREE.MeshStandardMaterial({ color: '#17191c', roughness: 0.95 });
+    const ballastMat = new THREE.MeshStandardMaterial({
+      color: '#8e8679',
+      map: ballastTex,
+      roughness: 0.95,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
     const rampBankMat = new THREE.MeshStandardMaterial({
       color: '#8e7b5a',
+      map: ballastTex,
       roughness: 0.92,
       side: THREE.DoubleSide,
     });
@@ -85,6 +111,8 @@ export class RailRenderer {
     const bridgeDeckMatrices: THREE.Matrix4[] = [];
     const tunnelMatrices: THREE.Matrix4[] = [];
     const archMatrices: THREE.Matrix4[] = [];
+    const ballastPositions: number[] = [];
+    const ballastUvs: number[] = [];
     const rampPositions: number[] = [];
     const map2DRailMatrices: THREE.Matrix4[] = [];
 
@@ -178,6 +206,35 @@ export class RailRenderer {
             map2DRailMatrices.push(dummy.matrix.clone());
           }
 
+          // Continuous crushed-stone ballast bed under flat track
+          if (r.kind === 'flat') {
+            const bwTop = 0.145;
+            const bwBot = 0.19;
+            const yTop = prevSample.y + 0.008;
+            const yTopNext = curSample.y + 0.008;
+            const yBot = prevSample.y + 0.001;
+            const yBotNext = curSample.y + 0.001;
+
+            const tL0: [number, number, number] = [prevSample.x - pRightX * bwTop, yTop, prevSample.z - pRightZ * bwTop];
+            const tR0: [number, number, number] = [prevSample.x + pRightX * bwTop, yTop, prevSample.z + pRightZ * bwTop];
+            const tL1: [number, number, number] = [curSample.x - cRightX * bwTop, yTopNext, curSample.z - cRightZ * bwTop];
+            const tR1: [number, number, number] = [curSample.x + cRightX * bwTop, yTopNext, curSample.z + cRightZ * bwTop];
+
+            const bL0: [number, number, number] = [prevSample.x - pRightX * bwBot, yBot, prevSample.z - pRightZ * bwBot];
+            const bR0: [number, number, number] = [prevSample.x + pRightX * bwBot, yBot, prevSample.z + pRightZ * bwBot];
+            const bL1: [number, number, number] = [curSample.x - cRightX * bwBot, yBotNext, curSample.z - cRightZ * bwBot];
+            const bR1: [number, number, number] = [curSample.x + cRightX * bwBot, yBotNext, curSample.z + cRightZ * bwBot];
+
+            pushQuad(ballastPositions, tL0, tR0, tR1, tL1);
+            pushQuad(ballastPositions, bL0, tL0, tL1, bL1);
+            pushQuad(ballastPositions, tR0, bR0, bR1, tR1);
+            const u0 = (i - 1) / steps;
+            const u1 = i / steps;
+            for (let f = 0; f < 3; f++) {
+              ballastUvs.push(0, u0, 1, u0, 1, u1, 0, u0, 1, u1, 0, u1);
+            }
+          }
+
           prevSample = curSample;
         }
 
@@ -233,6 +290,16 @@ export class RailRenderer {
           }
         }
       }
+    }
+
+    if (ballastPositions.length > 0) {
+      const ballastGeo = new THREE.BufferGeometry();
+      ballastGeo.setAttribute('position', new THREE.Float32BufferAttribute(ballastPositions, 3));
+      ballastGeo.setAttribute('uv', new THREE.Float32BufferAttribute(ballastUvs, 2));
+      ballastGeo.computeVertexNormals();
+      const ballastMesh = new THREE.Mesh(ballastGeo, ballastMat);
+      ballastMesh.receiveShadow = true;
+      this.layer3D.add(ballastMesh);
     }
 
     if (rampPositions.length > 0) {

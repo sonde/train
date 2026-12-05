@@ -1,8 +1,10 @@
+import { ViewportInsets } from '../render/camera';
 import {
   EMERGENCY_SUPPLY_AMOUNT,
   EMERGENCY_SUPPLY_COST,
   addStopToExistingLine,
   buildTrainAtDepot,
+  canBuildTrain,
   canPlaceBuilding,
   computeTrainComposeCost,
   createTrainLine,
@@ -10,8 +12,11 @@ import {
   findBestNewStationHexBeside,
   getAdjacentBuildings,
   getBuildingUpgradeCost,
+  getHighestTownLevel,
   getHubStopBuilding,
   getRecommendedStopRoute,
+  getTownNextTierRequirements,
+  getTownTierInfo,
   getTrainUpgradeCost,
   isAdjacentToWater,
   upgradeBuilding,
@@ -25,6 +30,7 @@ import {
   TrackReshapePlan,
   canAffordCost,
   findNearbyTrackSnap,
+  getNetworkStock,
   getRailworksConnectedHexes,
   isTrackHexInUse,
   planAutoConnectToHex,
@@ -82,6 +88,8 @@ const BUILD_PALETTE: BuildingType[] = [
   'train_stop',
   'storage_yard',
   'smelter',
+  'rolling_mill',
+  'machine_works',
   'coaling_tower',
   'water_tower',
   'depot',
@@ -186,6 +194,37 @@ export class GameHud {
     this.activeCityTownId = townId;
     this.renderCityView();
     (this.topBarEl.querySelector('#btn-city-view') as HTMLElement | null)?.classList.toggle('active', Boolean(townId));
+  }
+
+  getSafeViewportInsets(): ViewportInsets {
+    const isVis = (el: HTMLElement): boolean => el.style.display !== 'none';
+    let left = 12;
+    let right = 12;
+    let top = 66;
+    let bottom = 76;
+
+    const topR = this.topBarEl.getBoundingClientRect();
+    if (topR.height > 0) top = Math.max(top, topR.bottom + 8);
+    if (isVis(this.cityViewEl)) {
+      const cr = this.cityViewEl.getBoundingClientRect();
+      if (cr.height > 0) top = Math.max(top, cr.bottom + 8);
+    }
+    const dockR = this.dockEl.getBoundingClientRect();
+    if (dockR.height > 0) bottom = Math.max(bottom, window.innerHeight - dockR.top + 8);
+
+    if (isVis(this.hintEl)) {
+      const hr = this.hintEl.getBoundingClientRect();
+      if (hr.width > 0) left = Math.max(left, hr.right + 12);
+    }
+    if (isVis(this.drawerEl)) {
+      const dr = this.drawerEl.getBoundingClientRect();
+      if (dr.width > 0) left = Math.max(left, dr.right + 12);
+    }
+    if (isVis(this.inspectorEl)) {
+      const ir = this.inspectorEl.getBoundingClientRect();
+      if (ir.width > 0) right = Math.max(right, window.innerWidth - ir.left + 12);
+    }
+    return { left, right, top, bottom };
   }
 
   pushToast(msg: string): void {
@@ -391,16 +430,14 @@ export class GameHud {
   }
 
   private renderTopBar(zoomT: number, muted: boolean): void {
-    const rw = this.state.buildings[this.state.railworksId];
-    const iron = Math.floor(rw?.storage.iron ?? 0);
-    const timber = Math.floor(rw?.storage.timber ?? 0);
-    const coal = Math.floor(rw?.storage.coal ?? 0);
-    const water = Math.floor(rw?.storage.water ?? 0);
-    const ingots = Math.floor(
-      Object.values(this.state.buildings)
-        .filter((b) => b.type === 'railworks' || b.type === 'smelter' || b.type === 'storage_yard')
-        .reduce((sum, b) => sum + (b.storage.ingots ?? 0), 0)
-    );
+    const stock = getNetworkStock(this.state);
+    const iron = Math.floor(stock.iron);
+    const timber = Math.floor(stock.timber);
+    const coal = Math.floor(stock.coal);
+    const water = Math.floor(stock.water);
+    const ingots = Math.floor(stock.ingots);
+    const plates = Math.floor(stock.plates);
+    const parts = Math.floor(stock.parts);
     const ms = this.state.milestones[this.state.activeMilestoneIndex];
     const msPct = ms ? Math.min(100, Math.round((ms.currentAmount / Math.max(1, ms.targetAmount)) * 100)) : 100;
     const zoomLabel = zoomT > 0.6 ? '2D Atlas' : zoomT > 0.42 ? 'Morphing' : '3D Diorama';
@@ -414,6 +451,8 @@ export class GameHud {
           <div class="stock-item"><span class="stock-label">Timber</span><span class="stock-val" id="hud-timber"></span></div>
           <div class="stock-item"><span class="stock-label">Coal</span><span class="stock-val" id="hud-coal"></span></div>
           <div class="stock-item"><span class="stock-label">Ingots</span><span class="stock-val" id="hud-ingots"></span></div>
+          <div class="stock-item" title="Steel Plates rolled from Ingots (used for trains & steel rail)"><span class="stock-label">Plates</span><span class="stock-val" id="hud-plates"></span></div>
+          <div class="stock-item" title="Machined Parts (wheels, axles & boilers for building trains)"><span class="stock-label">Parts</span><span class="stock-val" id="hud-parts"></span></div>
           <div class="stock-item"><span class="stock-label">Water</span><span class="stock-val" id="hud-water"></span></div>
         </div>
         <div class="panel milestone-pill hud-interactive" id="hud-milestone">
@@ -509,6 +548,8 @@ export class GameHud {
     (this.topBarEl.querySelector('#hud-timber') as HTMLElement).textContent = `${timber}`;
     (this.topBarEl.querySelector('#hud-coal') as HTMLElement).textContent = `${coal}`;
     (this.topBarEl.querySelector('#hud-ingots') as HTMLElement).textContent = `${ingots}`;
+    (this.topBarEl.querySelector('#hud-plates') as HTMLElement).textContent = `${plates}`;
+    (this.topBarEl.querySelector('#hud-parts') as HTMLElement).textContent = `${parts}`;
     (this.topBarEl.querySelector('#hud-water') as HTMLElement).textContent = `${water}`;
 
     if (ms) {
@@ -586,18 +627,30 @@ export class GameHud {
       this.setTool('track');
       return;
     }
-    if (step.actionKind === 'build_smelter' || step.actionKind === 'build_storage') {
-      this.activeBuildType = step.actionKind === 'build_smelter' ? 'smelter' : 'storage_yard';
-      if (step.focusHexKey) {
-        this.cb.onFocusHex(step.focusHexKey, true);
-        this.selectHex(step.focusHexKey);
-      }
+    if (
+      step.actionKind === 'build_smelter' ||
+      step.actionKind === 'build_rolling_mill' ||
+      step.actionKind === 'build_machine_works' ||
+      step.actionKind === 'build_storage'
+    ) {
+      this.activeBuildType =
+        step.actionKind === 'build_smelter'
+          ? 'smelter'
+          : step.actionKind === 'build_rolling_mill'
+            ? 'rolling_mill'
+            : step.actionKind === 'build_machine_works'
+              ? 'machine_works'
+              : 'storage_yard';
       this.setTool('select');
+      if (step.focusHexKey) {
+        this.selectHex(step.focusHexKey);
+        this.cb.onFocusHex(step.focusHexKey, true);
+      }
       return;
     }
     if (step.focusHexKey) {
-      this.cb.onFocusHex(step.focusHexKey, true);
       this.selectHex(step.focusHexKey);
+      this.cb.onFocusHex(step.focusHexKey, true);
     }
   }
 
@@ -695,12 +748,16 @@ export class GameHud {
       iron: RAIL_COSTS.flat.iron + BUILDING_SPECS.train_stop.cost.iron,
       timber: RAIL_COSTS.flat.timber + BUILDING_SPECS.train_stop.cost.timber,
     };
-    const nextGoal = town.level === 1 ? 80 : town.level === 2 ? 220 : 500;
-    const growthPct = Math.min(100, Math.round((town.totalDelivered / nextGoal) * 100));
+    const tierInfo = getTownTierInfo(town.level);
+    const tierReq = getTownNextTierRequirements(this.state, town);
+    const growthPct = Math.min(100, Math.round((town.totalDelivered / tierInfo.nextGoal) * 100));
     const hasYard = adj.some((b) => b.type === 'storage_yard');
     const hasSmelter = adj.some((b) => b.type === 'smelter');
+    const hasRollingMill = adj.some((b) => b.type === 'rolling_mill');
+    const hasMachineWorks = adj.some((b) => b.type === 'machine_works');
+    const maxTownLv = getHighestTownLevel(this.state);
 
-    // Find an open land hex beside town for quick Storage Yard or Smelter
+    // Find an open land hex beside town for quick workshops/storage
     const townTile = this.state.tiles[town.hexKey];
     let openPlotKey: string | null = null;
     if (townTile) {
@@ -732,12 +789,18 @@ export class GameHud {
       if (autoConn) {
         actionBtns += `<button class="btn btn-primary" id="cv-auto-connect" ${!canAffordCost(this.state, autoConn.plan.totalCost).ok ? 'disabled' : ''}>Auto-Connect Rail (${this.formatCost(autoConn.plan.totalCost)})</button>`;
       }
-      actionBtns += `<button class="btn btn-primary" id="cv-buy-train">+ Buy Train / Flatbeds</button>`;
+      actionBtns += `<button class="btn btn-primary" id="cv-buy-train">🚂 Fleet / Works</button>`;
       if (!hasYard && openPlotKey) {
         actionBtns += `<button class="btn" id="cv-build-yard" ${!canAffordCost(this.state, BUILDING_SPECS.storage_yard.cost).ok ? 'disabled' : ''}>+ Storage Yard</button>`;
       }
       if (!hasSmelter && openPlotKey) {
         actionBtns += `<button class="btn" id="cv-build-smelter" ${!canAffordCost(this.state, BUILDING_SPECS.smelter.cost).ok ? 'disabled' : ''}>+ Ingot Smelter</button>`;
+      }
+      if (maxTownLv >= 2 && !hasRollingMill && openPlotKey) {
+        actionBtns += `<button class="btn" id="cv-build-rolling-mill" ${!canAffordCost(this.state, BUILDING_SPECS.rolling_mill.cost).ok ? 'disabled' : ''}>+ Rolling Mill</button>`;
+      }
+      if (maxTownLv >= 2 && !hasMachineWorks && openPlotKey) {
+        actionBtns += `<button class="btn" id="cv-build-machine-works" ${!canAffordCost(this.state, BUILDING_SPECS.machine_works.cost).ok ? 'disabled' : ''}>+ Machine Works</button>`;
       }
     }
 
@@ -751,13 +814,18 @@ export class GameHud {
             .join('')}</div>`
         : '';
 
+    const reqLine = tierReq.nextLevel
+      ? tierReq.checks.map((c) => `${c.met ? '✓' : '○'} ${c.label}`).join(' · ')
+      : tierInfo.unlockSummary;
+
     this.cityViewEl.innerHTML = `
       <div>
         <div style="display:flex;align-items:center;gap:8px;">
-          <strong style="color:var(--accent-gold);font-size:13px;">🏘 ${town.name} · Level ${town.level} ${town.level === 1 ? 'Settlement' : town.level === 2 ? 'Railway Town' : 'Industrial City'}</strong>
-          <span class="muted">(${Math.floor(town.totalDelivered)}/${nextGoal} growth · Q/E rotate)</span>
+          <strong style="color:var(--accent-gold);font-size:13px;">🏘 ${town.name} · Lv ${town.level} ${tierInfo.title}</strong>
+          <span class="muted">(${Math.floor(town.totalDelivered)}/${tierInfo.nextGoal} growth · Q/E rotate)</span>
         </div>
-        <div class="progress-bar" style="width:200px;margin-top:4px;"><div class="progress-fill" style="width:${growthPct}%"></div></div>
+        <div class="progress-bar" style="width:220px;margin-top:4px;"><div class="progress-fill" style="width:${growthPct}%"></div></div>
+        <div class="muted" style="font-size:10px;margin-top:3px;">${reqLine}</div>
         ${townPills ? `<div style="margin-top:5px;">${townPills}</div>` : ''}
       </div>
       <div class="city-banner-actions">
@@ -790,6 +858,12 @@ export class GameHud {
     this.cityViewEl.querySelector('#cv-build-smelter')?.addEventListener('click', () => {
       if (openPlotKey) this.cb.onPlaceBuilding('smelter', openPlotKey);
     });
+    this.cityViewEl.querySelector('#cv-build-rolling-mill')?.addEventListener('click', () => {
+      if (openPlotKey) this.cb.onPlaceBuilding('rolling_mill', openPlotKey);
+    });
+    this.cityViewEl.querySelector('#cv-build-machine-works')?.addEventListener('click', () => {
+      if (openPlotKey) this.cb.onPlaceBuilding('machine_works', openPlotKey);
+    });
     this.cityViewEl.querySelectorAll('[data-cv-town]').forEach((el) => {
       el.addEventListener('click', () => {
         const tid = (el as HTMLElement).dataset.cvTown!;
@@ -806,7 +880,11 @@ export class GameHud {
             ${BUILD_PALETTE.map((bt) => {
               const s = BUILDING_SPECS[bt];
               const act = this.activeBuildType === bt ? 'active' : '';
-              return `<button class="btn ${act}" data-build="${bt}" title="${s.description}">${s.label} ($${s.cost.cash}/${s.cost.iron}Fe/${s.cost.timber}T)</button>`;
+              const tierLocked = Boolean(s.requiredTownLevel && getHighestTownLevel(this.state) < s.requiredTownLevel);
+              const title = tierLocked
+                ? `Requires Town Lv ${s.requiredTownLevel} (${getTownTierInfo(s.requiredTownLevel!).title}) · ${s.description}`
+                : s.description;
+              return `<button class="btn ${act}" data-build="${bt}" title="${title}" ${tierLocked ? 'disabled' : ''}>${s.label} (${this.formatCost(s.cost)})</button>`;
             }).join('')}
           </div>`
         : '';
@@ -873,6 +951,9 @@ export class GameHud {
     if (cost.cash > 0) parts.push(`$${cost.cash}`);
     if (cost.iron > 0) parts.push(`${cost.iron}Fe`);
     if (cost.timber > 0) parts.push(`${cost.timber}T`);
+    if (cost.ingots && cost.ingots > 0) parts.push(`${cost.ingots}Ing`);
+    if (cost.plates && cost.plates > 0) parts.push(`${cost.plates}Plt`);
+    if (cost.parts && cost.parts > 0) parts.push(`${cost.parts}Prt`);
     return parts.join(' · ') || 'Free';
   }
 
@@ -1077,6 +1158,8 @@ export class GameHud {
                     <option value="iron" ${st.cargoFilter === 'iron' ? 'selected' : ''}>Iron</option>
                     <option value="timber" ${st.cargoFilter === 'timber' ? 'selected' : ''}>Timber</option>
                     <option value="ingots" ${st.cargoFilter === 'ingots' ? 'selected' : ''}>Ingots</option>
+                    <option value="plates" ${st.cargoFilter === 'plates' ? 'selected' : ''}>Plates</option>
+                    <option value="parts" ${st.cargoFilter === 'parts' ? 'selected' : ''}>Parts</option>
                     <option value="water" ${st.cargoFilter === 'water' ? 'selected' : ''}>Water</option>
                   </select>
                   <button class="btn btn-danger" data-del-stop="${line.id}:${idx}" style="padding:2px 6px;">✕</button>
@@ -1100,13 +1183,10 @@ export class GameHud {
               <div class="muted" style="margin-top:5px;">Trains: ${assignedTrains.map((t) => t.name).join(', ') || 'None assigned'}</div>
               <div class="row" style="margin-top:6px;">
                 <button class="btn" data-add-stop="${line.id}" style="flex:1;">+ Add Stop</button>
-                <button class="btn" data-buy-for-line="${line.id}" style="flex:1;">Customize Train</button>
                 ${
-                  diag.ok
-                    ? assignedTrains.length === 0 && idleTrains.length > 0
-                      ? `<button class="btn btn-primary" data-assign-idle-line="${line.id}" style="flex:1;">▶ Assign ${idleTrains[0].name}</button>`
-                      : `<button class="btn btn-primary" data-launch-shuttle="${line.id}" style="flex:1;" title="Instant 0-4-0 Tank Engine + 2 matching wagons">⚡ Launch Shuttle</button>`
-                    : ''
+                  diag.ok && assignedTrains.length === 0 && idleTrains.length > 0
+                    ? `<button class="btn btn-primary" data-assign-idle-line="${line.id}" style="flex:1;">▶ Assign ${idleTrains[0].name}</button>`
+                    : `<button class="btn" data-buy-for-line="${line.id}" style="flex:1;">Manufacture Train →</button>`
                 }
               </div>
             </div>
@@ -1241,9 +1321,14 @@ export class GameHud {
       this.composeDepotId = depots[0]?.id ?? '';
     }
     const lines = Object.values(this.state.lines);
+    const maxTownLv = getHighestTownLevel(this.state);
+    const stock = getNetworkStock(this.state);
     const cost = computeTrainComposeCost(this.composeLoco, this.composeWagons);
-    const afford = canAffordCost(this.state, cost);
-    const heavyLocked = !this.state.unlocked.freight280;
+    const buildCheck = depots.length > 0 ? canBuildTrain(this.state, this.composeDepotId, this.composeLoco, this.composeWagons) : { ok: false, reason: 'Build Station Beside Town First' };
+    const amerLocked = maxTownLv < 2;
+    const heavyLocked = !this.state.unlocked.freight280 && maxTownLv < 3;
+    const pacificLocked = maxTownLv < 4;
+    const boxcarLocked = maxTownLv < 2;
 
     const trainsHtml = Object.values(this.state.trains)
       .map((t) => {
@@ -1279,11 +1364,17 @@ export class GameHud {
 
     this.drawerEl.innerHTML = `
       <div class="drawer-header">
-        <span class="drawer-title">Fleet &amp; Engine Depot</span>
+        <span class="drawer-title">Locomotive Works &amp; Fleet</span>
         <button class="btn" id="btn-close-drawer">✕</button>
       </div>
       <div class="card" style="border-color:var(--border-brass);">
-        <div style="font-weight:700;margin-bottom:6px;color:var(--accent-gold);">Build New Train</div>
+        <div class="row" style="margin-bottom:5px;">
+          <span style="font-weight:700;color:var(--accent-gold);">Manufacture Train</span>
+          <span class="muted">Town Tier Lv ${maxTownLv}</span>
+        </div>
+        <div class="muted" style="margin-bottom:6px;padding:4px 6px;background:rgba(255,255,255,0.04);border-radius:5px;">
+          Stockpile: <strong>${Math.floor(stock.plates)}</strong> Plates · <strong>${Math.floor(stock.parts)}</strong> Machined Parts · <strong>${Math.floor(stock.ingots)}</strong> Ingots
+        </div>
         ${
           depots.length === 0
             ? `<div class="muted" style="margin-bottom:6px;">No tracked Station yet. Build your first Train Station beside Millbrook so trains can spawn on track!</div>
@@ -1295,22 +1386,25 @@ export class GameHud {
                  </select>
                </div>`
         }
-        <div class="row" style="margin-bottom:6px;">
-          <button class="btn ${this.composeLoco === 'tank_040' ? 'active' : ''}" id="comp-loco-040" style="flex:1;">0-4-0 Tank</button>
-          <button class="btn ${this.composeLoco === 'freight_280' ? 'active' : ''}" id="comp-loco-280" style="flex:1;" ${heavyLocked ? 'disabled title="Complete Milestone 2 to unlock"' : ''}>2-8-0 Freight</button>
+        <div class="row" style="margin-bottom:6px;flex-wrap:wrap;gap:4px;">
+          <button class="btn ${this.composeLoco === 'tank_040' ? 'active' : ''}" data-loco="tank_040" style="flex:1 1 45%;">0-4-0 Tank</button>
+          <button class="btn ${this.composeLoco === 'american_440' ? 'active' : ''}" data-loco="american_440" style="flex:1 1 45%;" ${amerLocked ? 'disabled title="Requires Town Lv 2 (Foundry Town)"' : ''}>4-4-0 Mixed</button>
+          <button class="btn ${this.composeLoco === 'freight_280' ? 'active' : ''}" data-loco="freight_280" style="flex:1 1 45%;" ${heavyLocked ? 'disabled title="Requires Town Lv 3 (Steel City) or Milestone 2"' : ''}>2-8-0 Freight</button>
+          <button class="btn ${this.composeLoco === 'pacific_462' ? 'active' : ''}" data-loco="pacific_462" style="flex:1 1 45%;" ${pacificLocked ? 'disabled title="Requires Town Lv 4 (Railway Metropolis)"' : ''}>4-6-2 Pacific</button>
         </div>
         <div class="row" style="margin-bottom:5px;flex-wrap:wrap;">
           <span class="muted" style="font-size:10px;">Presets:</span>
           <button class="btn" data-preset="starter" style="font-size:10px;padding:2px 6px;">Starter Mix</button>
           <button class="btn" data-preset="ore" style="font-size:10px;padding:2px 6px;">Coal/Iron</button>
-          <button class="btn" data-preset="timber" style="font-size:10px;padding:2px 6px;">Timber</button>
+          <button class="btn" data-preset="timber" style="font-size:10px;padding:2px 6px;">Timber/Plates</button>
           <button class="btn" data-preset="water" style="font-size:10px;padding:2px 6px;">Water</button>
         </div>
-        <div class="muted" style="margin-bottom:4px;">Wagons (${this.composeWagons.length}/5): ${this.composeWagons.map((w) => WAGON_SPECS[w].label.split(' ')[1] ?? w).join(', ') || 'None'}</div>
-        <div class="row" style="margin-bottom:6px;flex-wrap:wrap;">
-          <button class="btn" data-add-wag="hopper" title="Carries Coal or Iron Ore">+ Hopper (Coal/Iron)</button>
-          <button class="btn" data-add-wag="flatbed" title="Carries Timber & Steel Ingots">+ Flatbed (Timber/Ingots)</button>
-          <button class="btn" data-add-wag="tanker" title="Carries Water for Highland Towers">+ Tanker (Water)</button>
+        <div class="muted" style="margin-bottom:4px;">Wagons (${this.composeWagons.length}/5): ${this.composeWagons.map((w) => WAGON_SPECS[w].label.split(' ')[0]).join(', ') || 'None'}</div>
+        <div class="row" style="margin-bottom:6px;flex-wrap:wrap;gap:4px;">
+          <button class="btn" data-add-wag="hopper" title="Carries Coal or Iron Ore">+ Hopper</button>
+          <button class="btn" data-add-wag="flatbed" title="Carries Timber, Steel Ingots & Plates">+ Flatbed</button>
+          <button class="btn" data-add-wag="boxcar" ${boxcarLocked ? 'disabled title="Requires Town Lv 2 (Foundry Town)"' : 'title="Carries Ingots, Steel Plates & Machined Parts (25 cap)"'}>+ Boxcar</button>
+          <button class="btn" data-add-wag="tanker" title="Carries Water for Highland Towers">+ Tanker</button>
           <button class="btn" id="comp-clear-wag">Clear</button>
         </div>
         <div class="row" style="margin-bottom:6px;">
@@ -1320,8 +1414,8 @@ export class GameHud {
             ${lines.map((l) => `<option value="${l.id}" ${l.id === this.composeLineId ? 'selected' : ''}>${l.name}</option>`).join('')}
           </select>
         </div>
-        <div class="muted" style="margin-bottom:6px;">Cost: $${cost.cash} · ${cost.iron} Fe · ${cost.timber} Timber</div>
-        <button class="btn btn-primary" id="btn-build-train" style="width:100%;" ${!afford.ok || depots.length === 0 ? 'disabled' : ''}>${depots.length === 0 ? 'Build Station Beside Town First' : afford.ok ? 'Build & Dispatch Train' : afford.reason}</button>
+        <div class="muted" style="margin-bottom:6px;">Cost: ${this.formatCost(cost)}</div>
+        <button class="btn btn-primary" id="btn-build-train" style="width:100%;" ${!buildCheck.ok || depots.length === 0 ? 'disabled' : ''}>${buildCheck.ok ? 'Manufacture & Dispatch Train' : buildCheck.reason}</button>
       </div>
       ${trainsHtml}
     `;
@@ -1337,13 +1431,11 @@ export class GameHud {
     this.drawerEl.querySelector('#comp-line')!.addEventListener('change', (e) => {
       this.composeLineId = (e.target as HTMLSelectElement).value;
     });
-    this.drawerEl.querySelector('#comp-loco-040')!.addEventListener('click', () => {
-      this.composeLoco = 'tank_040';
-      this.renderFleetDrawer();
-    });
-    this.drawerEl.querySelector('#comp-loco-280')!.addEventListener('click', () => {
-      this.composeLoco = 'freight_280';
-      this.renderFleetDrawer();
+    this.drawerEl.querySelectorAll('[data-loco]').forEach((el) => {
+      el.addEventListener('click', () => {
+        this.composeLoco = (el as HTMLElement).dataset.loco as LocoType;
+        this.renderFleetDrawer();
+      });
     });
     this.drawerEl.querySelectorAll('[data-preset]').forEach((el) => {
       el.addEventListener('click', () => {
@@ -1470,11 +1562,11 @@ export class GameHud {
 
         <div class="card">
           <div style="font-weight:700;margin-bottom:6px;">Locomotive Upgrades</div>
-          <button class="btn" id="insp-up-boiler" style="width:100%;margin-bottom:5px;" ${!boilerCost || !canAffordCost(this.state, boilerCost).ok ? 'disabled' : ''}>
-            ${boilerCost ? `Upgrade Boiler Lv2 ($${boilerCost.cash}/${boilerCost.iron}Fe/${boilerCost.timber}T)` : 'Boiler Lv2 (Max)'}
+          <button class="btn" id="insp-up-boiler" style="width:100%;margin-bottom:5px;" ${!boilerCost || !canAffordCost(this.state, boilerCost).ok || (t.boilerLevel === 2 && getHighestTownLevel(this.state) < 3) ? 'disabled' : ''}>
+            ${boilerCost ? `Upgrade Boiler Lv${t.boilerLevel + 1} (${this.formatCost(boilerCost)})${t.boilerLevel === 2 && getHighestTownLevel(this.state) < 3 ? ' [Town Lv 3]' : ''}` : 'Boiler Lv3 Superheater (Max)'}
           </button>
           <button class="btn" id="insp-up-tender" style="width:100%;" ${!tenderCost || !canAffordCost(this.state, tenderCost).ok ? 'disabled' : ''}>
-            ${tenderCost ? `Upgrade Tender Lv2 ($${tenderCost.cash}/${tenderCost.iron}Fe/${tenderCost.timber}T)` : 'Tender Lv2 (Max)'}
+            ${tenderCost ? `Upgrade Tender Lv2 (${this.formatCost(tenderCost)})` : 'Tender Lv2 (Max)'}
           </button>
         </div>
       `;
@@ -1538,7 +1630,8 @@ export class GameHud {
           stopForDispatch = stopBld;
           const rec = getRecommendedStopRoute(this.state, stopBld);
           const trainCost = computeTrainComposeCost('tank_040', rec.wagons);
-          const trainAfford = canAffordCost(this.state, trainCost);
+          const depotId = this.findDispatchDepotId() ?? stopBld.id;
+          const trainCheck = canBuildTrain(this.state, depotId, 'tank_040', rec.wagons);
           const matchingLines = allLines.filter((l) => l.stops.some((s) => s.buildingId === stopBld.id));
           const otherLines = allLines.filter((l) => !l.stops.some((s) => s.buildingId === stopBld.id));
 
@@ -1551,11 +1644,11 @@ export class GameHud {
                     ? `<button class="btn btn-primary" id="btn-create-line-assign-idle" data-train-id="${idleTrains[0].id}" style="width:100%;margin-bottom:5px;">
                          🚂 Create Route &amp; Start ${idleTrains[0].name} (Free)
                        </button>
-                       <button class="btn" id="btn-launch-stop-train" style="width:100%;margin-bottom:5px;" ${!trainAfford.ok ? 'disabled' : ''}>
-                         + Buy Extra Train &amp; Send (${this.formatCost(trainCost)})
+                       <button class="btn" id="btn-launch-stop-train" style="width:100%;margin-bottom:5px;" ${!trainCheck.ok ? 'disabled' : ''}>
+                         ${trainCheck.ok ? `+ Manufacture Train & Send (${this.formatCost(trainCost)})` : trainCheck.reason}
                        </button>`
-                    : `<button class="btn btn-primary" id="btn-launch-stop-train" style="width:100%;margin-bottom:5px;" ${!trainAfford.ok ? 'disabled' : ''}>
-                         🚂 Create Route &amp; Send Train (${this.formatCost(trainCost)})
+                    : `<button class="btn btn-primary" id="btn-launch-stop-train" style="width:100%;margin-bottom:5px;" ${!trainCheck.ok ? 'disabled' : ''}>
+                         ${trainCheck.ok ? `🚂 Create Route & Send Train (${this.formatCost(trainCost)})` : trainCheck.reason}
                        </button>`
                 }
                 ${this.renderShortageSupplyHtml(trainCost)}
@@ -1581,17 +1674,17 @@ export class GameHud {
             <div class="card" style="border-color:var(--accent-green);">
               <div style="font-weight:700;margin-bottom:3px;color:var(--accent-green);">✓ Served by ${matchingLines.map((l) => l.name).join(', ')}</div>
               <div class="muted" style="margin-bottom:6px;">Active trains on route: <strong>${trainsOnLines.length}</strong></div>
-              <button class="btn btn-primary" id="btn-send-another-train" data-line-id="${primaryLine.id}" style="width:100%;margin-bottom:5px;" ${!trainAfford.ok ? 'disabled' : ''}>
-                🚂 ${trainsOnLines.length === 0 ? 'Send Delivery Train' : 'Send Another Train'} (${this.formatCost(trainCost)})
-              </button>
-              ${this.renderShortageSupplyHtml(trainCost)}
               ${
                 idleTrains.length > 0
-                  ? `<button class="btn" id="btn-assign-idle-train" data-train-id="${idleTrains[0].id}" data-line-id="${primaryLine.id}" style="width:100%;margin-bottom:5px;">
-                       Assign Idle ${idleTrains[0].name}
+                  ? `<button class="btn btn-primary" id="btn-assign-idle-train" data-train-id="${idleTrains[0].id}" data-line-id="${primaryLine.id}" style="width:100%;margin-bottom:5px;">
+                       ▶ Assign Idle ${idleTrains[0].name}
                      </button>`
                   : ''
               }
+              <button class="btn ${idleTrains.length === 0 ? 'btn-primary' : ''}" id="btn-send-another-train" data-line-id="${primaryLine.id}" style="width:100%;margin-bottom:5px;" ${!trainCheck.ok ? 'disabled' : ''}>
+                ${trainCheck.ok ? `🚂 ${trainsOnLines.length === 0 ? 'Manufacture & Send Train' : 'Manufacture Extra Train'} (${this.formatCost(trainCost)})` : trainCheck.reason}
+              </button>
+              ${this.renderShortageSupplyHtml(trainCost)}
               <div class="row" style="gap:4px;">
                 <button class="btn" id="btn-open-lines" style="flex:1;">Edit Lines (L)</button>
                 ${otherLines.length > 0 ? `<button class="btn" id="btn-add-stop-toggle" style="flex:1;" data-line-id="${otherLines[0].id}">+ Add to ${otherLines[0].name}</button>` : ''}
@@ -1628,6 +1721,8 @@ export class GameHud {
           bld.type === 'water_pump' ||
           bld.type === 'storage_yard' ||
           bld.type === 'smelter' ||
+          bld.type === 'rolling_mill' ||
+          bld.type === 'machine_works' ||
           bld.type === 'town'
         ) {
           if (!adjStop) {
@@ -1745,6 +1840,25 @@ export class GameHud {
         }
 
         const canDemolish = bld.type !== 'railworks' && bld.type !== 'town';
+        const townReqHtml =
+          bld.type === 'town'
+            ? (() => {
+                const ti = getTownTierInfo(bld.level);
+                const tr = getTownNextTierRequirements(this.state, bld);
+                return `
+                  <div class="card" style="border-color:var(--border-brass);">
+                    <div style="font-weight:700;color:var(--accent-gold);margin-bottom:3px;">Tier: ${ti.title} (Lv ${bld.level}/4)</div>
+                    ${
+                      tr.nextLevel
+                        ? tr.checks
+                            .map((c) => `<div class="muted" style="color:${c.met ? 'var(--accent-green)' : 'var(--text-muted)'};">${c.met ? '✓' : '○'} ${c.label}</div>`)
+                            .join('')
+                        : `<div class="muted" style="color:var(--accent-green);">✓ ${ti.unlockSummary}</div>`
+                    }
+                    <div class="muted" style="font-size:10px;margin-top:4px;">${ti.unlockSummary}</div>
+                  </div>`;
+              })()
+            : '';
 
         this.inspectorEl.innerHTML = `
           <div class="drawer-header">
@@ -1754,6 +1868,7 @@ export class GameHud {
           <div class="muted">${spec.label} · Level ${bld.level} · Hex (${tile.q},${tile.r})</div>
           <p class="muted" style="margin:6px 0;">${spec.description}</p>
           ${bld.type === 'town' ? `<button class="btn btn-primary" id="btn-enter-city-view" style="width:100%;margin-bottom:8px;">🏘 Enter City View (C)</button>` : ''}
+          ${townReqHtml}
           ${quickActionHtml}
           <div class="card">
             <div style="font-weight:700;margin-bottom:4px;">Storage (${bld.capacity} cap)</div>
@@ -1763,10 +1878,31 @@ export class GameHud {
             ${
               (bld.storage.ingots ?? 0) > 0 ||
               bld.type === 'smelter' ||
+              bld.type === 'rolling_mill' ||
+              bld.type === 'machine_works' ||
               bld.type === 'storage_yard' ||
               bld.type === 'town' ||
               bld.type === 'railworks'
                 ? `<div class="row"><span>Ingots</span><strong>${Math.floor(bld.storage.ingots ?? 0)}</strong></div>`
+                : ''
+            }
+            ${
+              (bld.storage.plates ?? 0) > 0 ||
+              bld.type === 'rolling_mill' ||
+              bld.type === 'machine_works' ||
+              bld.type === 'storage_yard' ||
+              bld.type === 'town' ||
+              bld.type === 'railworks'
+                ? `<div class="row"><span>Steel Plates</span><strong>${Math.floor(bld.storage.plates ?? 0)}</strong></div>`
+                : ''
+            }
+            ${
+              (bld.storage.parts ?? 0) > 0 ||
+              bld.type === 'machine_works' ||
+              bld.type === 'storage_yard' ||
+              bld.type === 'town' ||
+              bld.type === 'railworks'
+                ? `<div class="row"><span>Machined Parts</span><strong>${Math.floor(bld.storage.parts ?? 0)}</strong></div>`
                 : ''
             }
             <div class="row"><span>Water</span><strong>${Math.floor(bld.storage.water)}</strong></div>
@@ -1953,6 +2089,8 @@ export class GameHud {
             b.type === 'water_pump' ||
             b.type === 'storage_yard' ||
             b.type === 'smelter' ||
+            b.type === 'rolling_mill' ||
+            b.type === 'machine_works' ||
             b.type === 'town'
         );
 
@@ -1963,6 +2101,9 @@ export class GameHud {
           else if (tile.resource === 'forest') quickBuildTypes.push('lumber_camp');
           if (isAdjacentToWater(this.state, tile.key)) quickBuildTypes.push('water_pump');
           quickBuildTypes.push('storage_yard', 'smelter');
+          if (getHighestTownLevel(this.state) >= 2) {
+            quickBuildTypes.push('rolling_mill', 'machine_works');
+          }
         } else if (tile.rails.length === 1 && tile.rails[0].kind === 'flat') {
           quickBuildTypes = ['train_stop', 'coaling_tower', 'water_tower', 'depot'];
         }

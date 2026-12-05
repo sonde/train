@@ -79,6 +79,13 @@ sceneMgr.cameraCtrl.attachEvents(canvas, {
   },
 });
 
+function focusHexInSafeArea(hexKey: string, closeZoom = true): void {
+  const tile = state.tiles[hexKey];
+  if (!tile) return;
+  const w = hexToWorld(tile.q, tile.r);
+  sceneMgr.cameraCtrl.focusOn(w.x, elevationToY(tile.elevation), w.z, closeZoom, hud.getSafeViewportInsets());
+}
+
 function doPlaceBuilding(type: BuildingType, hexKey: string, keepBuildMode = false): void {
   const res = placeBuilding(state, type, hexKey);
   if (res.ok && res.building) {
@@ -97,6 +104,15 @@ function doPlaceBuilding(type: BuildingType, hexKey: string, keepBuildMode = fal
       hud.setTool('select');
     }
     hud.selectHex(hexKey);
+    if (
+      type === 'smelter' ||
+      type === 'rolling_mill' ||
+      type === 'machine_works' ||
+      type === 'storage_yard' ||
+      type === 'depot'
+    ) {
+      focusHexInSafeArea(hexKey, false);
+    }
     hud.pushToast(`Built ${res.building.name}`);
     triggerAutosave();
   } else if (res.reason) {
@@ -230,20 +246,17 @@ const hud = new GameHud(hudRoot, state, {
     }
   },
   onFocusHex: (hexKey, closeZoom) => {
-    const tile = state.tiles[hexKey];
-    if (!tile) return;
-    const w = hexToWorld(tile.q, tile.r);
-    sceneMgr.cameraCtrl.focusOn(w.x, elevationToY(tile.elevation), w.z, closeZoom ?? true);
     if (hud.activeCityTownId) hud.setCityView(null);
+    focusHexInSafeArea(hexKey, closeZoom ?? true);
   },
   onEnterCityView: (townId) => {
     const bld = state.buildings[townId];
     const tile = bld ? state.tiles[bld.hexKey] : undefined;
     if (!bld || !tile) return;
-    const w = hexToWorld(tile.q, tile.r);
-    sceneMgr.cameraCtrl.enterCityView(tile.key, w.x, elevationToY(tile.elevation), w.z);
     hud.setCityView(bld.id);
     hud.selectHex(bld.hexKey);
+    const w = hexToWorld(tile.q, tile.r);
+    sceneMgr.cameraCtrl.enterCityView(tile.key, w.x, elevationToY(tile.elevation), w.z, hud.getSafeViewportInsets());
   },
   onExitCityView: () => {
     sceneMgr.cameraCtrl.exitCityView();
@@ -275,7 +288,8 @@ const hud = new GameHud(hudRoot, state, {
       hud.selectHex(townHexKey);
       hud.renderDrawer();
       hud.renderHint();
-      hud.pushToast(`Built ${res.building.name}! Next: Buy a Train & Flatbeds or lay track to your Yards.`);
+      focusHexInSafeArea(res.hexKey, true);
+      hud.pushToast(`Built ${res.building.name}! Next: Manufacture your first Train.`);
       triggerAutosave();
     } else if (res.reason) {
       hud.pushToast(res.reason);
@@ -391,7 +405,7 @@ function rebuildWorldFromState(newState: GameState): void {
   railRenderer.forceRebuild(state);
   lastSeenSimEventId = state.events[state.events.length - 1]?.id ?? 0;
   hud.setState(state);
-  sceneMgr.cameraCtrl.focusOn(0, 0.45, 0, true);
+  sceneMgr.cameraCtrl.focusOn(0, 0.45, 0, true, hud.getSafeViewportInsets());
   triggerAutosave();
 }
 
@@ -736,9 +750,9 @@ window.addEventListener('keydown', (e) => {
       if (town && state.tiles[town.hexKey]) {
         const t = state.tiles[town.hexKey];
         const w = hexToWorld(t.q, t.r);
-        sceneMgr.cameraCtrl.enterCityView(t.key, w.x, elevationToY(t.elevation), w.z);
         hud.setCityView(town.id);
         hud.selectHex(town.hexKey);
+        sceneMgr.cameraCtrl.enterCityView(t.key, w.x, elevationToY(t.elevation), w.z, hud.getSafeViewportInsets());
       }
     }
   } else if (e.key === ' ') {
@@ -762,7 +776,7 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) triggerAutosave();
 });
 
-sceneMgr.cameraCtrl.focusOn(0, 0.45, 0, true);
+sceneMgr.cameraCtrl.focusOn(0, 0.45, 0, true, hud.getSafeViewportInsets());
 if (restoredSave) {
   hud.pushToast('Resumed your saved railway!');
   hud.markSaved();

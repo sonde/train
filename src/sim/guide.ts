@@ -1,6 +1,6 @@
-import { getAdjacentBuildings } from './economy';
+import { getAdjacentBuildings, getHighestTownLevel } from './economy';
 import { hexDistance, hexNeighbors } from './hex';
-import { getRailworksConnectedHexes } from './trackBuilder';
+import { getNetworkStock, getRailworksConnectedHexes } from './trackBuilder';
 import { diagnoseLineConnectivity } from './trains';
 import { Building, GameState } from './types';
 import { STARTER_COAL_HEX, STARTER_FOREST_HEX, STARTER_IRON_HEX } from './worldGen';
@@ -13,6 +13,8 @@ export type GuideActionKind =
   | 'fleet'
   | 'lines'
   | 'build_smelter'
+  | 'build_rolling_mill'
+  | 'build_machine_works'
   | 'build_storage'
   | 'train_select';
 
@@ -230,7 +232,7 @@ export function evaluateGuide(state: GameState): GuideSnapshot {
     },
   ];
 
-  // --- Chapter 2: Second Deposit Type ---
+  // --- Chapter 2: Iron Ore & Foundry Town (Lv 2) ---
   const coalMines = allBuildings.filter((b) => b.type === 'coal_mine');
   const ironMines = allBuildings.filter((b) => b.type === 'iron_mine');
   const lumberCamps = allBuildings.filter((b) => b.type === 'lumber_camp');
@@ -240,7 +242,7 @@ export function evaluateGuide(state: GameState): GuideSnapshot {
       .map((b) => b.type)
   );
 
-  let secondRes: 'iron' | 'forest' | 'coal' = 'forest';
+  let secondRes: 'iron' | 'forest' | 'coal' = 'iron';
   if (ironMines.length === 0) secondRes = 'iron';
   else if (lumberCamps.length === 0) secondRes = 'forest';
   else if (coalMines.length === 0) secondRes = 'coal';
@@ -260,84 +262,80 @@ export function evaluateGuide(state: GameState): GuideSnapshot {
   const secondExtractorDone = distinctExtractorTypes.size >= 2;
   const secondStopDone =
     secondExtractorDone || Boolean(findDepositHexWithConnectedStop(state, rwHexes, secondRes));
-  const secondLineRunning = secondExtractorDone && linesWithTrains.size >= 2;
+  const maxTownLv = getHighestTownLevel(state);
 
   const ch2Steps: GuideStep[] = [
     {
-      id: 'ch2_second_stop',
-      label: `Lay track & Station beside ${secondLabel} deposit`,
+      id: 'ch2_iron_stop',
+      label: `Lay passing track beside ${secondLabel} & build Station`,
       done: secondStopDone,
       focusHexKey: secondTargetHex,
       actionKind: 'focus',
       actionLabel: secondRes === 'forest' ? 'Go Forest' : secondRes === 'iron' ? 'Go Iron' : 'Go Coal',
     },
     {
-      id: 'ch2_second_extractor',
-      label: `Build ${secondBldLabel} at the deposit`,
+      id: 'ch2_iron_mine',
+      label: `Build ${secondBldLabel} & haul freight to Millbrook`,
       done: secondExtractorDone,
       focusHexKey: secondTargetHex,
       actionKind: 'focus',
       actionLabel: `Build ${secondBldLabel.split(' ')[0]}`,
     },
     {
-      id: 'ch2_second_line',
-      label: `Start freight train hauling ${secondRes === 'forest' ? 'Timber' : secondRes === 'iron' ? 'Iron' : 'Coal'}`,
-      done: secondLineRunning,
-      focusHexKey: secondTargetHex,
-      actionKind: 'lines',
-      actionLabel: 'Start Line',
+      id: 'ch2_town_lv2',
+      label: `Grow Millbrook to Lv 2 Foundry Town (${Math.min(60, Math.floor(millbrook?.totalDelivered ?? 0))}/60)`,
+      done: maxTownLv >= 2,
+      focusHexKey: millbrook?.hexKey,
+      actionKind: 'city_view',
+      actionLabel: 'City View',
     },
   ];
 
-  // --- Chapter 3: Industrialize Millbrook ---
-  const totalStorageYards = allBuildings.filter((b) => b.type === 'storage_yard').length;
-  const expandedStorage =
-    totalStorageYards >= 3 || allBuildings.some((b) => b.type !== 'town' && b.level >= 2);
+  // --- Chapter 3: Steel Plates, Machine Works & 2nd Train ---
   const smelters = allBuildings.filter((b) => b.type === 'smelter');
+  const rollingMills = allBuildings.filter((b) => b.type === 'rolling_mill');
+  const machineWorks = allBuildings.filter((b) => b.type === 'machine_works');
   const smelterSiteHint =
     (millbrook ? findOpenLandBeside(state, millbrook.hexKey) : undefined) ??
     (rw ? findOpenLandBeside(state, rw.hexKey) : undefined);
-  const storageSiteHint =
-    (millbrook ? findOpenLandBeside(state, millbrook.hexKey) : undefined) ??
-    (rw ? findOpenLandBeside(state, rw.hexKey) : undefined);
-  const totalStoredIngots = allBuildings.reduce((acc, b) => acc + b.storage.ingots, 0);
+  const netStock = getNetworkStock(state);
+  void netStock;
 
   const ch3Steps: GuideStep[] = [
     {
-      id: 'ch3_expand_storage',
-      label: 'Expand storage (build a Storage Yard or upgrade station)',
-      done: expandedStorage,
-      focusHexKey: storageSiteHint ?? millbrook?.hexKey,
-      actionKind: 'build_storage',
-      actionLabel: 'Storage Yard',
-    },
-    {
       id: 'ch3_found_smelter',
-      label: 'Found an Ingot Smelter (2 Iron + 1 Coal)',
+      label: 'Found an Ingot Smelter (2 Iron + 1 Coal → Ingots)',
       done: smelters.length >= 1,
       focusHexKey: smelters[0]?.hexKey ?? smelterSiteHint ?? millbrook?.hexKey,
       actionKind: 'build_smelter',
       actionLabel: 'Build Smelter',
     },
     {
-      id: 'ch3_smelt_ingots',
-      label: 'Smelt 5 Steel Ingots',
-      done: state.stats.ingotsProduced >= 5 || totalStoredIngots >= 5,
-      focusHexKey: smelters[0]?.hexKey ?? millbrook?.hexKey,
-      actionKind: 'focus',
-      actionLabel: 'Smelter',
+      id: 'ch3_rolling_mill',
+      label: 'Build a Steel Rolling Mill (Ingots + Coal → Plates)',
+      done: rollingMills.length >= 1,
+      focusHexKey: rollingMills[0]?.hexKey ?? smelterSiteHint ?? millbrook?.hexKey,
+      actionKind: 'build_rolling_mill',
+      actionLabel: 'Rolling Mill',
     },
     {
-      id: 'ch3_deliver_ingots',
-      label: 'Deliver Steel Ingots by Flatbed to industrialize Town',
-      done: state.stats.deliveredToTowns.ingots > 0,
-      focusHexKey: smelters[0]?.hexKey ?? millbrook?.hexKey,
-      actionKind: 'focus',
-      actionLabel: 'Send Ingots',
+      id: 'ch3_machine_works',
+      label: 'Build a Machine Works (Plates + Ingots → Parts)',
+      done: machineWorks.length >= 1,
+      focusHexKey: machineWorks[0]?.hexKey ?? smelterSiteHint ?? millbrook?.hexKey,
+      actionKind: 'build_machine_works',
+      actionLabel: 'Machine Works',
+    },
+    {
+      id: 'ch3_second_train',
+      label: 'Manufacture a 2nd Train from Plates & Machined Parts',
+      done: allTrains.length >= 2,
+      actionKind: 'fleet',
+      actionLabel: 'Fleet Works',
     },
   ];
 
-  // --- Chapter 4: Connect Growing Villages ---
+  // --- Chapter 4: Connect Growing Villages & Timber Trade ---
   const otherTowns = allBuildings.filter((b) => b.type === 'town' && b.id !== millbrook?.id);
   const targetVillage = otherTowns.find((t) => t.totalDelivered < 15) ?? otherTowns[0];
   const villageAdj = targetVillage ? getAdjacentBuildings(state, targetVillage.hexKey) : [];
@@ -351,10 +349,12 @@ export function evaluateGuide(state: GameState): GuideSnapshot {
   );
   const villageHasSupportBld = Boolean(
     targetVillage &&
-      (villageAdj.some((b) => b.type === 'storage_yard' || b.type === 'smelter') ||
+      (villageAdj.some(
+        (b) => b.type === 'storage_yard' || b.type === 'smelter' || b.type === 'rolling_mill'
+      ) ||
         (villageStop &&
           getAdjacentBuildings(state, villageStop.hexKey).some(
-            (b) => b.type === 'storage_yard' || b.type === 'smelter'
+            (b) => b.type === 'storage_yard' || b.type === 'smelter' || b.type === 'rolling_mill'
           )))
   );
 
@@ -385,38 +385,29 @@ export function evaluateGuide(state: GameState): GuideSnapshot {
     },
   ];
 
-  // --- Chapter 5: Upgrade & Evolve ---
-  const upgradedFacility = allBuildings.some((b) => b.level >= 2 && b.type !== 'town');
-  const upgradeCandidate =
-    smelters[0] ??
-    ironMines[0] ??
-    lumberCamps[0] ??
-    coalMines[0] ??
-    allBuildings.find((b) => b.type === 'train_stop');
-  const upgradedLoco = allTrains.some((t) => t.boilerLevel >= 2 || t.tenderLevel >= 2);
-  const hasServiceTower = allBuildings.some(
-    (b) => b.type === 'coaling_tower' || b.type === 'water_tower'
-  );
+  // --- Chapter 5: Steel City (Lv 3) & Heavy Freight ---
   const hasSteelOrHeavy =
     Object.values(state.tiles).some((t) => t.rails.some((r) => r.tier === 'steel')) ||
     allTrains.some((t) => t.locoType === 'freight_280');
-  const townsServed = allBuildings.filter((b) => b.type === 'town' && b.totalDelivered > 0).length;
+  const hasServiceTower = allBuildings.some(
+    (b) => b.type === 'coaling_tower' || b.type === 'water_tower'
+  );
 
   const ch5Steps: GuideStep[] = [
     {
-      id: 'ch5_upgrade_bld',
-      label: 'Upgrade a Mine, Smelter, or Station to Lv 2',
-      done: upgradedFacility,
-      focusHexKey: upgradeCandidate?.hexKey,
-      actionKind: 'focus',
-      actionLabel: 'Upgrade',
+      id: 'ch5_town_lv3',
+      label: 'Industrialize a Town to Lv 3 Steel City (Smelt Ingots + 160 freight)',
+      done: maxTownLv >= 3,
+      focusHexKey: millbrook?.hexKey,
+      actionKind: 'city_view',
+      actionLabel: 'City View',
     },
     {
-      id: 'ch5_upgrade_train',
-      label: 'Upgrade a Locomotive Boiler or Tender',
-      done: upgradedLoco,
-      actionKind: 'train_select',
-      actionLabel: 'Inspect Train',
+      id: 'ch5_steel_heavy',
+      label: 'Upgrade rails with Steel Plates or build a 2-8-0 Freight',
+      done: hasSteelOrHeavy,
+      actionKind: 'fleet',
+      actionLabel: 'Fleet Works',
     },
     {
       id: 'ch5_tower',
@@ -425,15 +416,54 @@ export function evaluateGuide(state: GameState): GuideSnapshot {
       actionKind: 'track',
       actionLabel: 'Lay Track',
     },
+  ];
+
+  // --- Chapter 6: Railway Metropolis (Lv 4) & Pacific Express ---
+  const upgradedFacility = allBuildings.some((b) => b.level >= 2 && b.type !== 'town');
+  const upgradeCandidate =
+    machineWorks[0] ??
+    rollingMills[0] ??
+    smelters[0] ??
+    ironMines[0] ??
+    coalMines[0] ??
+    allBuildings.find((b) => b.type === 'train_stop');
+  const upgradedLoco = allTrains.some((t) => t.boilerLevel >= 2 || t.tenderLevel >= 2);
+  const hasPacific = allTrains.some((t) => t.locoType === 'pacific_462');
+  const townsServed = allBuildings.filter((b) => b.type === 'town' && b.totalDelivered > 0).length;
+
+  const ch6Steps: GuideStep[] = [
     {
-      id: 'ch5_steel_heavy',
-      label: 'Lay Steel Rails or commission a 2-8-0 Freight',
-      done: hasSteelOrHeavy,
-      actionKind: 'fleet',
-      actionLabel: 'Fleet',
+      id: 'ch6_town_lv4',
+      label: 'Grow a Town to Lv 4 Railway Metropolis (Plates/Parts + 340 freight)',
+      done: maxTownLv >= 4,
+      focusHexKey: millbrook?.hexKey,
+      actionKind: 'city_view',
+      actionLabel: 'City View',
     },
     {
-      id: 'ch5_three_towns',
+      id: 'ch6_pacific',
+      label: 'Commission a 4-6-2 Pacific Express Locomotive',
+      done: hasPacific,
+      actionKind: 'fleet',
+      actionLabel: 'Build Pacific',
+    },
+    {
+      id: 'ch6_upgrade_bld',
+      label: 'Upgrade a Workshop, Mine, or Station to Lv 2',
+      done: upgradedFacility,
+      focusHexKey: upgradeCandidate?.hexKey,
+      actionKind: 'focus',
+      actionLabel: 'Upgrade',
+    },
+    {
+      id: 'ch6_upgrade_train',
+      label: 'Upgrade a Locomotive Boiler or Tender',
+      done: upgradedLoco,
+      actionKind: 'train_select',
+      actionLabel: 'Inspect Train',
+    },
+    {
+      id: 'ch6_three_towns',
       label: `Supply 3 Towns/Villages (${townsServed}/3 served)`,
       done: townsServed >= 3,
       focusHexKey: otherTowns[1]?.hexKey ?? targetVillage?.hexKey,
@@ -446,32 +476,38 @@ export function evaluateGuide(state: GameState): GuideSnapshot {
     {
       index: 0,
       title: 'Quick Start: First Railway',
-      subtitle: 'Station in Millbrook, first Train & Flatbeds, Yards & first Deposit',
+      subtitle: 'Station in Millbrook, first Train, Yards & Coal deposit',
       steps: ch1Steps,
     },
     {
       index: 1,
-      title: 'Second Resource Line',
-      subtitle: 'Tap a second deposit type (Iron Ore, Forest, or Coal)',
+      title: 'Iron Ore & Foundry Town',
+      subtitle: 'Connect Iron Ore & grow Millbrook to Lv 2 Foundry Town',
       steps: ch2Steps,
     },
     {
       index: 2,
-      title: 'Heavy Industry & Ingots',
-      subtitle: 'Expand storage, found an Ingot Smelter & ship Ingots',
+      title: 'Steel Plates & Machine Works',
+      subtitle: 'Smelt Ingots → Roll Plates → Machine Parts for new Trains',
       steps: ch3Steps,
     },
     {
       index: 3,
-      title: 'Emerging Villages',
+      title: 'Emerging Villages & Timber Trade',
       subtitle: 'Connect growing villages with rail, storage & freight',
       steps: ch4Steps,
     },
     {
       index: 4,
-      title: 'Master Railway Evolution',
-      subtitle: 'Upgrade facilities, engines, fuel towers & regional lines',
+      title: 'Steel City & Mountain Freight',
+      subtitle: 'Reach Lv 3 Steel City, Steel Rails & 2-8-0 Freight',
       steps: ch5Steps,
+    },
+    {
+      index: 5,
+      title: 'Railway Metropolis & Express',
+      subtitle: 'Reach Lv 4 Metropolis, Pacific Express & regional trade',
+      steps: ch6Steps,
     },
   ];
 
