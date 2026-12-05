@@ -1,0 +1,885 @@
+import * as THREE from 'three';
+import { SoundEngine } from './audio/sound';
+import { BuildingRenderer } from './render/buildingMesh';
+import { LabelOverlay } from './render/labels';
+import { SteamParticleSystem } from './render/particles';
+import { RailRenderer } from './render/railMesh';
+import { SceneManager } from './render/sceneManager';
+import { TerrainRenderer } from './render/terrainMesh';
+import { TrainRenderer } from './render/trainMesh';
+import {
+  addStopToExistingLine,
+  buildFirstStationBeside,
+  buyEmergencyMaterials,
+  canPlaceBuilding,
+  getAdjacentBuildings,
+  placeBuilding,
+} from './sim/economy';
+import { elevationToY, hexToWorld } from './sim/hex';
+import { claimCompletedChapterRewards, claimCompletedStepRewards } from './sim/guide';
+import { loadGame, saveGame } from './sim/persistence';
+import { SimulationRunner } from './sim/simulation';
+import {
+  TrackPlanResult,
+  TrackReshapePlan,
+  canAffordCost,
+  commitTrackPlan,
+  commitTrackReshape,
+  demolishHex,
+  isTrackHexInUse,
+  planTrackPath,
+  planTrackReshape,
+  stepFollowMouseTrack,
+  upgradeTrackToSteel,
+} from './sim/trackBuilder';
+import { getTrainCarTransforms } from './sim/trains';
+import { BUILDING_SPECS, Building, BuildingType, GameState, RAIL_COSTS, STEEL_UPGRADE_COST } from './sim/types';
+import { UndoStack } from './sim/undo';
+import { createNewGame } from './sim/worldGen';
+import './style.css';
+import { GameHud } from './ui/hud';
+
+const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
+const labelContainer = document.getElementById('world-labels') as HTMLElement;
+const hudRoot = document.getElementById('hud-root') as HTMLElement;
+
+const restoredSave = loadGame();
+let state: GameState = restoredSave ?? createNewGame(4207);
+const sim = new SimulationRunner();
+const sound = new SoundEngine();
+const undoStack = new UndoStack();
+
+const sceneMgr = new SceneManager(canvas);
+let terrainRenderer = new TerrainRenderer(state);
+const railRenderer = new RailRenderer();
+const buildingRenderer = new BuildingRenderer();
+const trainRenderer = new TrainRenderer();
+const steamParticles = new SteamParticleSystem();
+
+sceneMgr.scene.add(
+  terrainRenderer.group,
+  railRenderer.group,
+  buildingRenderer.group,
+  trainRenderer.group,
+  steamParticles.mesh
+);
+
+function isReshapableRailHex(hexKey: string | null): boolean {
+  if (!hexKey) return false;
+  const tile = state.tiles[hexKey];
+  if (!tile || tile.buildingId || tile.rails.length !== 1) return false;
+  return !isTrackHexInUse(state, hexKey);
+}
+
+sceneMgr.cameraCtrl.attachEvents(canvas, {
+  canLeftDragPan: (e) => {
+    if (hud.activeTool !== 'select' || hud.addingStopToLineId) return false;
+    const hit = pickHexAt(e.clientX, e.clientY);
+    return !isReshapableRailHex(hit);
+  },
+});
+
+function doPlaceBuilding(type: BuildingType, hexKey: string, keepBuildMode = false): void {
+  const res = placeBuilding(state, type, hexKey);
+  if (res.ok && res.building) {
+    undoStack.push({
+      kind: 'place_building',
+      label: `Build ${res.building.name}`,
+      buildingId: res.building.id,
+      hexKey,
+      cost: { ...BUILDING_SPECS[type].cost },
+    });
+    sound.unlock();
+    sound.playBuildThud();
+    sim.invalidateSignals();
+    terrainRenderer.refreshResources(state);
+    if (!keepBuildMode && hud.activeTool === 'build') {
+      hud.setTool('select');
+    }
+    hud.selectHex(hexKey);
+    hud.pushToast(`Built ${res.building.name}`);
+    triggerAutosave();
+  } else if (res.reason) {
+    hud.pushToast(res.reason);
+  }
+}
+
+function doUpgradeSteel(hitHex: string): void {
+  const tile = state.tiles[hitHex];
+  const prevTiers = tile ? tile.rails.map((r) => r.tier) : [];
+  const res = upgradeTrackToSteel(state, hitHex);
+  if (res.ok) {
+    undoStack.push({
+      kind: 'steel_upgrade',
+      label: 'Upgrade to Steel Rails',
+      hexKey: hitHex,
+      prevTiers,
+      cost: { ...STEEL_UPGRADE_COST },
+    });
+    sound.playRailClack();
+    railRenderer.forceRebuild(state);
+    hud.renderInspector();
+    hud.pushToast('Upgraded track to Steel Rails!');
+    triggerAutosave();
+  } else if (res.reason) {
+    hud.pushToast(res.reason);
+  }
+}
+
+function doDemolishHex(hitHex: string): void {
+  const tile = state.tiles[hitHex];
+  const prevRails = tile ? tile.rails.map((r) => ({ ...r })) : [];
+  const prevBuilding =
+    tile?.buildingId && state.buildings[tile.buildingId]
+      ? (JSON.parse(JSON.stringify(state.buildings[tile.buildingId])) as Building)
+      : null;
+  const prevLinesJson = JSON.stringify(state.lines);
+  const rw = state.buildings[state.railworksId];
+  const cashBefore = state.cash;
+  const ironBefore = rw?.storage.iron ?? 0;
+  const timberBefore = rw?.storage.timber ?? 0;
+
+  const res = demolishHex(state, hitHex);
+  if (res.ok) {
+    undoStack.push({
+      kind: 'demolish',
+      label: prevBuilding ? `Demolish ${prevBuilding.name}` : 'Demolish Track',
+      hexKey: hitHex,
+      prevRails,
+      prevBuilding,
+      prevLinesJson,
+      refundGiven: {
+        cash: state.cash - cashBefore,
+        iron: (rw?.storage.iron ?? 0) - ironBefore,
+        timber: (rw?.storage.timber ?? 0) - timberBefore,
+      },
+    });
+    sound.unlock();
+    sound.playBuildThud();
+    sim.invalidateSignals();
+    railRenderer.forceRebuild(state);
+    terrainRenderer.refreshResources(state);
+    hud.renderDrawer();
+    hud.renderInspector();
+    triggerAutosave();
+  } else if (res.reason) {
+    hud.pushToast(res.reason);
+  }
+}
+
+function performUndo(): void {
+  const res = undoStack.undo(state);
+  if (!res.ok) {
+    hud.pushToast(res.reason ?? 'Nothing to undo');
+    return;
+  }
+  sound.unlock();
+  sound.playRailClack();
+  sim.invalidateSignals();
+  if (res.touchedRails) {
+    railRenderer.forceRebuild(state);
+    terrainRenderer.refreshCityZones(state);
+  }
+  if (res.touchedTerrain) {
+    terrainRenderer.refreshResources(state);
+  }
+  hud.renderDrawer();
+  hud.renderInspector();
+  hud.renderDock();
+  hud.pushToast(`Undid: ${res.label}`);
+  triggerAutosave();
+}
+
+function triggerAutosave(): void {
+  if (saveGame(state)) {
+    hud.markSaved();
+  }
+}
+
+const hud = new GameHud(hudRoot, state, {
+  onZoomChange: (z) => sceneMgr.cameraCtrl.setZoomT(z),
+  onToggleMute: () => sound.toggleMute(),
+  onSave: () => {
+    triggerAutosave();
+  },
+  onLoad: () => {
+    const loaded = loadGame();
+    if (!loaded) {
+      hud.pushToast('No saved game found.');
+      return;
+    }
+    rebuildWorldFromState(loaded);
+    hud.pushToast('Saved game loaded!');
+  },
+  onNewGame: () => {
+    const seed = Math.floor(1000 + Math.random() * 90000);
+    rebuildWorldFromState(createNewGame(seed));
+    hud.pushToast(`Generated new region (Seed ${seed}).`);
+  },
+  onUndo: () => performUndo(),
+  canUndo: () => undoStack.canUndo(),
+  getUndoLabel: () => undoStack.peekLabel(),
+  onRecordUndo: (action) => {
+    undoStack.push(action);
+    triggerAutosave();
+  },
+  onFollowTrain: (trainId) => {
+    sceneMgr.cameraCtrl.followTrainId = trainId;
+    if (trainId) {
+      sceneMgr.cameraCtrl.setZoomT(0.14);
+    }
+  },
+  onFocusHex: (hexKey, closeZoom) => {
+    const tile = state.tiles[hexKey];
+    if (!tile) return;
+    const w = hexToWorld(tile.q, tile.r);
+    sceneMgr.cameraCtrl.focusOn(w.x, elevationToY(tile.elevation), w.z, closeZoom ?? true);
+    if (hud.activeCityTownId) hud.setCityView(null);
+  },
+  onEnterCityView: (townId) => {
+    const bld = state.buildings[townId];
+    const tile = bld ? state.tiles[bld.hexKey] : undefined;
+    if (!bld || !tile) return;
+    const w = hexToWorld(tile.q, tile.r);
+    sceneMgr.cameraCtrl.enterCityView(tile.key, w.x, elevationToY(tile.elevation), w.z);
+    hud.setCityView(bld.id);
+    hud.selectHex(bld.hexKey);
+  },
+  onExitCityView: () => {
+    sceneMgr.cameraCtrl.exitCityView();
+    hud.setCityView(null);
+  },
+  onBuildFirstStation: (townHexKey) => {
+    const res = buildFirstStationBeside(state, townHexKey);
+    if (res.ok && res.building && res.hexKey && res.portA !== undefined && res.portB !== undefined) {
+      const stTile = state.tiles[res.hexKey];
+      const elev = stTile?.elevation ?? 1;
+      undoStack.push({
+        kind: 'lay_track',
+        label: 'First Station Track',
+        segments: [{ hexKey: res.hexKey, portA: res.portA, portB: res.portB, elevA: elev, elevB: elev }],
+        cost: { ...RAIL_COSTS.flat },
+      });
+      undoStack.push({
+        kind: 'place_building',
+        label: `Build ${res.building.name}`,
+        buildingId: res.building.id,
+        hexKey: res.hexKey,
+        cost: { ...BUILDING_SPECS.train_stop.cost },
+      });
+      sound.unlock();
+      sound.playBuildThud();
+      sim.invalidateSignals();
+      railRenderer.forceRebuild(state);
+      terrainRenderer.refreshResources(state);
+      hud.selectHex(townHexKey);
+      hud.renderDrawer();
+      hud.renderHint();
+      hud.pushToast(`Built ${res.building.name}! Next: Buy a Train & Flatbeds or lay track to your Yards.`);
+      triggerAutosave();
+    } else if (res.reason) {
+      hud.pushToast(res.reason);
+    }
+  },
+  onPlaceBuilding: (type, hexKey) => {
+    doPlaceBuilding(type, hexKey);
+  },
+  onDemolishHex: (hexKey) => {
+    doDemolishHex(hexKey);
+  },
+  onUpgradeSteel: (hexKey) => {
+    doUpgradeSteel(hexKey);
+  },
+  onBuyEmergencyMaterials: () => {
+    const res = buyEmergencyMaterials(state);
+    if (res.ok) {
+      sound.unlock();
+      sound.playCashChime();
+      hud.pushToast('Delivered +10 Iron & +10 Timber to Central Railworks (-$60)');
+      hud.renderInspector();
+      triggerAutosave();
+    } else if (res.reason) {
+      hud.pushToast(res.reason);
+    }
+  },
+  onPreviewTrackPlan: (plan) => {
+    const ok = Boolean(plan && plan.valid && canAffordCost(state, plan.totalCost).ok);
+    railRenderer.setTrackPreview(state, plan, ok);
+  },
+  onCommitTrackPlan: (plan, focusHexAfter) => {
+    railRenderer.setTrackPreview(state, null, false);
+    const addedSegs = plan.segmentsToAdd
+      .filter((s) => !s.alreadyExists)
+      .map((s) => ({
+        hexKey: s.hexKey,
+        portA: s.portA,
+        portB: s.portB,
+        elevA: s.elevA,
+        elevB: s.elevB,
+      }));
+    const replacedSegs = plan.segmentsToRemove?.map((r) => ({ hexKey: r.hexKey, rail: { ...r.rail } }));
+    const costSnapshot = { ...plan.totalCost };
+    const res = commitTrackPlan(state, plan);
+    if (res.ok) {
+      if (addedSegs.length > 0 || (replacedSegs && replacedSegs.length > 0)) {
+        undoStack.push({
+          kind: 'lay_track',
+          label: 'Connect Track',
+          segments: addedSegs,
+          replacedSegments: replacedSegs,
+          cost: costSnapshot,
+        });
+      }
+      sound.unlock();
+      sound.playRailClack();
+      sim.invalidateSignals();
+      railRenderer.forceRebuild(state);
+      terrainRenderer.refreshCityZones(state);
+      if (focusHexAfter) {
+        hud.selectHex(focusHexAfter);
+      } else {
+        hud.renderInspector();
+      }
+      hud.pushToast('Tracks connected!');
+      triggerAutosave();
+    } else if (res.reason) {
+      hud.pushToast(res.reason);
+    }
+  },
+  onToolChanged: () => {
+    cancelTrackDrag();
+  },
+  onPlaySound: (kind) => {
+    sound.unlock();
+    if (kind === 'build') sound.playBuildThud();
+    else if (kind === 'whistle') sound.playWhistle();
+    else if (kind === 'cash') sound.playCashChime();
+  },
+});
+
+const labels = new LabelOverlay(labelContainer, {
+  onClickTrain: (trainId) => {
+    hud.selectTrain(trainId);
+    const t = state.trains[trainId];
+    const tile = t ? state.tiles[t.lastHexKey] : undefined;
+    if (tile) {
+      const w = hexToWorld(tile.q, tile.r);
+      sceneMgr.cameraCtrl.focusOn(w.x, elevationToY(tile.elevation), w.z);
+    }
+  },
+  onClickBuilding: (bldId) => {
+    const bld = state.buildings[bldId];
+    if (!bld) return;
+    if (hud.addingStopToLineId) {
+      handleAddStopToLine(bldId);
+      return;
+    }
+    hud.selectHex(bld.hexKey);
+  },
+  onClickHex: (hexKey) => {
+    hud.selectHex(hexKey);
+  },
+});
+
+function rebuildWorldFromState(newState: GameState): void {
+  state = newState;
+  undoStack.clear();
+  sim.invalidateSignals();
+  sceneMgr.scene.remove(terrainRenderer.group);
+  terrainRenderer = new TerrainRenderer(state);
+  sceneMgr.scene.add(terrainRenderer.group);
+  railRenderer.forceRebuild(state);
+  lastSeenSimEventId = state.events[state.events.length - 1]?.id ?? 0;
+  hud.setState(state);
+  sceneMgr.cameraCtrl.focusOn(0, 0.45, 0, true);
+  triggerAutosave();
+}
+
+// Raycasting & Pointer Interactions
+const raycaster = new THREE.Raycaster();
+const ndc = new THREE.Vector2();
+let hoveredHexKey: string | null = null;
+let dragStartHexKey: string | null = null;
+let followHexes: string[] = [];
+let currentPlan: TrackPlanResult | null = null;
+let reshapeGrabHexKey: string | null = null;
+let currentReshape: TrackReshapePlan | null = null;
+let selectClickHexKey: string | null = null;
+let selectClickShift = false;
+let pointerClientX = 0;
+let pointerClientY = 0;
+
+function pickHexAt(clientX: number, clientY: number): string | null {
+  ndc.x = (clientX / window.innerWidth) * 2 - 1;
+  ndc.y = -(clientY / window.innerHeight) * 2 + 1;
+  raycaster.setFromCamera(ndc, sceneMgr.cameraCtrl.camera);
+  const hits = raycaster.intersectObject(terrainRenderer.pickMesh, false);
+  if (hits.length === 0 || hits[0].instanceId === undefined) return null;
+  return terrainRenderer.instanceToHexKey[hits[0].instanceId] ?? null;
+}
+
+function cancelTrackDrag(): void {
+  dragStartHexKey = null;
+  followHexes = [];
+  currentPlan = null;
+  reshapeGrabHexKey = null;
+  currentReshape = null;
+  selectClickHexKey = null;
+  railRenderer.setTrackPreview(state, null, false);
+  hud.updateTrackTooltip(false, 0, 0, null, false);
+  hud.updateReshapeTooltip(false, 0, 0, null, false);
+  hud.updateUnusedRailHint(false, 0, 0);
+}
+
+function handleAddStopToLine(bldId: string): void {
+  if (!hud.addingStopToLineId) return;
+  const line = state.lines[hud.addingStopToLineId];
+  if (!line) return;
+
+  const prevLinesJson = JSON.stringify(state.lines);
+  const res = addStopToExistingLine(state, line.id, bldId);
+  if (!res.ok || !res.stopBuilding) {
+    if (res.reason) hud.pushToast(res.reason);
+    return;
+  }
+
+  undoStack.push({
+    kind: 'lines_change',
+    label: `Add stop ${res.stopBuilding.name} to ${line.name}`,
+    prevLinesJson,
+  });
+  sound.playRailClack();
+  hud.pushToast(`Added ${res.stopBuilding.name} (${res.action} ${res.cargoFilter}) to ${line.name}`);
+  hud.renderDrawer();
+}
+
+canvas.addEventListener('pointermove', (e) => {
+  pointerClientX = e.clientX;
+  pointerClientY = e.clientY;
+  hoveredHexKey = pickHexAt(e.clientX, e.clientY);
+  const tile = hoveredHexKey ? state.tiles[hoveredHexKey] : null;
+
+  if (hud.activeTool === 'track' && dragStartHexKey && hoveredHexKey) {
+    let warning: string | undefined;
+    if (hud.trackDrawMode === 'follow') {
+      const step = stepFollowMouseTrack(state, followHexes, hoveredHexKey, hud.preferGentleGrades);
+      followHexes = step.hexes;
+      currentPlan = step.plan;
+      warning = step.warning;
+    } else {
+      currentPlan = planTrackPath(state, dragStartHexKey, hoveredHexKey, hud.preferGentleGrades);
+    }
+    const afford = currentPlan
+      ? canAffordCost(state, currentPlan.totalCost)
+      : { ok: true, reason: undefined };
+    railRenderer.setTrackPreview(state, currentPlan, afford.ok, hoveredHexKey);
+    hud.updateTrackTooltip(true, pointerClientX, pointerClientY, currentPlan, afford.ok, afford.reason, warning);
+    terrainRenderer.setHoveredHex(
+      tile,
+      currentPlan && currentPlan.valid && afford.ok && !warning ? 'valid' : 'invalid'
+    );
+    return;
+  }
+
+  if (hud.activeTool === 'select' && reshapeGrabHexKey && hoveredHexKey) {
+    if (hoveredHexKey !== reshapeGrabHexKey) {
+      currentReshape = planTrackReshape(state, reshapeGrabHexKey, hoveredHexKey, hud.preferGentleGrades);
+      const posSpend = {
+        cash: Math.max(0, currentReshape.deltaCost.cash),
+        iron: Math.max(0, currentReshape.deltaCost.iron),
+        timber: Math.max(0, currentReshape.deltaCost.timber),
+      };
+      const afford = canAffordCost(state, posSpend);
+      railRenderer.setReshapePreview(state, currentReshape, afford.ok);
+      hud.updateUnusedRailHint(false, 0, 0);
+      hud.updateReshapeTooltip(true, pointerClientX, pointerClientY, currentReshape, afford.ok, afford.reason);
+      terrainRenderer.setHoveredHex(tile, currentReshape.valid && afford.ok ? 'valid' : 'invalid');
+    } else {
+      currentReshape = null;
+      railRenderer.setTrackPreview(state, null, false);
+      hud.updateReshapeTooltip(false, 0, 0, null, false);
+      terrainRenderer.setHoveredHex(tile, 'default');
+    }
+    return;
+  }
+
+  if (hud.activeTool === 'build' && tile) {
+    if (tile.buildingId) {
+      // Hovering existing building in Build mode: highlight gold to indicate click will inspect/manipulate it
+      terrainRenderer.setHoveredHex(tile, 'default');
+      hud.updateBuildTooltip(false, 0, 0, null);
+    } else {
+      const check = canPlaceBuilding(state, hud.activeBuildType, tile.key);
+      terrainRenderer.setHoveredHex(tile, check.ok ? 'valid' : 'invalid');
+      hud.updateBuildTooltip(true, pointerClientX, pointerClientY, tile.key);
+    }
+  } else {
+    terrainRenderer.setHoveredHex(tile, 'default');
+    hud.updateBuildTooltip(false, 0, 0, null);
+    if (hud.activeTool === 'select' && !hud.addingStopToLineId && isReshapableRailHex(hoveredHexKey)) {
+      hud.updateUnusedRailHint(true, pointerClientX, pointerClientY);
+    } else {
+      hud.updateUnusedRailHint(false, 0, 0);
+    }
+  }
+});
+
+canvas.addEventListener('pointerdown', (e) => {
+  sound.unlock();
+  if (e.button !== 0) return;
+
+  const hitHex = pickHexAt(e.clientX, e.clientY);
+  if (!hitHex) return;
+
+  if (hud.activeTool === 'track') {
+    dragStartHexKey = hitHex;
+    followHexes = [hitHex];
+    currentPlan = null;
+    return;
+  }
+
+  if (hud.activeTool === 'steel') {
+    doUpgradeSteel(hitHex);
+    return;
+  }
+
+  if (hud.activeTool === 'demolish') {
+    doDemolishHex(hitHex);
+    return;
+  }
+
+  if (hud.activeTool === 'build') {
+    const tile = state.tiles[hitHex];
+    if (tile?.buildingId) {
+      hud.setTool('select');
+      hud.selectHex(hitHex);
+      return;
+    }
+    const check = canPlaceBuilding(state, hud.activeBuildType, hitHex);
+    if (check.ok) {
+      doPlaceBuilding(hud.activeBuildType, hitHex, e.shiftKey);
+      return;
+    }
+    if (check.reason && check.reason.startsWith('Need ')) {
+      hud.pushToast(check.reason);
+    }
+    // Clicked another hex (or short on supplies): switch cleanly to Select & show what can be done on that tile
+    hud.setTool('select');
+    hud.selectHex(hitHex);
+    return;
+  }
+
+  // Select tool: defer selection to pointerup so left-drag pan or unused-rail reshape works seamlessly
+  if (hud.addingStopToLineId && state.tiles[hitHex]?.buildingId) {
+    handleAddStopToLine(state.tiles[hitHex].buildingId!);
+    return;
+  }
+
+  if (!hud.addingStopToLineId && isReshapableRailHex(hitHex)) {
+    reshapeGrabHexKey = hitHex;
+    currentReshape = null;
+  }
+  selectClickHexKey = hitHex;
+  selectClickShift = e.shiftKey;
+});
+
+window.addEventListener('pointerup', (e) => {
+  if (e.button !== 0) return;
+
+  if (hud.activeTool === 'track' && dragStartHexKey) {
+    if (currentPlan && currentPlan.valid) {
+      const addedSegs = currentPlan.segmentsToAdd
+        .filter((s) => !s.alreadyExists)
+        .map((s) => ({
+          hexKey: s.hexKey,
+          portA: s.portA,
+          portB: s.portB,
+          elevA: s.elevA,
+          elevB: s.elevB,
+        }));
+      const replacedSegs = currentPlan.segmentsToRemove?.map((r) => ({ hexKey: r.hexKey, rail: { ...r.rail } }));
+      const costSnapshot = { ...currentPlan.totalCost };
+      const lastHex =
+        hud.trackDrawMode === 'follow' && followHexes.length > 0
+          ? followHexes[followHexes.length - 1]
+          : hoveredHexKey ?? dragStartHexKey;
+      const res = commitTrackPlan(state, currentPlan);
+      if (res.ok) {
+        if (addedSegs.length > 0 || (replacedSegs && replacedSegs.length > 0)) {
+          undoStack.push({
+            kind: 'lay_track',
+            label: `Lay ${addedSegs.length} track hex${addedSegs.length === 1 ? '' : 'es'}`,
+            segments: addedSegs,
+            replacedSegments: replacedSegs,
+            cost: costSnapshot,
+          });
+        }
+        sound.playRailClack();
+        sim.invalidateSignals();
+        railRenderer.forceRebuild(state);
+        terrainRenderer.refreshCityZones(state);
+
+        // If the newly laid end hex sits beside an unserved Mine/Camp/Pump/Town, select it for 1-click Stop placement
+        const endTile = state.tiles[lastHex];
+        if (endTile && !endTile.buildingId && endTile.rails.length === 1 && endTile.rails[0].kind === 'flat') {
+          const adjUnserved = getAdjacentBuildings(state, lastHex).some(
+            (b) =>
+              (b.type === 'coal_mine' ||
+                b.type === 'iron_mine' ||
+                b.type === 'lumber_camp' ||
+                b.type === 'water_pump' ||
+                b.type === 'storage_yard' ||
+                b.type === 'smelter' ||
+                b.type === 'town') &&
+              !getAdjacentBuildings(state, b.hexKey).some((sb) => sb.type === 'train_stop')
+          );
+          if (adjUnserved) {
+            hud.selectHex(lastHex);
+          }
+        }
+        triggerAutosave();
+      } else if (res.reason) {
+        hud.pushToast(res.reason);
+      }
+    }
+    cancelTrackDrag();
+    return;
+  }
+
+  if (hud.activeTool === 'select' && reshapeGrabHexKey && currentReshape) {
+    if (currentReshape.valid && currentReshape.newPlan) {
+      const reshapeSnapshot = currentReshape;
+      const newPlan = currentReshape.newPlan;
+      const res = commitTrackReshape(state, reshapeSnapshot);
+      if (res.ok) {
+        const newSegs = newPlan.segmentsToAdd
+          .filter((s) => !s.alreadyExists)
+          .map((s) => ({
+            hexKey: s.hexKey,
+            portA: s.portA,
+            portB: s.portB,
+            elevA: s.elevA,
+            elevB: s.elevB,
+          }));
+        undoStack.push({
+          kind: 'reshape_track',
+          label: 'Reshape Track',
+          oldSegments: reshapeSnapshot.oldSegments,
+          newSegments: newSegs,
+          deltaCost: { ...reshapeSnapshot.deltaCost },
+        });
+        sound.playRailClack();
+        sim.invalidateSignals();
+        railRenderer.forceRebuild(state);
+        terrainRenderer.refreshCityZones(state);
+        hud.selectHex(reshapeSnapshot.targetHexKey);
+        triggerAutosave();
+      } else if (res.reason) {
+        hud.pushToast(res.reason);
+      }
+    } else if (!currentReshape.valid && currentReshape.reason) {
+      hud.pushToast(currentReshape.reason);
+    }
+    cancelTrackDrag();
+    return;
+  }
+
+  // Regular click in Select mode (if not panning)
+  if (hud.activeTool === 'select' && selectClickHexKey && !sceneMgr.cameraCtrl.didLeftPanDrag) {
+    const hitHex = selectClickHexKey;
+    const tile = state.tiles[hitHex];
+    const trainAtHex = Object.values(state.trains).find(
+      (t) => t.lastHexKey === hitHex || t.trail.some((tr) => tr.hexKey === hitHex)
+    );
+    if (trainAtHex && (!tile?.buildingId || selectClickShift)) {
+      hud.selectTrain(trainAtHex.id);
+    } else {
+      hud.selectHex(hitHex);
+    }
+  }
+  cancelTrackDrag();
+});
+
+// Keyboard shortcuts
+window.addEventListener('keydown', (e) => {
+  if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
+  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {
+    e.preventDefault();
+    performUndo();
+    return;
+  }
+  if (e.key === '1') hud.setTool('select');
+  else if (e.key === '2') hud.setTool('track');
+  else if (e.key === '3' && state.unlocked.steelRails) hud.setTool('steel');
+  else if (e.key === '4') hud.setTool('demolish');
+  else if (e.key === '5') hud.setTool('build');
+  else if (e.key.toLowerCase() === 'g' && hud.activeTool === 'track') {
+    hud.preferGentleGrades = !hud.preferGentleGrades;
+    hud.renderDock();
+  } else if (e.key.toLowerCase() === 'm' && hud.activeTool === 'track') {
+    cancelTrackDrag();
+    hud.trackDrawMode = hud.trackDrawMode === 'auto' ? 'follow' : 'auto';
+    hud.renderDock();
+  } else if (e.key.toLowerCase() === 'l') hud.toggleDrawer('lines');
+  else if (e.key.toLowerCase() === 't') hud.toggleDrawer('fleet');
+  else if (e.key.toLowerCase() === 'c') {
+    if (hud.activeCityTownId) {
+      sceneMgr.cameraCtrl.exitCityView();
+      hud.setCityView(null);
+    } else {
+      const selBld =
+        hud.selectedHexKey && state.tiles[hud.selectedHexKey]?.buildingId
+          ? state.buildings[state.tiles[hud.selectedHexKey].buildingId!]
+          : null;
+      const town =
+        selBld?.type === 'town' ? selBld : Object.values(state.buildings).find((b) => b.type === 'town');
+      if (town && state.tiles[town.hexKey]) {
+        const t = state.tiles[town.hexKey];
+        const w = hexToWorld(t.q, t.r);
+        sceneMgr.cameraCtrl.enterCityView(t.key, w.x, elevationToY(t.elevation), w.z);
+        hud.setCityView(town.id);
+        hud.selectHex(town.hexKey);
+      }
+    }
+  } else if (e.key === ' ') {
+    e.preventDefault();
+    state.speedMultiplier = state.speedMultiplier === 0 ? 1 : 0;
+  } else if (e.key === 'Escape') {
+    if (sceneMgr.cameraCtrl.isInCityView() || hud.activeCityTownId) {
+      sceneMgr.cameraCtrl.exitCityView();
+      hud.setCityView(null);
+      return;
+    }
+    cancelTrackDrag();
+    hud.addingStopToLineId = null;
+    hud.setTool('select');
+  }
+});
+
+window.addEventListener('resize', () => sceneMgr.resize());
+window.addEventListener('beforeunload', () => saveGame(state));
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) triggerAutosave();
+});
+
+sceneMgr.cameraCtrl.focusOn(0, 0.45, 0, true);
+if (restoredSave) {
+  hud.pushToast('Resumed your saved railway!');
+  hud.markSaved();
+}
+
+// Main Loop
+let lastTime = performance.now();
+let hudRefreshAccum = 0;
+let autosaveAccum = 0;
+let lastCashEarned = state.stats.totalCashEarned;
+let lastSeenSimEventId = state.events[state.events.length - 1]?.id ?? 0;
+
+function frame(now: number): void {
+  requestAnimationFrame(frame);
+  const dt = Math.min(0.05, (now - lastTime) / 1000);
+  lastTime = now;
+
+  // Step Simulation
+  sim.step(state, dt);
+
+  // React to dynamic village spawns & guide chapter completions
+  for (const ev of state.events) {
+    if (ev.id <= lastSeenSimEventId) continue;
+    lastSeenSimEventId = ev.id;
+    if (ev.type === 'village') {
+      terrainRenderer.refreshResources(state);
+      hud.renderHint();
+      triggerAutosave();
+    }
+  }
+  const completedSteps = claimCompletedStepRewards(state);
+  if (completedSteps.length > 0) {
+    for (const sr of completedSteps) {
+      sound.playCashChime();
+      hud.pushToast(`Guide Grant: ${sr.label} (+$${sr.rewardCash})`);
+    }
+    hud.renderHint();
+    hud.renderInspector();
+    hud.renderDrawer();
+    triggerAutosave();
+  }
+  const completedChapters = claimCompletedChapterRewards(state);
+  if (completedChapters.length > 0) {
+    for (const ch of completedChapters) {
+      sound.playCashChime();
+      hud.pushToast(`Chapter complete: ${ch.title} (+$${ch.rewardCash})!`);
+    }
+    hud.renderHint();
+    triggerAutosave();
+  }
+
+  // Trigger audio chime on cash delivery
+  if (state.stats.totalCashEarned > lastCashEarned) {
+    lastCashEarned = state.stats.totalCashEarned;
+    sound.playCashChime();
+  }
+
+  // Periodic autosave every 10 seconds
+  autosaveAccum += dt;
+  if (autosaveAccum >= 10) {
+    autosaveAccum = 0;
+    triggerAutosave();
+  }
+
+  // Camera follow train if enabled
+  if (sceneMgr.cameraCtrl.followTrainId) {
+    const fTrain = state.trains[sceneMgr.cameraCtrl.followTrainId];
+    if (fTrain) {
+      const cars = getTrainCarTransforms(state, fTrain);
+      if (cars[0]) {
+        sceneMgr.cameraCtrl.desiredTarget.set(cars[0].x, cars[0].y, cars[0].z);
+      }
+    } else {
+      sceneMgr.cameraCtrl.followTrainId = null;
+    }
+  }
+
+  sceneMgr.cameraCtrl.update(dt);
+  if (hud.activeCityTownId && !sceneMgr.cameraCtrl.isInCityView()) {
+    hud.setCityView(null);
+  }
+  sceneMgr.updateEnvironment();
+
+  const morphT = sceneMgr.cameraCtrl.morphT;
+  const timeSec = now * 0.001;
+  const showLinesOverlay = hud.activeDrawer === 'lines' || Boolean(hud.addingStopToLineId);
+
+  terrainRenderer.update(morphT, timeSec);
+  railRenderer.rebuildIfNeeded(state);
+  railRenderer.update(morphT, showLinesOverlay);
+  buildingRenderer.sync(state, morphT, dt);
+  const exhausts = trainRenderer.sync(state, morphT, timeSec);
+  steamParticles.update(dt, morphT, exhausts, state.speedMultiplier);
+
+  // Sound chug
+  let topSpeed = 0;
+  let topEffort = 0;
+  for (const ex of exhausts) {
+    if (ex.speed > topSpeed) topSpeed = ex.speed;
+    if (ex.effort > topEffort) topEffort = ex.effort;
+  }
+  sound.tickChug(dt, topSpeed, topEffort, sceneMgr.cameraCtrl.zoomT, state.speedMultiplier);
+
+  // World labels
+  labels.update(state, sceneMgr.cameraCtrl.camera, morphT, dt, {
+    highlightStops: showLinesOverlay,
+    pickingStop: Boolean(hud.addingStopToLineId),
+  });
+
+  // Live HUD refresh at ~8 Hz
+  hudRefreshAccum += dt;
+  if (hudRefreshAccum >= 0.12) {
+    hudRefreshAccum = 0;
+    hud.tickLiveStats(sceneMgr.cameraCtrl.zoomT, sound.muted);
+  }
+
+  sceneMgr.render();
+}
+
+requestAnimationFrame(frame);

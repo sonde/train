@@ -1,0 +1,440 @@
+import { hexDistance, hexKey, hexNeighbors } from './hex';
+import {
+  Building,
+  CargoType,
+  Elevation,
+  GameState,
+  HexTile,
+  Milestone,
+  PendingVillage,
+  TrainLine,
+  TrainState,
+} from './types';
+
+export function mulberry32(seed: number): () => number {
+  let t = seed >>> 0;
+  return () => {
+    t += 0x6d2b79f5;
+    let r = Math.imul(t ^ (t >>> 15), 1 | t);
+    r ^= r + Math.imul(r ^ (r >>> 7), 61 | r);
+    return ((r ^ (r >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function hash2D(ix: number, iy: number, seed: number): number {
+  let h = (ix * 374761393 + iy * 668265263 + seed * 1442695041) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+
+function smoothNoise(x: number, y: number, seed: number): number {
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  const fx = x - ix;
+  const fy = y - iy;
+  const ux = fx * fx * (3 - 2 * fx);
+  const uy = fy * fy * (3 - 2 * fy);
+  const a = hash2D(ix, iy, seed);
+  const b = hash2D(ix + 1, iy, seed);
+  const c = hash2D(ix, iy + 1, seed);
+  const d = hash2D(ix + 1, iy + 1, seed);
+  return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
+}
+
+function fbm(x: number, y: number, seed: number): number {
+  return (
+    0.55 * smoothNoise(x, y, seed) +
+    0.3 * smoothNoise(x * 2.1 + 17.3, y * 2.1 - 9.7, seed + 101) +
+    0.15 * smoothNoise(x * 4.3 - 5.2, y * 4.3 + 21.1, seed + 203)
+  );
+}
+
+export function emptyStorage(): Record<CargoType, number> {
+  return { coal: 0, iron: 0, timber: 0, water: 0, ingots: 0 };
+}
+
+export function createInitialMilestones(): Milestone[] {
+  return [
+    {
+      id: 'm1',
+      title: 'Iron & Timber Supply',
+      description: 'Haul 40 Iron Ore and Timber into Central Railworks to expand your network.',
+      targetType: 'deliver_railworks_iron_timber',
+      targetAmount: 40,
+      currentAmount: 0,
+      rewardCash: 320,
+      rewardIron: 20,
+      rewardTimber: 20,
+      unlocks: 'Steel Rails',
+      completed: false,
+    },
+    {
+      id: 'm2',
+      title: 'Supplying Millbrook',
+      description: 'Deliver 60 cargo (Coal, Iron, or Timber) to Town stops for growing cash contracts.',
+      targetType: 'deliver_town_cargo',
+      targetAmount: 60,
+      currentAmount: 0,
+      rewardCash: 500,
+      rewardIron: 25,
+      rewardTimber: 25,
+      unlocks: '2-8-0 Mountain Freight',
+      completed: false,
+    },
+    {
+      id: 'm3',
+      title: 'Highland Steam',
+      description: 'Use a Water Tanker to supply 80 Water to Foothill or Highland Water Towers.',
+      targetType: 'deliver_highland_water',
+      targetAmount: 80,
+      currentAmount: 0,
+      rewardCash: 650,
+      rewardIron: 35,
+      rewardTimber: 30,
+      completed: false,
+    },
+    {
+      id: 'm4',
+      title: 'Mountain Freightage',
+      description: 'Deliver 200 total cargo across the entire region.',
+      targetType: 'deliver_total_cargo',
+      targetAmount: 200,
+      currentAmount: 0,
+      rewardCash: 1000,
+      rewardIron: 50,
+      rewardTimber: 40,
+      completed: false,
+    },
+  ];
+}
+
+export function createNewGame(seed = 4207): GameState {
+  const mapRadius = 20;
+  const rng = mulberry32(seed);
+  const tiles: Record<string, HexTile> = {};
+
+  for (let q = -mapRadius; q <= mapRadius; q++) {
+    const rMin = Math.max(-mapRadius, -q - mapRadius);
+    const rMax = Math.min(mapRadius, -q + mapRadius);
+    for (let r = rMin; r <= rMax; r++) {
+      const dist = hexDistance(0, 0, q, r);
+      const wx = Math.sqrt(3) * (q + r * 0.5);
+      const wz = 1.5 * r;
+      const n = fbm(wx * 0.12 + 12.4, wz * 0.12 - 7.1, seed);
+
+      let elevation: Elevation = 1;
+      if (dist > 5) {
+        const radialBias = Math.min(0.28, (dist - 5) * 0.022);
+        const h = n + radialBias;
+        if (h > 0.72) elevation = 3;
+        else if (h > 0.54) elevation = 2;
+        else elevation = 1;
+      }
+
+      tiles[hexKey(q, r)] = {
+        q,
+        r,
+        key: hexKey(q, r),
+        elevation,
+        resource: 'none',
+        resourceRichness: 1,
+        rails: [],
+        buildingId: null,
+      };
+    }
+  }
+
+  // Carve a winding river passing 1 hex South-West of (0,0) through (0,1) & (-1,1)
+  // Keep starter corridor (0,0)->(4,0) and (4,-1) clear of river
+  const riverCoords: Array<[number, number]> = [];
+  let rq = -mapRadius;
+  let rr = 4;
+  // Walk West-to-East through (-1,1) and (0,1)
+  const riverWaypoints: Array<[number, number]> = [
+    [-16, 6],
+    [-10, 4],
+    [-5, 2],
+    [-1, 1],
+    [0, 1],
+    [2, 2],
+    [5, 3],
+    [9, 2],
+    [13, 1],
+    [18, 0],
+  ];
+  for (let i = 0; i < riverWaypoints.length - 1; i++) {
+    let [cq, cr] = riverWaypoints[i];
+    const [tq, tr] = riverWaypoints[i + 1];
+    let guard = 0;
+    while ((cq !== tq || cr !== tr) && guard < 40) {
+      guard++;
+      riverCoords.push([cq, cr]);
+      let bestQ = cq;
+      let bestR = cr;
+      let bestScore = Infinity;
+      for (const nb of hexNeighbors(cq, cr)) {
+        const d = hexDistance(nb.q, nb.r, tq, tr) + (rng() - 0.5) * 0.35;
+        if (d < bestScore) {
+          bestScore = d;
+          bestQ = nb.q;
+          bestR = nb.r;
+        }
+      }
+      cq = bestQ;
+      cr = bestR;
+    }
+    riverCoords.push([tq, tr]);
+  }
+  void rq;
+  void rr;
+
+  // Protected starter corridor & starter spots (clean plains around Millbrook (0,0) and starter yards)
+  const protectedLand = new Set<string>([
+    '0,0',
+    '0,-1',
+    '1,0',
+    '2,0',
+    '3,0',
+    '4,0',
+    '4,-1',
+    '5,0',
+    '-1,0',
+    '-1,-1',
+    '-1,-2',
+    '1,-1',
+    '-2,-1',
+    '2,-1',
+    '3,-1',
+    '-2,-2',
+    '-3,-2',
+    '2,-4',
+  ]);
+
+  for (const [q, r] of riverCoords) {
+    const key = hexKey(q, r);
+    const tile = tiles[key];
+    if (tile && !protectedLand.has(key) && tile.elevation <= 2) {
+      tile.elevation = 0;
+      tile.resource = 'none';
+    }
+  }
+  // Explicitly guarantee river directly adjacent to (0,0) at (0,1) and (-1,1)
+  if (tiles['0,1']) tiles['0,1'].elevation = 0;
+  if (tiles['-1,1']) tiles['-1,1'].elevation = 0;
+
+  // Ensure Millbrook plaza & nearby plains are flat (elevation = 1)
+  for (const k of ['0,0', '0,-1', '1,0', '2,0', '3,0', '4,0', '4,-1', '-1,0', '-1,-1', '-1,-2', '1,-1', '-2,-1', '2,-1', '3,-1', '-2,-2']) {
+    if (tiles[k]) {
+      tiles[k].elevation = 1;
+      tiles[k].resource = 'none';
+    }
+  }
+
+  // Place procedural resources across map
+  for (const tile of Object.values(tiles)) {
+    if (tile.elevation === 0 || protectedLand.has(tile.key)) continue;
+    const dist = hexDistance(0, 0, tile.q, tile.r);
+    if (dist <= 2) continue;
+    const wx = Math.sqrt(3) * (tile.q + tile.r * 0.5);
+    const wz = 1.5 * tile.r;
+    const rNoise = fbm(wx * 0.25 + 41.2, wz * 0.25 + 19.8, seed + 555);
+    const roll = rng();
+
+    if (tile.elevation === 1) {
+      if (rNoise > 0.61 && roll < 0.48) {
+        tile.resource = 'forest';
+        tile.resourceRichness = 1;
+      } else if (roll < 0.045) {
+        tile.resource = 'coal';
+        tile.resourceRichness = 1;
+      } else if (roll < 0.08) {
+        tile.resource = 'iron';
+        tile.resourceRichness = 1;
+      }
+    } else if (tile.elevation === 2) {
+      if (roll < 0.09) {
+        tile.resource = 'iron';
+        tile.resourceRichness = 1.35;
+      } else if (roll < 0.16) {
+        tile.resource = 'coal';
+        tile.resourceRichness = 1.25;
+      } else if (rNoise > 0.64 && roll < 0.35) {
+        tile.resource = 'forest';
+        tile.resourceRichness = 1.1;
+      }
+    } else if (tile.elevation === 3) {
+      if (roll < 0.14) {
+        tile.resource = 'iron';
+        tile.resourceRichness = 1.7;
+      } else if (roll < 0.23) {
+        tile.resource = 'coal';
+        tile.resourceRichness = 1.5;
+      }
+    }
+  }
+
+  // Guarantee starter Coal, Iron, Forest & Town near origin
+  const starterCoalMineKey = '4,-1';
+  tiles[starterCoalMineKey].elevation = 1;
+  tiles[starterCoalMineKey].resource = 'coal';
+  tiles[starterCoalMineKey].resourceRichness = 1.2;
+
+  const starterIronKey = '-3,-2';
+  if (tiles[starterIronKey]) {
+    tiles[starterIronKey].elevation = 1;
+    tiles[starterIronKey].resource = 'iron';
+    tiles[starterIronKey].resourceRichness = 1.2;
+  }
+  const starterIronKey2 = '-4,-2';
+  if (tiles[starterIronKey2]) {
+    tiles[starterIronKey2].elevation = 1;
+    tiles[starterIronKey2].resource = 'iron';
+  }
+
+  for (const fk of ['2,-4', '3,-4', '2,-5']) {
+    if (tiles[fk]) {
+      tiles[fk].elevation = 1;
+      tiles[fk].resource = 'forest';
+    }
+  }
+
+  let nextId = 1;
+  const genId = (prefix: string) => `${prefix}_${nextId++}`;
+
+  const buildings: Record<string, Building> = {};
+
+  // Starter Town & Logistics Hub: Millbrook at (0,0) with nondescript cottages — no rails, mines, or trains yet!
+  const railworksId = genId('bld');
+  buildings[railworksId] = {
+    id: railworksId,
+    type: 'town',
+    hexKey: '0,0',
+    name: 'Millbrook',
+    level: 1,
+    storage: { coal: 60, iron: 80, timber: 80, water: 120, ingots: 0 },
+    capacity: 400,
+    totalDelivered: 0,
+  };
+  tiles['0,0'].buildingId = railworksId;
+  tiles['0,0'].resource = 'none';
+
+  // Starter Material Storage Yards flanking BOTH sides (North & South) of the E-W corridor beside Millbrook
+  const ironYardId = genId('bld');
+  buildings[ironYardId] = {
+    id: ironYardId,
+    type: 'storage_yard',
+    hexKey: '-1,-2',
+    name: 'Iron Rail Storage',
+    level: 1,
+    storage: { coal: 0, iron: 40, timber: 0, water: 0, ingots: 0 },
+    capacity: 240,
+    totalDelivered: 0,
+  };
+  tiles['-1,-2'].buildingId = ironYardId;
+
+  const timberYardId = genId('bld');
+  buildings[timberYardId] = {
+    id: timberYardId,
+    type: 'storage_yard',
+    hexKey: '1,0',
+    name: 'Railway Sleepers Yard',
+    level: 1,
+    storage: { coal: 0, iron: 0, timber: 40, water: 0, ingots: 0 },
+    capacity: 240,
+    totalDelivered: 0,
+  };
+  tiles['1,0'].buildingId = timberYardId;
+
+  // Regional Towns & dynamically sprouting villages
+  const placeTownExactOrNear = (name: string, targetQ: number, targetR: number, preferredElev?: Elevation) => {
+    const exact = tiles[hexKey(targetQ, targetR)];
+    let bestTile: HexTile | null =
+      exact && exact.elevation >= 1 && !exact.buildingId && exact.rails.length === 0 ? exact : null;
+    if (!bestTile) {
+      let bestDist = Infinity;
+      for (const tile of Object.values(tiles)) {
+        if (tile.elevation === 0 || tile.buildingId || tile.rails.length > 0) continue;
+        if (hexDistance(0, 0, tile.q, tile.r) < 5) continue;
+        if (preferredElev !== undefined && tile.elevation !== preferredElev) continue;
+        const d = hexDistance(targetQ, targetR, tile.q, tile.r);
+        if (d < bestDist) {
+          bestDist = d;
+          bestTile = tile;
+        }
+      }
+    }
+    if (!bestTile) {
+      let bestDist = Infinity;
+      for (const tile of Object.values(tiles)) {
+        if (tile.elevation === 0 || tile.buildingId || tile.rails.length > 0) continue;
+        if (hexDistance(0, 0, tile.q, tile.r) < 5) continue;
+        const d = hexDistance(targetQ, targetR, tile.q, tile.r);
+        if (d < bestDist) {
+          bestDist = d;
+          bestTile = tile;
+        }
+      }
+    }
+    if (!bestTile) return;
+    bestTile.resource = 'none';
+    const id = genId('bld');
+    buildings[id] = {
+      id,
+      type: 'town',
+      hexKey: bestTile.key,
+      name,
+      level: 1,
+      storage: emptyStorage(),
+      capacity: 500,
+      totalDelivered: 0,
+    };
+    bestTile.buildingId = id;
+  };
+
+  placeTownExactOrNear('Oakhaven', 7, -7, 1);
+
+  const pendingVillages: PendingVillage[] = [
+    { name: 'Cinderford', targetQ: -9, targetR: -5, preferredElev: 2 },
+    { name: 'Highcrest', targetQ: 9, targetR: 7, preferredElev: 3 },
+    { name: 'Ironridge', targetQ: -10, targetR: 9, preferredElev: 2 },
+    { name: 'Pinehollow', targetQ: 10, targetR: -2, preferredElev: 1 },
+  ];
+
+  // Clean slate: player builds the first station, trains, tracks & mines via Quick-Start Guide
+  const lines: Record<string, TrainLine> = {};
+  const trains: Record<string, TrainState> = {};
+
+  return {
+    version: 1,
+    seed,
+    mapRadius,
+    time: 0,
+    speedMultiplier: 1,
+    cash: 360,
+    railworksId,
+    tiles,
+    buildings,
+    lines,
+    trains,
+    milestones: createInitialMilestones(),
+    activeMilestoneIndex: 0,
+    unlocked: {
+      steelRails: false,
+      freight280: false,
+    },
+    stats: {
+      deliveredToRailworks: emptyStorage(),
+      deliveredToTowns: emptyStorage(),
+      deliveredHighlandWater: 0,
+      ingotsProduced: 0,
+      totalCashEarned: 0,
+      totalDeliveredAll: 0,
+    },
+    events: [],
+    pendingVillages,
+    nextVillageSpawnTime: 90,
+    guideCompletedChapters: [],
+    guideCompletedSteps: [],
+    nextId,
+  };
+}

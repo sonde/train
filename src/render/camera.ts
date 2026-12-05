@@ -1,0 +1,267 @@
+import * as THREE from 'three';
+
+export function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
+export class CameraController {
+  public readonly camera: THREE.PerspectiveCamera;
+  public target = new THREE.Vector3(0, 0.45, 0);
+  public desiredTarget = new THREE.Vector3(0, 0.45, 0);
+
+  public zoomT = 0.20; // 0 = close 3D diorama, 1 = zoomed-out 2D topo atlas
+  public desiredZoomT = 0.20;
+
+  public yaw = -Math.PI * 0.22;
+  public desiredYaw = -Math.PI * 0.22;
+
+  public followTrainId: string | null = null;
+  public cityViewHexKey: string | null = null;
+  private cityBlend = 0;
+
+  private keys = new Set<string>();
+  private isPanning = false;
+  private leftCandidate = false;
+  private leftDownX = 0;
+  private leftDownY = 0;
+  public didLeftPanDrag = false;
+  private isRotating = false;
+  private lastPointerX = 0;
+  private lastPointerY = 0;
+
+  constructor(aspect: number) {
+    this.camera = new THREE.PerspectiveCamera(44, aspect, 0.2, 220);
+    this.applyImmediate();
+  }
+
+  get morphT(): number {
+    return smoothstep(0.42, 0.78, this.zoomT);
+  }
+
+  setAspect(aspect: number): void {
+    this.camera.aspect = aspect;
+    this.camera.updateProjectionMatrix();
+  }
+
+  setZoomT(value: number): void {
+    this.cityViewHexKey = null;
+    this.desiredZoomT = Math.max(0, Math.min(1, value));
+  }
+
+  isInCityView(): boolean {
+    return Boolean(this.cityViewHexKey);
+  }
+
+  enterCityView(hexKey: string, x: number, y: number, z: number): void {
+    this.followTrainId = null;
+    this.cityViewHexKey = hexKey;
+    this.desiredTarget.set(x, y + 0.08, z);
+    this.desiredZoomT = 0;
+  }
+
+  exitCityView(): void {
+    if (!this.cityViewHexKey) return;
+    this.cityViewHexKey = null;
+    if (this.desiredZoomT < 0.18) {
+      this.desiredZoomT = 0.20;
+    }
+  }
+
+  focusOn(x: number, y: number, z: number, closeZoom = false): void {
+    this.followTrainId = null;
+    this.cityViewHexKey = null;
+    this.desiredTarget.set(x, y, z);
+    if (closeZoom && this.desiredZoomT > 0.24) {
+      this.desiredZoomT = 0.18;
+    }
+  }
+
+  attachEvents(dom: HTMLElement, options?: { canLeftDragPan?: (e: PointerEvent) => boolean }): () => void {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
+      this.keys.add(e.code);
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      this.keys.delete(e.code);
+    };
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      if (!e.ctrlKey && Math.abs(e.deltaX) > Math.abs(e.deltaY) * 0.85) {
+        // Horizontal two-finger trackpad swipe -> pan left/right/forward/back
+        const panScale = 0.012 + this.zoomT * 0.045;
+        const forwardX = -Math.sin(this.yaw);
+        const forwardZ = -Math.cos(this.yaw);
+        const rightX = Math.cos(this.yaw);
+        const rightZ = -Math.sin(this.yaw);
+        this.followTrainId = null;
+        this.cityViewHexKey = null;
+        this.desiredTarget.x += (rightX * e.deltaX - forwardX * e.deltaY) * panScale;
+        this.desiredTarget.z += (rightZ * e.deltaX - forwardZ * e.deltaY) * panScale;
+      } else {
+        if (this.cityViewHexKey && e.deltaY > 12) {
+          this.cityViewHexKey = null;
+          this.desiredZoomT = 0.20;
+        }
+        const mult = e.ctrlKey ? 0.004 : 0.00085;
+        this.desiredZoomT = Math.max(0, Math.min(1, this.desiredZoomT + e.deltaY * mult));
+      }
+    };
+    const onPointerDown = (e: PointerEvent) => {
+      if (e.button === 2) {
+        this.isPanning = true;
+        this.followTrainId = null;
+        this.lastPointerX = e.clientX;
+        this.lastPointerY = e.clientY;
+      } else if (e.button === 1) {
+        this.isRotating = true;
+        this.lastPointerX = e.clientX;
+        this.lastPointerY = e.clientY;
+      } else if (e.button === 0) {
+        this.didLeftPanDrag = false;
+        if (options?.canLeftDragPan?.(e)) {
+          this.leftCandidate = true;
+          this.leftDownX = e.clientX;
+          this.leftDownY = e.clientY;
+          this.lastPointerX = e.clientX;
+          this.lastPointerY = e.clientY;
+        }
+      }
+    };
+    const onPointerMove = (e: PointerEvent) => {
+      const dx = e.clientX - this.lastPointerX;
+      const dy = e.clientY - this.lastPointerY;
+      this.lastPointerX = e.clientX;
+      this.lastPointerY = e.clientY;
+
+      if (this.leftCandidate && !this.isPanning) {
+        if (Math.hypot(e.clientX - this.leftDownX, e.clientY - this.leftDownY) >= 6) {
+          this.isPanning = true;
+          this.didLeftPanDrag = true;
+          this.followTrainId = null;
+          this.cityViewHexKey = null;
+        }
+      }
+
+      if (this.isPanning) {
+        this.cityViewHexKey = null;
+        const panScale = 0.015 + this.zoomT * 0.055;
+        const forwardX = -Math.sin(this.yaw);
+        const forwardZ = -Math.cos(this.yaw);
+        const rightX = Math.cos(this.yaw);
+        const rightZ = -Math.sin(this.yaw);
+        this.desiredTarget.x -= (rightX * dx - forwardX * dy) * panScale;
+        this.desiredTarget.z -= (rightZ * dx - forwardZ * dy) * panScale;
+      } else if (this.isRotating) {
+        this.desiredYaw -= dx * 0.006;
+      }
+    };
+    const onPointerUp = (e: PointerEvent) => {
+      if (e.button === 2) this.isPanning = false;
+      if (e.button === 0) {
+        this.leftCandidate = false;
+        this.isPanning = false;
+      }
+      if (e.button === 1) this.isRotating = false;
+    };
+    const onContextMenu = (e: MouseEvent) => e.preventDefault();
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    dom.addEventListener('wheel', onWheel, { passive: false });
+    dom.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    dom.addEventListener('contextmenu', onContextMenu);
+
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      dom.removeEventListener('wheel', onWheel);
+      dom.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      dom.removeEventListener('contextmenu', onContextMenu);
+    };
+  }
+
+  update(dt: number): void {
+    const panSpeed = (7 + this.zoomT * 24) * dt;
+    const forwardX = -Math.sin(this.yaw);
+    const forwardZ = -Math.cos(this.yaw);
+    const rightX = Math.cos(this.yaw);
+    const rightZ = -Math.sin(this.yaw);
+
+    let moved = false;
+    if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) {
+      this.desiredTarget.x += forwardX * panSpeed;
+      this.desiredTarget.z += forwardZ * panSpeed;
+      moved = true;
+    }
+    if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) {
+      this.desiredTarget.x -= forwardX * panSpeed;
+      this.desiredTarget.z -= forwardZ * panSpeed;
+      moved = true;
+    }
+    if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) {
+      this.desiredTarget.x -= rightX * panSpeed;
+      this.desiredTarget.z -= rightZ * panSpeed;
+      moved = true;
+    }
+    if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) {
+      this.desiredTarget.x += rightX * panSpeed;
+      this.desiredTarget.z += rightZ * panSpeed;
+      moved = true;
+    }
+    if (moved) {
+      this.followTrainId = null;
+      this.cityViewHexKey = null;
+    }
+
+    if (this.keys.has('KeyQ')) {
+      this.desiredYaw += 1.6 * dt;
+    }
+    if (this.keys.has('KeyE')) {
+      this.desiredYaw -= 1.6 * dt;
+    }
+
+    // Clamp pan within map bounds
+    const maxBound = 32;
+    this.desiredTarget.x = Math.max(-maxBound, Math.min(maxBound, this.desiredTarget.x));
+    this.desiredTarget.z = Math.max(-maxBound, Math.min(maxBound, this.desiredTarget.z));
+
+    const damp = 1 - Math.exp(-10 * dt);
+    this.target.lerp(this.desiredTarget, damp);
+    this.zoomT += (this.desiredZoomT - this.zoomT) * damp;
+    this.yaw += (this.desiredYaw - this.yaw) * damp;
+    const cityTarget = this.cityViewHexKey ? 1 : 0;
+    this.cityBlend += (cityTarget - this.cityBlend) * damp;
+
+    this.applyImmediate();
+  }
+
+  private applyImmediate(): void {
+    const baseDist = THREE.MathUtils.lerp(4.4, 44, Math.pow(this.zoomT, 1.35));
+    const basePitch = THREE.MathUtils.lerp(28, 86, smoothstep(0.16, 0.92, this.zoomT));
+    const baseFov = THREE.MathUtils.lerp(46, 24, smoothstep(0.25, 0.95, this.zoomT));
+    const dist = THREE.MathUtils.lerp(baseDist, 4.3, this.cityBlend);
+    const pitchDeg = THREE.MathUtils.lerp(basePitch, 27, this.cityBlend);
+    const fov = THREE.MathUtils.lerp(baseFov, 45, this.cityBlend);
+    const pitch = THREE.MathUtils.degToRad(pitchDeg);
+
+    if (Math.abs(this.camera.fov - fov) > 0.05) {
+      this.camera.fov = fov;
+      this.camera.updateProjectionMatrix();
+    }
+
+    const horiz = Math.cos(pitch) * dist;
+    const vert = Math.sin(pitch) * dist;
+
+    this.camera.position.set(
+      this.target.x + Math.sin(this.yaw) * horiz,
+      this.target.y + vert,
+      this.target.z + Math.cos(this.yaw) * horiz
+    );
+    this.camera.lookAt(this.target);
+  }
+}
