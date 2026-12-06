@@ -2196,13 +2196,23 @@ export class GameHud {
   }
 
   private ensureLineForStop(stopBld: Building): { lineId: string; rec: ReturnType<typeof getRecommendedStopRoute> } | null {
-    const hub = getHubStopBuilding(this.state);
-    if (!hub || hub.id === stopBld.id) {
+    const isHubPlatform = getAdjacentBuildings(this.state, stopBld.hexKey).some(
+      (a) => a.id === this.state.railworksId
+    );
+    const hub = getHubStopBuilding(this.state, stopBld.hexKey);
+    if (!hub || hub.id === stopBld.id || isHubPlatform) {
       const otherStop = Object.values(this.state.buildings).find(
-        (b) => b.id !== stopBld.id && (b.type === 'train_stop' || b.type === 'depot' || b.type === 'railworks')
+        (b) =>
+          b.id !== stopBld.id &&
+          (b.type === 'train_stop' || b.type === 'depot' || b.type === 'railworks') &&
+          !(isHubPlatform && getAdjacentBuildings(this.state, b.hexKey).some((a) => a.id === this.state.railworksId))
       );
       if (!otherStop) {
-        this.pushToast('Lay track to a Deposit & build a Station there first to link a route!');
+        this.pushToast(
+          isHubPlatform
+            ? `Lay track from ${stopBld.name} to a new destination & build a station there first!`
+            : 'Lay track to a Deposit & build a Station there first to link a route!'
+        );
         return null;
       }
       const rec = getRecommendedStopRoute(this.state, stopBld);
@@ -2233,7 +2243,13 @@ export class GameHud {
     return { lineId: line.id, rec };
   }
 
-  private findDispatchDepotId(): string | null {
+  private findDispatchDepotId(forStopHexKey?: string): string | null {
+    if (forStopHexKey) {
+      const matchingHub = getHubStopBuilding(this.state, forStopHexKey);
+      if (matchingHub && (this.state.tiles[matchingHub.hexKey]?.rails.length ?? 0) > 0) {
+        return matchingHub.id;
+      }
+    }
     const rw = this.state.buildings[this.state.railworksId];
     if (rw && BUILDING_SPECS[rw.type].trackMounted && (this.state.tiles[rw.hexKey]?.rails.length ?? 0) > 0) {
       return rw.id;
@@ -2242,7 +2258,7 @@ export class GameHud {
       (b) => b.type === 'depot' && (this.state.tiles[b.hexKey]?.rails.length ?? 0) > 0
     );
     if (depot) return depot.id;
-    return getHubStopBuilding(this.state)?.id ?? null;
+    return getHubStopBuilding(this.state, forStopHexKey)?.id ?? null;
   }
 
   private createQuickLineForStop(stopBld: Building): void {
@@ -2349,7 +2365,7 @@ export class GameHud {
       lineId = created.lineId;
     }
 
-    const depotId = this.findDispatchDepotId();
+    const depotId = this.findDispatchDepotId(stopBld.hexKey);
     if (!depotId) {
       this.pushToast('No Depot or Railworks with track available to spawn train');
       this.renderInspector();
@@ -2779,7 +2795,7 @@ export class GameHud {
                 : ['hopper', 'hopper'];
         const bestLoco: LocoType = getBestUnlockedLoco(this.state);
         const cost = computeTrainComposeCost(bestLoco, wagons);
-        const res = buildTrainAtDepot(this.state, this.findDispatchDepotId() ?? this.state.railworksId, bestLoco, wagons, line.id);
+        const res = buildTrainAtDepot(this.state, this.findDispatchDepotId(line.stops[0]?.hexKey) ?? this.state.railworksId, bestLoco, wagons, line.id);
         if (res.ok && res.train) {
           this.cb.onRecordUndo({
             kind: 'build_train',
@@ -4355,10 +4371,13 @@ export class GameHud {
           const chosenLocoLabel = LOCO_SPECS[chosenLoco].label;
           const eraSnap = evaluateEraProgress(this.state);
           const trainCost = computeTrainComposeCost(chosenLoco, rec.wagons);
-          const depotId = this.findDispatchDepotId() ?? stopBld.id;
+          const depotId = this.findDispatchDepotId(stopBld.hexKey) ?? stopBld.id;
           const trainCheck = canBuildTrain(this.state, depotId, chosenLoco, rec.wagons);
           const matchingLines = allLines.filter((l) => l.stops.some((s) => s.buildingId === stopBld.id));
           const otherLines = allLines.filter((l) => !l.stops.some((s) => s.buildingId === stopBld.id));
+          const isMillbrookHubStop = getAdjacentBuildings(this.state, stopBld.hexKey).some(
+            (a) => a.id === this.state.railworksId
+          );
           const unveilCalloutHtml =
             eraSnap.readyForUnveiling && eraSnap.nextEra
               ? `<div class="card" style="border-color:var(--accent-gold);margin-bottom:6px;padding:6px;background:rgba(218,165,58,0.12);">
@@ -4387,6 +4406,17 @@ export class GameHud {
               : '';
 
           if (matchingLines.length === 0) {
+            if (isMillbrookHubStop) {
+              return `
+                <div class="card" style="border-color:var(--accent-gold);">
+                  ${unveilCalloutHtml}
+                  <div style="font-weight:700;color:var(--accent-gold);margin-bottom:4px;">🧭 Ready for a New Adventure!</div>
+                  <div class="muted" style="margin-bottom:6px;">
+                    <strong>${stopBld.name}</strong> is an independent branch platform for Millbrook. Lay track outward to a neighboring village, river bridge, cattle ranch, or Frostpeak Ski Slopes to launch a separate line!
+                  </div>
+                  <button class="btn btn-primary" id="btn-insp-track" style="width:100%;">🛤 Lay Track from ${stopBld.name} (2)</button>
+                </div>`;
+            }
             return `
               <div class="card" style="border-color:var(--accent-green);">
                 ${unveilCalloutHtml}

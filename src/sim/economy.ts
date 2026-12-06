@@ -298,12 +298,57 @@ export function expandTownStationOnGrowth(
   const targetPlatforms = Math.min(3, town.level);
   if (adjStops.length < targetPlatforms) {
     const nbs = hexNeighbors(townTile.q, townTile.r);
-    const createExpandedStop = (spot: (typeof state.tiles)[string]): Building => {
+    const dirLabels = ['East', 'NE', 'NW', 'West', 'SW', 'SE'];
+
+    // Pick an open flat neighbor beside town for an independent branch platform
+    // (preferring an unexplored direction not yet touched by track)
+    let bestSpot: { nb: (typeof nbs)[number]; tile: (typeof state.tiles)[string]; score: number } | null = null;
+    for (const nb of nbs) {
+      const spot = state.tiles[nb.key];
+      if (!spot || spot.elevation < 1 || spot.buildingId || spot.rails.length > 0) continue;
+      const touchesExistingTrack = hexNeighbors(spot.q, spot.r).some((snb) => {
+        const st = state.tiles[snb.key];
+        return Boolean(st && st.rails.length > 0);
+      });
+      const score = (touchesExistingTrack ? 0 : 20) + (spot.resource === 'none' ? 5 : 0);
+      if (!bestSpot || score > bestSpot.score) {
+        bestSpot = { nb, tile: spot, score };
+      }
+    }
+
+    if (bestSpot) {
+      const { nb, tile: spot } = bestSpot;
+      const inwardPort = oppositePort(nb.port);
+      let bestAxis = 0;
+      let bestAxisScore = -Infinity;
+      for (let axis = 0; axis < 3; axis++) {
+        const pA = axis;
+        const pB = axis + 3;
+        if (pA === inwardPort || pB === inwardPort) continue;
+        const nbA = state.tiles[hexNeighbors(spot.q, spot.r)[pA]?.key ?? ''];
+        const nbB = state.tiles[hexNeighbors(spot.q, spot.r)[pB]?.key ?? ''];
+        let axScore = 0;
+        if (nbA && !nbA.buildingId) axScore += nbA.elevation >= 1 ? 3 : 1;
+        if (nbB && !nbB.buildingId) axScore += nbB.elevation >= 1 ? 3 : 1;
+        if (axScore > bestAxisScore) {
+          bestAxisScore = axScore;
+          bestAxis = axis;
+        }
+      }
+
+      spot.rails.push({
+        portA: bestAxis,
+        portB: bestAxis + 3,
+        elevA: spot.elevation,
+        elevB: spot.elevation,
+        kind: 'flat',
+        tier: 'iron',
+      });
+
       const stopId = `bld_${state.nextId++}`;
-      const dirLabels = ['East', 'NE', 'NW', 'West', 'SW', 'SE'];
       const nbIdx = nbs.findIndex((n) => n.key === spot.key);
       const dirName = dirLabels[nbIdx >= 0 ? nbIdx % 6 : 0] ?? 'Branch';
-      const platform: Building = {
+      newPlatform = {
         id: stopId,
         type: 'train_stop',
         hexKey: spot.key,
@@ -313,7 +358,7 @@ export function expandTownStationOnGrowth(
         capacity: BUILDING_SPECS.train_stop.baseCapacity + (town.level - 1) * 55,
         totalDelivered: 0,
       };
-      state.buildings[stopId] = platform;
+      state.buildings[stopId] = newPlatform;
       spot.buildingId = stopId;
       spot.resource = 'none';
       expanded = true;
@@ -322,79 +367,11 @@ export function expandTownStationOnGrowth(
         id: state.nextId++,
         type: 'milestone',
         hexKey: spot.key,
-        text: `${town.name} expanded its terminal! Added ${platform.name} with a branch spur track — build new lines!`,
+        text: `${town.name} opened ${newPlatform.name} — an independent branch platform ready for a new line!`,
         time: state.time,
       });
       if (state.events.length > 40) {
         state.events.splice(0, state.events.length - 40);
-      }
-      return platform;
-    };
-
-    // Pass 1: Add a brand-new branch spur & platform beside an empty neighbor touching an existing track
-    for (const nb of nbs) {
-      const spot = state.tiles[nb.key];
-      if (!spot || spot.elevation < 1 || spot.buildingId || spot.rails.length > 0) continue;
-
-      const spotNbs = hexNeighbors(spot.q, spot.r);
-      let junctionPort = -1;
-      let junctionTile: (typeof state.tiles)[string] | undefined;
-      for (let port = 0; port < spotNbs.length; port++) {
-        const jTile = state.tiles[spotNbs[port].key];
-        if (
-          jTile &&
-          !jTile.buildingId &&
-          jTile.rails.length > 0 &&
-          jTile.elevation === spot.elevation &&
-          jTile.key !== town.hexKey
-        ) {
-          junctionPort = port;
-          junctionTile = jTile;
-          break;
-        }
-      }
-      if (junctionPort < 0 || !junctionTile) continue;
-
-      const outPort = oppositePort(junctionPort);
-      spot.rails.push({
-        portA: junctionPort,
-        portB: outPort,
-        elevA: spot.elevation,
-        elevB: spot.elevation,
-        kind: 'flat',
-        tier: 'iron',
-      });
-
-      const entryPortOnJunction = oppositePort(junctionPort);
-      const jPortExists = junctionTile.rails.some(
-        (r) => r.portA === entryPortOnJunction || r.portB === entryPortOnJunction
-      );
-      if (!jPortExists) {
-        const baseRail = junctionTile.rails[0];
-        const connectPort = baseRail.portA !== entryPortOnJunction ? baseRail.portA : baseRail.portB;
-        junctionTile.rails.push({
-          portA: connectPort,
-          portB: entryPortOnJunction,
-          elevA: junctionTile.elevation,
-          elevB: junctionTile.elevation,
-          kind: 'flat',
-          tier: 'iron',
-        });
-      }
-
-      newPlatform = createExpandedStop(spot);
-      break;
-    }
-
-    // Pass 2 fallback: upgrade an existing flat track hex beside town into an extra branch platform
-    if (!newPlatform) {
-      for (const nb of nbs) {
-        const spot = state.tiles[nb.key];
-        if (!spot || spot.elevation < 1 || spot.buildingId || spot.rails.length !== 1 || spot.rails[0].kind !== 'flat') {
-          continue;
-        }
-        newPlatform = createExpandedStop(spot);
-        break;
       }
     }
   }
@@ -2553,24 +2530,81 @@ export function optimizeLineStopOrder(state: GameState, lineId: string): boolean
   return true;
 }
 
+function computeRailHopDistances(state: GameState, startHexKey: string): Map<string, number> {
+  const dist = new Map<string, number>();
+  const startTile = state.tiles[startHexKey];
+  if (!startTile || startTile.rails.length === 0) return dist;
+  dist.set(startHexKey, 0);
+  const queue = [startHexKey];
+  while (queue.length > 0) {
+    const curKey = queue.shift()!;
+    const curTile = state.tiles[curKey];
+    if (!curTile) continue;
+    const d = dist.get(curKey) ?? 0;
+    const nbs = hexNeighbors(curTile.q, curTile.r);
+    for (const r of curTile.rails) {
+      for (const [port, elev] of [
+        [r.portA, r.elevA],
+        [r.portB, r.elevB],
+      ] as const) {
+        const nb = nbs[port];
+        if (!nb || dist.has(nb.key)) continue;
+        const nbTile = state.tiles[nb.key];
+        if (!nbTile || nbTile.rails.length === 0) continue;
+        const inPort = oppositePort(port);
+        const connected = nbTile.rails.some(
+          (nr) => (nr.portA === inPort && nr.elevA === elev) || (nr.portB === inPort && nr.elevB === elev)
+        );
+        if (connected) {
+          dist.set(nb.key, d + 1);
+          queue.push(nb.key);
+        }
+      }
+    }
+  }
+  return dist;
+}
+
 /**
  * Returns the primary rail-connected station/hub for routes and spawning:
- * Central Railworks if it has tracks, otherwise an adjacent Train Stop / Depot (e.g. Millbrook Station),
- * falling back to any track-mounted Depot or Train Stop on the map.
+ * Central Railworks if it has tracks, otherwise an adjacent Train Stop / Depot (e.g. Millbrook Station).
+ * When `forStopHexKey` is supplied and Millbrook has multiple platforms, prefers the closest rail-connected
+ * hub platform along that corridor so new branch platforms host independent lines instead of forcing transfers.
  */
-export function getHubStopBuilding(state: GameState): Building | null {
+export function getHubStopBuilding(state: GameState, forStopHexKey?: string): Building | null {
   const rw = state.buildings[state.railworksId];
   if (rw) {
     const rwTile = state.tiles[rw.hexKey];
     if (BUILDING_SPECS[rw.type].trackMounted && rwTile && rwTile.rails.length > 0) {
       return rw;
     }
-    const adjHub = getAdjacentBuildings(state, rw.hexKey).find(
-      (b) =>
-        (b.type === 'train_stop' || b.type === 'depot' || b.type === 'railworks') &&
-        (state.tiles[b.hexKey]?.rails.length ?? 0) > 0
-    );
-    if (adjHub) return adjHub;
+    const orderNum = (b: Building) => {
+      const m = b.id.match(/(\d+)$/);
+      return m ? Number(m[1]) : 999999;
+    };
+    const adjHubs = getAdjacentBuildings(state, rw.hexKey)
+      .filter(
+        (b) =>
+          (b.type === 'train_stop' || b.type === 'depot' || b.type === 'railworks') &&
+          (state.tiles[b.hexKey]?.rails.length ?? 0) > 0
+      )
+      .sort((a, b) => orderNum(a) - orderNum(b));
+
+    if (adjHubs.length > 0) {
+      if (forStopHexKey && adjHubs.length > 1) {
+        const hops = computeRailHopDistances(state, forStopHexKey);
+        const reachable = adjHubs
+          .filter((h) => hops.has(h.hexKey))
+          .sort((a, b) => {
+            const diff = (hops.get(a.hexKey) ?? Infinity) - (hops.get(b.hexKey) ?? Infinity);
+            return diff !== 0 ? diff : orderNum(a) - orderNum(b);
+          });
+        if (reachable.length > 0) {
+          return reachable[0];
+        }
+      }
+      return adjHubs[0];
+    }
   }
   const anyDepot = Object.values(state.buildings).find(
     (b) => b.type === 'depot' && (state.tiles[b.hexKey]?.rails.length ?? 0) > 0

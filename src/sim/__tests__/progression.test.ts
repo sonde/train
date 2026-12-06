@@ -5,11 +5,12 @@ import {
   createTrainLine,
   evaluateTownIndustrialization,
   getAdjacentBuildings,
+  getHubStopBuilding,
   placeBuilding,
   tickBuildingsProduction,
 } from '../economy';
 import { evaluateGuide } from '../guide';
-import { hexDistance } from '../hex';
+import { hexDistance, hexNeighbors } from '../hex';
 import { HISTORICAL_ERAS } from '../history';
 import { buildSignalBlocks } from '../signaling';
 import { SimulationRunner } from '../simulation';
@@ -34,14 +35,14 @@ describe('Station Auto-Expansion, Science/Economy Timeline & New Mechanics', () 
     expect(guide.chapters.length).toBe(7);
   });
 
-  it('automatically upgrades existing station and adds a connected branch platform spur when Millbrook grows', () => {
+  it('automatically upgrades existing station and adds an independent branch platform when Millbrook grows', () => {
     const state = createNewGame(4207);
     const millbrook = state.buildings[state.railworksId]!;
     state.cash = 2000;
     millbrook.storage.iron = 100;
     millbrook.storage.timber = 100;
 
-    // Build starter station & extend mainline east so branch platform can fork off an adjacent rail hex
+    // Build starter station & extend mainline east
     const st = buildFirstStationBeside(state, millbrook.hexKey).building!;
     expect(st.level).toBe(1);
     commitTrackPlan(state, planTrackPath(state, st.hexKey, '2,-1'));
@@ -60,8 +61,22 @@ describe('Station Auto-Expansion, Science/Economy Timeline & New Mechanics', () 
     expect(stopsAfter.length).toBe(2);
     const newPlatform = stopsAfter.find((b) => b.id !== st.id)!;
     expect(newPlatform.level).toBe(2);
-    // New platform's spur track is automatically connected to the railway network!
     expect(getRailworksConnectedHexes(state).has(newPlatform.hexKey)).toBe(true);
+
+    // Default hub remains the original Millbrook Station
+    expect(getHubStopBuilding(state)?.id).toBe(st.id);
+    // Destinations on the original mainline still pair with original Millbrook Station
+    expect(getHubStopBuilding(state, '2,-1')?.id).toBe(st.id);
+
+    // Extending outward from the new platform pairs new destinations directly with the new platform!
+    const platTile = state.tiles[newPlatform.hexKey]!;
+    const outPort = platTile.rails[0].portA;
+    const outNb = hexNeighbors(platTile.q, platTile.r)[outPort]!;
+    const outNbTile = state.tiles[outNb.key];
+    if (outNbTile && !outNbTile.buildingId && outNbTile.elevation >= 1) {
+      expect(commitTrackPlan(state, planTrackPath(state, newPlatform.hexKey, outNbTile.key)).ok).toBe(true);
+      expect(getHubStopBuilding(state, outNbTile.key)?.id).toBe(newPlatform.id);
+    }
   });
 
   it('splits long corridors when a Semaphore Signal Box is placed on flat track', () => {
