@@ -9,6 +9,7 @@ export type GuideActionKind =
   | 'focus'
   | 'city_view'
   | 'track'
+  | 'steel_rail'
   | 'fleet_flatbed'
   | 'fleet'
   | 'lines'
@@ -16,6 +17,9 @@ export type GuideActionKind =
   | 'build_coal_mine'
   | 'build_iron_mine'
   | 'build_lumber_camp'
+  | 'build_signal_box'
+  | 'build_cattle_ranch'
+  | 'build_ski_resort'
   | 'build_smelter'
   | 'build_rolling_mill'
   | 'build_machine_works'
@@ -29,7 +33,7 @@ export interface GuideStep {
   done: boolean;
   focusHexKey?: string;
   frameHexKeys?: string[];
-  highlightTool?: 'track' | 'build' | 'lines' | 'workshop' | 'city';
+  highlightTool?: 'track' | 'build' | 'lines' | 'workshop' | 'city' | 'steel';
   highlightBuildType?: BuildingType;
   requiredCost?: ResourceCost;
   actionKind: GuideActionKind;
@@ -69,6 +73,20 @@ export const STEP_REWARDS: Record<string, { cash: number; iron?: number; timber?
   ch2_unveil_1825: { cash: 90, iron: 8, timber: 8, label: 'Locomotion Era Bonus' },
   ch3_unveil_1829: { cash: 100, iron: 8, timber: 8, coal: 6, label: 'Rainhill Trials Bonus' },
   ch3_second_train: { cash: 95, label: 'Second Locomotive Grant' },
+  ch4_bridge: { cash: 90, timber: 10, label: 'River Bridge Engineering Grant' },
+  ch4_village_stop: { cash: 110, iron: 6, label: 'Regional Village Charter' },
+  ch4_passenger_line: { cash: 130, coal: 6, label: 'Passenger Coach Franchise' },
+  ch4_unveil_1845: { cash: 140, iron: 10, timber: 10, label: 'Branch Steam Grant' },
+  ch5_signal_box: { cash: 85, iron: 6, label: 'Semaphore Signal Bonus' },
+  ch5_cattle_ranch: { cash: 95, timber: 8, label: 'Pasture Ranch Permit' },
+  ch5_cattle_train: { cash: 145, label: 'Livestock Express Charter' },
+  ch5_unveil_1855: { cash: 160, iron: 12, timber: 12, label: 'Trunk Line Grant' },
+  ch6_ramp: { cash: 120, timber: 12, label: 'Grade Climbing Grant' },
+  ch6_tunnel: { cash: 180, iron: 12, coal: 8, label: 'Mountain Tunnel Award' },
+  ch6_ski_express: { cash: 220, label: 'Alpine Ski Express Charter' },
+  ch6_unveil_1880: { cash: 220, iron: 14, coal: 10, label: 'Bessemer Steel Grant' },
+  ch7_steel_rails: { cash: 200, iron: 14, label: 'Steel Trunkline Bonus' },
+  ch7_metropolis: { cash: 300, label: 'Metropolitan Civic Grant' },
 };
 
 function findNearestDepositHex(state: GameState, resource: 'iron' | 'forest' | 'coal'): string | undefined {
@@ -109,7 +127,7 @@ function isDepositServedByRunningLine(
   state: GameState,
   rwHexes: Set<string>,
   linesWithTrains: Set<string>,
-  extractorType: 'coal_mine' | 'iron_mine' | 'lumber_camp'
+  extractorType: 'coal_mine' | 'iron_mine' | 'lumber_camp' | 'cattle_ranch'
 ): boolean {
   for (const bld of Object.values(state.buildings)) {
     if (bld.type !== extractorType) continue;
@@ -437,6 +455,234 @@ export function evaluateGuide(state: GameState): GuideSnapshot {
     },
   ];
 
+  // --- Chapter 4: River Bridges, Nearest Village & Passenger Express ---
+  const allTiles = Object.values(state.tiles);
+  const hasBridge = allTiles.some((t) => t.rails.some((r) => r.kind === 'bridge'));
+  const nearestRiver = allTiles
+    .filter((t) => t.elevation === 0 && !t.buildingId)
+    .sort((a, b) => hexDistance(0, 0, a.q, a.r) - hexDistance(0, 0, b.q, b.r))[0];
+
+  const otherTowns = allBuildings
+    .filter((b) => b.type === 'town' && b.id !== state.railworksId)
+    .sort((a, b) => {
+      const ta = state.tiles[a.hexKey];
+      const tb = state.tiles[b.hexKey];
+      return (ta ? hexDistance(0, 0, ta.q, ta.r) : 99) - (tb ? hexDistance(0, 0, tb.q, tb.r) : 99);
+    });
+  const closestVillage = otherTowns[0];
+  const villageStopDone = otherTowns.some((town) =>
+    getAdjacentBuildings(state, town.hexKey).some((b) => b.type === 'train_stop' && rwHexes.has(b.hexKey))
+  );
+  const hasPassengerExpress = allTrains.some((t) => {
+    if (!t.lineId || !t.wagons.some((w) => w.type === 'coach')) return false;
+    const line = state.lines[t.lineId];
+    if (!line || line.stops.length < 2 || !diagnoseLineConnectivity(state, line).ok) return false;
+    const townStopCount = line.stops.filter((s) =>
+      getAdjacentBuildings(state, s.hexKey).some((b) => b.type === 'town' || b.type === 'ski_resort')
+    ).length;
+    return townStopCount >= 2;
+  });
+
+  const ch4Steps: GuideStep[] = [
+    {
+      id: 'ch4_bridge',
+      label: 'Build a Timber/Iron Bridge across a River hex',
+      done: hasBridge,
+      focusHexKey: nearestRiver?.key ?? hubStopHex,
+      frameHexKeys: nearestRiver ? [hubStopHex, nearestRiver.key] : undefined,
+      highlightTool: 'track',
+      requiredCost: RAIL_COSTS.bridge,
+      actionKind: 'track',
+      actionLabel: 'Lay Bridge',
+    },
+    {
+      id: 'ch4_village_stop',
+      label: `Connect track & build Station at ${closestVillage?.name ?? 'nearest Village'}`,
+      done: villageStopDone,
+      focusHexKey: closestVillage?.hexKey,
+      frameHexKeys: closestVillage ? [hubStopHex, closestVillage.hexKey] : undefined,
+      highlightTool: 'track',
+      actionKind: 'focus',
+      actionLabel: closestVillage ? `Go ${closestVillage.name}` : 'Find Village',
+    },
+    {
+      id: 'ch4_passenger_line',
+      label: 'Run a Passenger Coach Express linking 2 Towns',
+      done: hasPassengerExpress,
+      focusHexKey: closestVillage?.hexKey ?? hubStopHex,
+      highlightTool: 'workshop',
+      actionKind: 'fleet',
+      actionLabel: 'Passenger Express',
+    },
+    {
+      id: 'ch4_unveil_1845',
+      label: 'Hold 1845 Branch Steam Unveiling (unlocks Signals & Cattle Cars)',
+      done: eraIdx >= 3,
+      focusHexKey: millbrook?.hexKey,
+      actionKind: 'trigger_unveiling',
+      actionLabel: 'Grand Unveiling',
+    },
+  ];
+
+  // --- Chapter 5: Semaphore Signals & Cattle Transport ---
+  const signalBoxes = allBuildings.filter((b) => b.type === 'signal_box');
+  const cattleRanches = allBuildings.filter((b) => b.type === 'cattle_ranch');
+  const openPastureHex = allTiles
+    .filter((t) => t.elevation === 1 && t.resource === 'none' && !t.buildingId && t.rails.length === 0 && hexDistance(0, 0, t.q, t.r) >= 2)
+    .sort((a, b) => {
+      const aAdjTrack = hexNeighbors(a.q, a.r).some((nb) => rwHexes.has(nb.key)) ? 0 : 1;
+      const bAdjTrack = hexNeighbors(b.q, b.r).some((nb) => rwHexes.has(nb.key)) ? 0 : 1;
+      if (aAdjTrack !== bAdjTrack) return aAdjTrack - bAdjTrack;
+      return hexDistance(0, 0, a.q, a.r) - hexDistance(0, 0, b.q, b.r);
+    })[0];
+  const openTrackHex = allTiles.find(
+    (t) => t.rails.length === 1 && t.rails[0].kind === 'flat' && !t.buildingId && rwHexes.has(t.key)
+  );
+  const cattleServed =
+    isDepositServedByRunningLine(state, rwHexes, linesWithTrains, 'cattle_ranch') ||
+    allTrains.some((t) => t.lineId && t.wagons.some((w) => w.type === 'livestock'));
+
+  const ch5Steps: GuideStep[] = [
+    {
+      id: 'ch5_signal_box',
+      label: 'Place a Semaphore Signal Box on a flat mainline track',
+      done: signalBoxes.length >= 1,
+      focusHexKey: openTrackHex?.key ?? hubStopHex,
+      highlightTool: 'build',
+      highlightBuildType: 'signal_box',
+      requiredCost: BUILDING_SPECS.signal_box.cost,
+      actionKind: 'build_signal_box',
+      actionLabel: 'Build Signal Box',
+    },
+    {
+      id: 'ch5_cattle_ranch',
+      label: 'Build a Cattle Ranch on green pasture beside a Station',
+      done: cattleRanches.length >= 1,
+      focusHexKey: cattleRanches[0]?.hexKey ?? openPastureHex?.key,
+      highlightTool: 'build',
+      highlightBuildType: 'cattle_ranch',
+      requiredCost: BUILDING_SPECS.cattle_ranch.cost,
+      actionKind: 'build_cattle_ranch',
+      actionLabel: 'Build Ranch',
+    },
+    {
+      id: 'ch5_cattle_train',
+      label: 'Haul Livestock to Town using Cattle Cars',
+      done: cattleServed,
+      focusHexKey: cattleRanches[0]?.hexKey ?? openPastureHex?.key,
+      highlightTool: 'workshop',
+      actionKind: 'fleet',
+      actionLabel: 'Cattle Train',
+    },
+    {
+      id: 'ch5_unveil_1855',
+      label: 'Hold 1855 Trunk Lines Unveiling (unlocks Tunnels & Ski Express)',
+      done: eraIdx >= 4,
+      focusHexKey: millbrook?.hexKey,
+      actionKind: 'trigger_unveiling',
+      actionLabel: 'Grand Unveiling',
+    },
+  ];
+
+  // --- Chapter 6: Mountain Ramps, Rock Tunnels & Alpine Ski Express ---
+  const hasRamp = allTiles.some((t) => t.rails.some((r) => r.kind === 'ramp'));
+  const hasTunnel = allTiles.some((t) => t.rails.some((r) => r.kind === 'tunnel'));
+  const skiResort = allBuildings.find((b) => b.type === 'ski_resort');
+  const nearestHill = allTiles
+    .filter((t) => t.elevation === 2 && !t.buildingId)
+    .sort((a, b) => hexDistance(0, 0, a.q, a.r) - hexDistance(0, 0, b.q, b.r))[0];
+  const nearestPeak = allTiles
+    .filter((t) => t.elevation === 3 && !t.buildingId)
+    .sort((a, b) => hexDistance(0, 0, a.q, a.r) - hexDistance(0, 0, b.q, b.r))[0];
+  const skiConnectedAndServed = Boolean(
+    skiResort &&
+      (skiResort.totalDelivered > 0 ||
+        getAdjacentBuildings(state, skiResort.hexKey).some(
+          (stop) =>
+            stop.type === 'train_stop' &&
+            rwHexes.has(stop.hexKey) &&
+            allLines.some(
+              (l) =>
+                linesWithTrains.has(l.id) &&
+                l.stops.some((s) => s.buildingId === stop.id) &&
+                diagnoseLineConnectivity(state, l).ok
+            )
+        ))
+  );
+
+  const ch6Steps: GuideStep[] = [
+    {
+      id: 'ch6_ramp',
+      label: 'Construct a Mountain Ramp climbing to higher elevation',
+      done: hasRamp,
+      focusHexKey: nearestHill?.key ?? skiResort?.hexKey,
+      frameHexKeys: nearestHill ? [hubStopHex, nearestHill.key] : undefined,
+      highlightTool: 'track',
+      requiredCost: RAIL_COSTS.ramp,
+      actionKind: 'track',
+      actionLabel: 'Lay Ramp',
+    },
+    {
+      id: 'ch6_tunnel',
+      label: 'Bore a Mountain Tunnel through Elevation 3 high ground',
+      done: hasTunnel,
+      focusHexKey: nearestPeak?.key ?? skiResort?.hexKey,
+      highlightTool: 'track',
+      requiredCost: RAIL_COSTS.tunnel,
+      actionKind: 'track',
+      actionLabel: 'Bore Tunnel',
+    },
+    {
+      id: 'ch6_ski_express',
+      label: `Run a Passenger Express to ${skiResort?.name ?? 'Frostpeak Ski Slopes'}`,
+      done: skiConnectedAndServed,
+      focusHexKey: skiResort?.hexKey ?? nearestPeak?.key,
+      frameHexKeys: skiResort ? [hubStopHex, skiResort.hexKey] : undefined,
+      highlightTool: 'track',
+      actionKind: 'focus',
+      actionLabel: 'Ski Slopes',
+    },
+    {
+      id: 'ch6_unveil_1880',
+      label: 'Hold 1880 Bessemer Steel Unveiling (unlocks Steel Rails & 2-8-0)',
+      done: eraIdx >= 5,
+      focusHexKey: millbrook?.hexKey,
+      actionKind: 'trigger_unveiling',
+      actionLabel: 'Grand Unveiling',
+    },
+  ];
+
+  // --- Chapter 7: Bessemer Steel Rails & 1901 Metropolis Express ---
+  const steelCount = allTiles.filter((t) => t.rails.some((r) => r.tier === 'steel')).length;
+  const ch7Steps: GuideStep[] = [
+    {
+      id: 'ch7_steel_rails',
+      label: `Upgrade 5+ main tracks to Steel Rails (${Math.min(5, steelCount)}/5)`,
+      done: steelCount >= 5,
+      focusHexKey: hubStopHex,
+      highlightTool: 'steel',
+      actionKind: 'steel_rail',
+      actionLabel: 'Steel Rails (3)',
+    },
+    {
+      id: 'ch7_metropolis',
+      label: `Grow Millbrook into a Lv 4 Railway Metropolis (Lv ${maxTownLv}/4)`,
+      done: maxTownLv >= 4,
+      focusHexKey: millbrook?.hexKey,
+      highlightTool: 'city',
+      actionKind: 'city_view',
+      actionLabel: 'City View',
+    },
+    {
+      id: 'ch7_unveil_1901',
+      label: 'Unveil 1901 Pacific Express & put a 4-6-2 Pacific on the rails',
+      done: eraIdx >= 6 && allTrains.some((t) => t.locoType === 'pacific_462'),
+      focusHexKey: millbrook?.hexKey,
+      actionKind: eraIdx >= 6 ? 'fleet' : 'trigger_unveiling',
+      actionLabel: eraIdx >= 6 ? 'Build Pacific' : 'Grand Unveiling',
+    },
+  ];
+
   const rawChapters: Array<Omit<GuideChapter, 'completed'>> = [
     {
       index: 0,
@@ -447,7 +693,7 @@ export function evaluateGuide(state: GameState): GuideSnapshot {
     {
       index: 1,
       title: 'Ore, Wood & Growing Millbrook',
-      subtitle: 'Connect Ore & Wood mines, then grow Millbrook to Lv 2',
+      subtitle: 'Connect Ore & Wood mines, then grow Millbrook to Lv 2 (auto-expands Station!)',
       steps: ch2Steps,
     },
     {
@@ -455,6 +701,30 @@ export function evaluateGuide(state: GameState): GuideSnapshot {
       title: 'Steam Eras & Expanding Fleet',
       subtitle: 'Unveil new locomotives and build your 2nd & 3rd trains',
       steps: ch3Steps,
+    },
+    {
+      index: 3,
+      title: 'Bridges, Villages & Coaches',
+      subtitle: 'Cross the river, reach the closest village & run Passenger Express',
+      steps: ch4Steps,
+    },
+    {
+      index: 4,
+      title: 'Signals & Cattle Transport',
+      subtitle: 'Install Semaphore Signals & haul Livestock into hungry Towns',
+      steps: ch5Steps,
+    },
+    {
+      index: 5,
+      title: 'Ramps, Tunnels & Ski Express',
+      subtitle: 'Climb foothills, bore rock tunnels & connect Frostpeak Ski Slopes',
+      steps: ch6Steps,
+    },
+    {
+      index: 6,
+      title: 'Bessemer Steel & Metropolis',
+      subtitle: 'Lay Steel Rails and crown the network with a 1901 Pacific Express',
+      steps: ch7Steps,
     },
   ];
 

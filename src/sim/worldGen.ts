@@ -55,7 +55,7 @@ function fbm(x: number, y: number, seed: number): number {
 }
 
 export function emptyStorage(): Record<CargoType, number> {
-  return { coal: 0, iron: 0, timber: 0, water: 0, ingots: 0, plates: 0, parts: 0, passengers: 0 };
+  return { coal: 0, iron: 0, timber: 0, water: 0, ingots: 0, plates: 0, parts: 0, passengers: 0, livestock: 0 };
 }
 
 export function createInitialMilestones(): Milestone[] {
@@ -301,7 +301,7 @@ export function createNewGame(seed = 4207): GameState {
     hexKey: '0,0',
     name: 'Millbrook',
     level: 1,
-    storage: { coal: 60, iron: 60, timber: 60, water: 120, ingots: 0, plates: 0, parts: 0, passengers: 12 },
+    storage: { coal: 60, iron: 60, timber: 60, water: 120, ingots: 0, plates: 0, parts: 0, passengers: 12, livestock: 0 },
     capacity: 400,
     totalDelivered: 0,
   };
@@ -382,6 +382,41 @@ export function createNewGame(seed = 4207): GameState {
   };
 
   placeTownExactOrNear('Oakhaven', 7, -7, 1);
+
+  // Place iconic Alpine Ski Resort on nearest snowy peak (Elevation 3)
+  let skiPeak: HexTile | null = null;
+  let skiDist = Infinity;
+  for (const tile of Object.values(tiles)) {
+    if (tile.elevation !== 3 || tile.buildingId || tile.rails.length > 0) continue;
+    const d = hexDistance(0, 0, tile.q, tile.r);
+    if (d >= 6 && d < skiDist) {
+      skiDist = d;
+      skiPeak = tile;
+    }
+  }
+  if (!skiPeak) {
+    // Guarantee at least one crisp alpine peak near (8, -2) if procedural elevation rolled flat
+    const fallbackPeak = tiles[hexKey(8, -2)];
+    if (fallbackPeak && !fallbackPeak.buildingId && fallbackPeak.rails.length === 0) {
+      fallbackPeak.elevation = 3;
+      skiPeak = fallbackPeak;
+    }
+  }
+  if (skiPeak) {
+    skiPeak.resource = 'none';
+    const skiId = genId('bld');
+    buildings[skiId] = {
+      id: skiId,
+      type: 'ski_resort',
+      hexKey: skiPeak.key,
+      name: 'Frostpeak Ski Slopes',
+      level: 1,
+      storage: { ...emptyStorage(), passengers: 14 },
+      capacity: 120,
+      totalDelivered: 0,
+    };
+    skiPeak.buildingId = skiId;
+  }
 
   const pendingVillages: PendingVillage[] = [
     { name: 'Cinderford', targetQ: -9, targetR: -5, preferredElev: 2 },

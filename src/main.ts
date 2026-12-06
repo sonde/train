@@ -179,29 +179,16 @@ function startTrainRollout(trainId: string): void {
   if (!train) return;
   rolloutShowcase.stop();
   sceneMgr.cameraCtrl.endShowcase();
-  const assignedLineId = train.lineId;
   if (hud.activeCityTownId) hud.setCityView(null);
   if (hud.activeDrawer === 'fleet' || hud.activeDrawer === 'workshop' || hud.activeDrawer === 'lines') {
     hud.toggleDrawer('none');
   }
-  focusHexInSafeArea(train.lastHexKey, true);
-  hud.showRolloutBanner(
-    train,
-    () => {
-      hud.showRolloutBanner(null);
-      sceneMgr.cameraCtrl.followTrainCloseUp(train.id);
-    },
-    () => {
-      hud.showRolloutBanner(null);
-      sceneMgr.cameraCtrl.followTrainId = null;
-      if (assignedLineId) {
-        const l = state.lines[assignedLineId];
-        if (l && l.stops.length > 0) {
-          frameHexKeys(l.stops.map((s) => s.hexKey), 0.34, 0.56);
-        }
-      }
-    }
-  );
+  const assignedLine = train.lineId ? state.lines[train.lineId] : undefined;
+  if (assignedLine && assignedLine.stops.length >= 2) {
+    frameHexKeys(assignedLine.stops.map((s) => s.hexKey), 0.34, 0.56);
+  } else {
+    focusHexInSafeArea(train.lastHexKey, true);
+  }
 }
 
 function isReshapableRailHex(hexKey: string | null): boolean {

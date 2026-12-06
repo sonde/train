@@ -434,7 +434,7 @@ describe('simulation', () => {
       hexKey: '-2,0',
       name: 'Westbrook',
       level: 1,
-      storage: { coal: 0, iron: 0, timber: 0, water: 0, ingots: 0, plates: 0, parts: 0, passengers: 20 },
+      storage: { coal: 0, iron: 0, timber: 0, water: 0, ingots: 0, plates: 0, parts: 0, passengers: 20, livestock: 0 },
       capacity: 150,
       totalDelivered: 0,
     };

@@ -7,7 +7,7 @@ describe('worldGen', () => {
     const r1 = mulberry32(12345);
     const r2 = mulberry32(12345);
     expect([r1(), r1(), r1()]).toEqual([r2(), r2(), r2()]);
-    expect(emptyStorage()).toEqual({ coal: 0, iron: 0, timber: 0, water: 0, ingots: 0, plates: 0, parts: 0, passengers: 0 });
+    expect(emptyStorage()).toEqual({ coal: 0, iron: 0, timber: 0, water: 0, ingots: 0, plates: 0, parts: 0, passengers: 0, livestock: 0 });
   });
 
   it('creates initial milestones with progressive targets and unlocks', () => {

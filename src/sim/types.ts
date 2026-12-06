@@ -1,4 +1,4 @@
-export type CargoType = 'coal' | 'iron' | 'timber' | 'water' | 'ingots' | 'plates' | 'parts' | 'passengers';
+export type CargoType = 'coal' | 'iron' | 'timber' | 'water' | 'ingots' | 'plates' | 'parts' | 'passengers' | 'livestock';
 
 export type Elevation = 0 | 1 | 2 | 3;
 
@@ -13,6 +13,9 @@ export type BuildingType =
   | 'train_stop'
   | 'coaling_tower'
   | 'water_tower'
+  | 'signal_box'
+  | 'cattle_ranch'
+  | 'ski_resort'
   | 'depot'
   | 'storage_yard'
   | 'smelter'
@@ -29,7 +32,7 @@ export type LocoType =
   | 'freight_280'
   | 'pacific_462';
 
-export type WagonType = 'hopper' | 'flatbed' | 'coach' | 'boxcar' | 'tanker';
+export type WagonType = 'hopper' | 'flatbed' | 'coach' | 'livestock' | 'boxcar' | 'tanker';
 
 export type RailTier = 'iron' | 'steel';
 
@@ -457,6 +460,15 @@ export const WAGON_SPECS: Record<
     capacity: 30,
     allowedCargo: ['water'],
   },
+  livestock: {
+    label: 'Cattle Car (Livestock)',
+    requiredTownLevel: 1,
+    requiredEraIndex: 3,
+    cost: { cash: 55, iron: 2, timber: 6, coal: 1 },
+    emptyMass: 5,
+    capacity: 18,
+    allowedCargo: ['livestock'],
+  },
 };
 
 export const BUILDING_SPECS: Record<
@@ -467,6 +479,7 @@ export const BUILDING_SPECS: Record<
     trackMounted: boolean;
     baseCapacity: number;
     requiredTownLevel?: 1 | 2 | 3 | 4;
+    requiredEraIndex?: number;
     description: string;
   }
 > = {
@@ -525,6 +538,30 @@ export const BUILDING_SPECS: Record<
     trackMounted: true,
     baseCapacity: 120,
     description: 'Refuels passing engines with Water. Refill highland towers with Water Tankers!',
+  },
+  signal_box: {
+    label: 'Signal Box',
+    cost: { cash: 45, iron: 3, timber: 4 },
+    trackMounted: true,
+    baseCapacity: 0,
+    requiredEraIndex: 3,
+    description: 'Mechanical Semaphore Signal Box. Splits long single-track corridors into shorter blocks so multiple trains flow smoothly.',
+  },
+  cattle_ranch: {
+    label: 'Cattle Ranch',
+    cost: { cash: 95, iron: 2, timber: 8 },
+    trackMounted: false,
+    baseCapacity: 80,
+    requiredEraIndex: 3,
+    description: 'Raises Cattle on open green pasture (Elevation 1). Haul Livestock to Towns in Cattle Cars for rich cash & fast city growth.',
+  },
+  ski_resort: {
+    label: 'Alpine Ski Resort',
+    cost: { cash: 180, iron: 6, timber: 14, coal: 4 },
+    trackMounted: false,
+    baseCapacity: 120,
+    requiredEraIndex: 4,
+    description: 'Highland snow-peak resort (Elevation 3). Delivers lucrative round-trip Alpine Passenger Express fares!',
   },
   depot: {
     label: 'Engine Yard & Stalls',

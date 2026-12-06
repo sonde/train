@@ -1,5 +1,5 @@
 import { hexDistance, hexNeighbors, oppositePort } from './hex';
-import { getLocoEraIndex, isLocoUnlockedByHistory } from './history';
+import { HISTORICAL_ERAS, getLocoEraIndex, isLocoUnlockedByHistory } from './history';
 import {
   canAffordCost,
   getIndustrialPoolBuildings,
@@ -272,6 +272,136 @@ export function getTownNextTierRequirements(
   return { nextLevel: 4, checks, allMet: checks.every((c) => c.met) };
 }
 
+export function expandTownStationOnGrowth(
+  state: GameState,
+  town: Building
+): { expanded: boolean; upgradedStop?: Building; newPlatform?: Building } {
+  if (town.type !== 'town') return { expanded: false };
+  const townTile = state.tiles[town.hexKey];
+  if (!townTile) return { expanded: false };
+
+  const adjStops = getAdjacentBuildings(state, town.hexKey).filter((b) => b.type === 'train_stop');
+  if (adjStops.length === 0) return { expanded: false };
+
+  let expanded = false;
+  let upgradedStop: Building | undefined;
+  for (const st of adjStops) {
+    if (st.level < town.level) {
+      st.level = town.level;
+      st.capacity = BUILDING_SPECS.train_stop.baseCapacity + (st.level - 1) * 55;
+      upgradedStop = st;
+      expanded = true;
+    }
+  }
+
+  let newPlatform: Building | undefined;
+  const targetPlatforms = Math.min(3, town.level);
+  if (adjStops.length < targetPlatforms) {
+    const nbs = hexNeighbors(townTile.q, townTile.r);
+    const createExpandedStop = (spot: (typeof state.tiles)[string]): Building => {
+      const stopId = `bld_${state.nextId++}`;
+      const dirLabels = ['East', 'NE', 'NW', 'West', 'SW', 'SE'];
+      const nbIdx = nbs.findIndex((n) => n.key === spot.key);
+      const dirName = dirLabels[nbIdx >= 0 ? nbIdx % 6 : 0] ?? 'Branch';
+      const platform: Building = {
+        id: stopId,
+        type: 'train_stop',
+        hexKey: spot.key,
+        name: `${town.name} ${dirName} Platform`,
+        level: town.level,
+        storage: emptyStorage(),
+        capacity: BUILDING_SPECS.train_stop.baseCapacity + (town.level - 1) * 55,
+        totalDelivered: 0,
+      };
+      state.buildings[stopId] = platform;
+      spot.buildingId = stopId;
+      spot.resource = 'none';
+      expanded = true;
+
+      state.events.push({
+        id: state.nextId++,
+        type: 'milestone',
+        hexKey: spot.key,
+        text: `${town.name} expanded its terminal! Added ${platform.name} with a branch spur track — build new lines!`,
+        time: state.time,
+      });
+      if (state.events.length > 40) {
+        state.events.splice(0, state.events.length - 40);
+      }
+      return platform;
+    };
+
+    // Pass 1: Add a brand-new branch spur & platform beside an empty neighbor touching an existing track
+    for (const nb of nbs) {
+      const spot = state.tiles[nb.key];
+      if (!spot || spot.elevation < 1 || spot.buildingId || spot.rails.length > 0) continue;
+
+      const spotNbs = hexNeighbors(spot.q, spot.r);
+      let junctionPort = -1;
+      let junctionTile: (typeof state.tiles)[string] | undefined;
+      for (let port = 0; port < spotNbs.length; port++) {
+        const jTile = state.tiles[spotNbs[port].key];
+        if (
+          jTile &&
+          !jTile.buildingId &&
+          jTile.rails.length > 0 &&
+          jTile.elevation === spot.elevation &&
+          jTile.key !== town.hexKey
+        ) {
+          junctionPort = port;
+          junctionTile = jTile;
+          break;
+        }
+      }
+      if (junctionPort < 0 || !junctionTile) continue;
+
+      const outPort = oppositePort(junctionPort);
+      spot.rails.push({
+        portA: junctionPort,
+        portB: outPort,
+        elevA: spot.elevation,
+        elevB: spot.elevation,
+        kind: 'flat',
+        tier: 'iron',
+      });
+
+      const entryPortOnJunction = oppositePort(junctionPort);
+      const jPortExists = junctionTile.rails.some(
+        (r) => r.portA === entryPortOnJunction || r.portB === entryPortOnJunction
+      );
+      if (!jPortExists) {
+        const baseRail = junctionTile.rails[0];
+        const connectPort = baseRail.portA !== entryPortOnJunction ? baseRail.portA : baseRail.portB;
+        junctionTile.rails.push({
+          portA: connectPort,
+          portB: entryPortOnJunction,
+          elevA: junctionTile.elevation,
+          elevB: junctionTile.elevation,
+          kind: 'flat',
+          tier: 'iron',
+        });
+      }
+
+      newPlatform = createExpandedStop(spot);
+      break;
+    }
+
+    // Pass 2 fallback: upgrade an existing flat track hex beside town into an extra branch platform
+    if (!newPlatform) {
+      for (const nb of nbs) {
+        const spot = state.tiles[nb.key];
+        if (!spot || spot.elevation < 1 || spot.buildingId || spot.rails.length !== 1 || spot.rails[0].kind !== 'flat') {
+          continue;
+        }
+        newPlatform = createExpandedStop(spot);
+        break;
+      }
+    }
+  }
+
+  return { expanded, upgradedStop, newPlatform };
+}
+
 export function evaluateTownIndustrialization(state: GameState, town: Building): boolean {
   let promoted = false;
   while (town.type === 'town' && town.level < 4) {
@@ -290,6 +420,7 @@ export function evaluateTownIndustrialization(state: GameState, town: Building):
     if (state.events.length > 40) {
       state.events.splice(0, state.events.length - 40);
     }
+    expandTownStationOnGrowth(state, town);
   }
   return promoted;
 }
@@ -386,6 +517,13 @@ export function canPlaceBuilding(
   }
 
   const spec = BUILDING_SPECS[type];
+  if (spec.requiredEraIndex !== undefined && (state.currentEraIndex ?? 0) < spec.requiredEraIndex) {
+    const reqEra = HISTORICAL_ERAS[spec.requiredEraIndex];
+    return {
+      ok: false,
+      reason: `Unlocks in ${reqEra?.year ?? 1845} (${reqEra?.title ?? 'Future Era'})`,
+    };
+  }
   if (spec.requiredTownLevel && getHighestTownLevel(state) < spec.requiredTownLevel) {
     return {
       ok: false,
@@ -416,6 +554,12 @@ export function canPlaceBuilding(
     if (type === 'lumber_camp' && tile.resource !== 'forest') {
       return { ok: false, reason: 'Must place on a Forest hex' };
     }
+    if (type === 'cattle_ranch' && (tile.elevation !== 1 || tile.resource !== 'none')) {
+      return { ok: false, reason: 'Cattle Ranch must be placed on open green pasture (Elevation 1)' };
+    }
+    if (type === 'ski_resort' && tile.elevation !== 3) {
+      return { ok: false, reason: 'Alpine Ski Resort must be built on a snowy mountain peak (Elevation 3)' };
+    }
     if (type === 'water_pump' && !isAdjacentToWater(state, hexKeyStr)) {
       return { ok: false, reason: 'Water Pump must be adjacent to a river/water hex' };
     }
@@ -434,7 +578,13 @@ function defaultBuildingName(state: GameState, type: BuildingType, hexKeyStr: st
     if (nearTown) return `${nearTown.name} Station`;
     const anchor =
       adjBlds.find(
-        (b) => b.type === 'iron_mine' || b.type === 'coal_mine' || b.type === 'lumber_camp' || b.type === 'water_pump'
+        (b) =>
+          b.type === 'iron_mine' ||
+          b.type === 'coal_mine' ||
+          b.type === 'lumber_camp' ||
+          b.type === 'water_pump' ||
+          b.type === 'cattle_ranch' ||
+          b.type === 'ski_resort'
       ) ??
       adjBlds.find((b) => b.type === 'smelter' || b.type === 'rolling_mill' || b.type === 'machine_works') ??
       adjBlds.find((b) => b.type === 'storage_yard');
@@ -1770,6 +1920,12 @@ export function tickBuildingsProduction(state: GameState, dt: number): void {
           }
         }
       }
+    } else if (bld.type === 'cattle_ranch') {
+      const rate = 1.1 * (1 + (bld.level - 1) * 0.45) * rateMult;
+      bld.storage.livestock = Math.min(bld.capacity, (bld.storage.livestock ?? 0) + rate * dt);
+    } else if (bld.type === 'ski_resort') {
+      const paxCap = bld.capacity;
+      bld.storage.passengers = Math.min(paxCap, (bld.storage.passengers ?? 0) + 1.2 * bld.level * dt);
     } else if (bld.type === 'town') {
       const paxCap = 30 * bld.level;
       bld.storage.passengers = Math.min(paxCap, (bld.storage.passengers ?? 0) + 1.1 * bld.level * dt);
@@ -1849,6 +2005,7 @@ export function getCargoCashValue(cargo: CargoType, townElevation: number, deman
     plates: 38,
     parts: 56,
     passengers: 14,
+    livestock: 16,
   };
   const elevBonus = townElevation >= 3 ? 1.65 : townElevation === 2 ? 1.3 : 1.0;
   return base[cargo] * elevBonus * demandMultiplier;
@@ -1920,7 +2077,7 @@ export function getStationCargoProfile(state: GameState, stopHexKey: string): St
   );
   if (isHub) {
     return {
-      inputs: ['coal', 'iron', 'timber', 'ingots', 'plates', 'parts', 'passengers'],
+      inputs: ['coal', 'iron', 'timber', 'ingots', 'plates', 'parts', 'passengers', 'livestock'],
       outputs: ['coal', 'iron', 'timber', 'ingots', 'plates', 'parts', 'water', 'passengers'],
       role: 'hub',
       label: state.buildings[state.railworksId]?.name ?? 'Millbrook Hub',
@@ -1928,7 +2085,12 @@ export function getStationCargoProfile(state: GameState, stopHexKey: string): St
   }
 
   const adjMine = adj.find(
-    (a) => a.type === 'coal_mine' || a.type === 'iron_mine' || a.type === 'lumber_camp' || a.type === 'water_pump'
+    (a) =>
+      a.type === 'coal_mine' ||
+      a.type === 'iron_mine' ||
+      a.type === 'lumber_camp' ||
+      a.type === 'water_pump' ||
+      a.type === 'cattle_ranch'
   );
   if (adjMine) {
     const outCargo: CargoType =
@@ -1938,12 +2100,24 @@ export function getStationCargoProfile(state: GameState, stopHexKey: string): St
           ? 'iron'
           : adjMine.type === 'lumber_camp'
             ? 'timber'
-            : 'water';
+            : adjMine.type === 'cattle_ranch'
+              ? 'livestock'
+              : 'water';
     return {
       inputs: [],
       outputs: [outCargo],
       role: 'mine',
       label: adjMine.name,
+    };
+  }
+
+  const adjSki = adj.find((a) => a.type === 'ski_resort');
+  if (adjSki) {
+    return {
+      inputs: ['passengers'],
+      outputs: ['passengers'],
+      role: 'town',
+      label: adjSki.name,
     };
   }
 
@@ -1987,7 +2161,7 @@ export function getStationCargoProfile(state: GameState, stopHexKey: string): St
   const adjTown = adj.find((a) => a.type === 'town' && a.id !== state.railworksId);
   if (adjTown) {
     return {
-      inputs: ['coal', 'iron', 'timber', 'ingots', 'plates', 'parts', 'passengers'],
+      inputs: ['coal', 'iron', 'timber', 'ingots', 'plates', 'parts', 'passengers', 'livestock'],
       outputs: ['passengers'],
       role: 'town',
       label: adjTown.name,
@@ -2017,8 +2191,14 @@ export function getRecommendedStopRoute(state: GameState, stopBld: Building): Re
   const rw = state.buildings[state.railworksId];
   const hubName = rw?.name ?? 'Millbrook';
   const mine = adj.find(
-    (b) => b.type === 'coal_mine' || b.type === 'iron_mine' || b.type === 'lumber_camp' || b.type === 'water_pump'
+    (b) =>
+      b.type === 'coal_mine' ||
+      b.type === 'iron_mine' ||
+      b.type === 'lumber_camp' ||
+      b.type === 'water_pump' ||
+      b.type === 'cattle_ranch'
   );
+  const ski = adj.find((b) => b.type === 'ski_resort');
   const smelter = adj.find((b) => b.type === 'smelter');
   const rollingMill = adj.find((b) => b.type === 'rolling_mill');
   const machineWorks = adj.find((b) => b.type === 'machine_works');
@@ -2039,10 +2219,18 @@ export function getRecommendedStopRoute(state: GameState, stopBld: Building): Re
           ? 'iron'
           : mine.type === 'lumber_camp'
             ? 'timber'
-            : 'water';
+            : mine.type === 'cattle_ranch'
+              ? 'livestock'
+              : 'water';
     lineName = `${mine.name} → ${hubName}`;
     stopAction = 'load';
     rwAction = 'unload';
+  } else if (ski) {
+    lineName = `${hubName} ↔ ${ski.name} Ski Express`;
+    stopAction = 'both';
+    cargoFilter = 'passengers';
+    rwAction = 'both';
+    customWagons = (state.currentEraIndex ?? 0) >= 2 ? ['coach', 'coach'] : ['hopper', 'hopper'];
   } else if (machineWorks) {
     const localToHub = getWorkshopSupplySources(state, machineWorks.hexKey).some((b) => b.id === state.railworksId);
     lineName = `${machineWorks.name} ↔ ${hubName}`;
@@ -2083,10 +2271,18 @@ export function getRecommendedStopRoute(state: GameState, stopBld: Building): Re
       customWagons = ['hopper', 'flatbed'];
     }
   } else if (town) {
-    lineName = `Supply ${town.name}`;
-    stopAction = 'unload';
-    cargoFilter = 'any';
-    rwAction = 'load';
+    if (town.id !== state.railworksId && (state.currentEraIndex ?? 0) >= 2) {
+      lineName = `${hubName} ↔ ${town.name} Express`;
+      stopAction = 'both';
+      cargoFilter = 'passengers';
+      rwAction = 'both';
+      customWagons = ['coach', 'coach'];
+    } else {
+      lineName = `Supply ${town.name}`;
+      stopAction = 'unload';
+      cargoFilter = 'any';
+      rwAction = 'load';
+    }
   } else if (yard) {
     const candidates: CargoType[] = ['parts', 'plates', 'ingots', 'timber', 'iron', 'coal'];
     let bestCargo: CargoType = 'iron';
@@ -2117,11 +2313,15 @@ export function getRecommendedStopRoute(state: GameState, stopBld: Building): Re
     customWagons ??
     (cargoFilter === 'parts'
       ? [getHighestTownLevel(state) >= 2 ? 'boxcar' : 'flatbed']
-      : cargoFilter === 'timber' || cargoFilter === 'ingots' || cargoFilter === 'plates'
-        ? ['flatbed', 'flatbed']
-        : cargoFilter === 'water'
-          ? ['tanker', 'tanker']
-          : ['hopper', 'hopper']);
+      : cargoFilter === 'livestock'
+        ? [(state.currentEraIndex ?? 0) >= 3 ? 'livestock' : 'boxcar', (state.currentEraIndex ?? 0) >= 3 ? 'livestock' : 'boxcar']
+        : cargoFilter === 'timber' || cargoFilter === 'ingots' || cargoFilter === 'plates'
+          ? ['flatbed', 'flatbed']
+          : cargoFilter === 'water'
+            ? ['tanker', 'tanker']
+            : cargoFilter === 'passengers'
+              ? ['coach', 'coach']
+              : ['hopper', 'hopper']);
 
   return { lineName, stopAction, rwAction, cargoFilter, wagons };
 }

@@ -29,6 +29,9 @@ const ICON_COLORS: Record<BuildingType, string> = {
   train_stop: '#d99a3b',
   coaling_tower: '#3f3b37',
   water_tower: '#3887b8',
+  signal_box: '#c84836',
+  cattle_ranch: '#7d5b32',
+  ski_resort: '#57a8d9',
   depot: '#8c4b39',
   storage_yard: '#7a6345',
   smelter: '#d95e28',
@@ -286,9 +289,220 @@ export class BuildingRenderer {
       g.add(lantern);
 
       if (bld.level >= 2) {
-        const crate = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.14, 0.14), woodMat);
-        crate.position.set(-0.15, 0.12, -0.34);
-        g.add(crate);
+        // Level 2+: opposite freight platform, goods depot shed, & brass station clock!
+        const oppositePlat = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.045, 0.2), stoneMat);
+        oppositePlat.position.set(0, 0.04, -0.34);
+        oppositePlat.receiveShadow = true;
+        g.add(oppositePlat);
+
+        const goodsShed = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.16, 0.14), brickMat);
+        goodsShed.position.set(-0.18, 0.13, -0.35);
+        goodsShed.castShadow = true;
+        g.add(goodsShed);
+
+        const goodsRoof = createPitchedRoof(0.28, 0.06, 0.18, roofMat, ironMat);
+        goodsRoof.position.set(-0.18, 0.23, -0.35);
+        g.add(goodsRoof);
+
+        const clock = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.018, 12), warmWinMat);
+        clock.rotation.x = Math.PI / 2;
+        clock.position.set(0, 0.215, 0.34);
+        g.add(clock);
+      }
+
+      if (bld.level >= 3) {
+        // Level 3+: Arched wrought-iron & glass train shed roof + brick clocktower!
+        for (const archX of [-0.26, 0, 0.26]) {
+          const arch = new THREE.Mesh(
+            new THREE.TorusGeometry(0.29, 0.015, 6, 14, Math.PI),
+            ironMat
+          );
+          arch.rotation.y = Math.PI / 2;
+          arch.position.set(archX, 0.22, 0.02);
+          g.add(arch);
+        }
+        const skylightGlass = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.275, 0.275, 0.56, 12, 1, false, -Math.PI * 0.35, Math.PI * 0.7),
+          new THREE.MeshStandardMaterial({
+            color: '#c9e8ff',
+            transparent: true,
+            opacity: 0.42,
+            roughness: 0.18,
+            metalness: 0.2,
+          })
+        );
+        skylightGlass.rotation.z = Math.PI / 2;
+        skylightGlass.position.set(0, 0.22, 0.02);
+        g.add(skylightGlass);
+
+        const tower = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.38, 0.14), brickMat);
+        tower.position.set(0.28, 0.23, 0.42);
+        tower.castShadow = true;
+        g.add(tower);
+
+        const spire = new THREE.Mesh(
+          new THREE.ConeGeometry(0.09, 0.14, 4),
+          bld.level >= 4 ? new THREE.MeshStandardMaterial({ color: '#d8a942', metalness: 0.75, roughness: 0.25 }) : roofMat
+        );
+        spire.rotation.y = Math.PI / 4;
+        spire.position.set(0.28, 0.48, 0.42);
+        g.add(spire);
+      }
+
+      if (bld.level >= 4) {
+        // Level 4 Metropolis Concourse wing & twin golden globe lamps
+        const wingHall = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.2, 0.14), brickMat);
+        wingHall.position.set(-0.04, 0.15, 0.46);
+        wingHall.castShadow = true;
+        g.add(wingHall);
+        const wingRoof = createPitchedRoof(0.58, 0.08, 0.18, roofMat, ironMat);
+        wingRoof.position.set(-0.04, 0.28, 0.46);
+        g.add(wingRoof);
+      }
+    } else if (bld.type === 'signal_box') {
+      // Victorian brick-and-timber semaphore signal cabin + tall twin-arm signal post
+      const cabinBase = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.13, 0.18), brickMat);
+      cabinBase.position.set(-0.08, 0.075, 0.28);
+      cabinBase.castShadow = true;
+      g.add(cabinBase);
+
+      const cabinTop = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.11, 0.2), woodMat);
+      cabinTop.position.set(-0.08, 0.19, 0.28);
+      cabinTop.castShadow = true;
+      g.add(cabinTop);
+
+      const cabinWin = new THREE.Mesh(new THREE.PlaneGeometry(0.18, 0.065), warmWinMat);
+      cabinWin.position.set(-0.08, 0.195, 0.178);
+      cabinWin.rotation.y = Math.PI;
+      g.add(cabinWin);
+
+      const cabinRoof = createPitchedRoof(0.28, 0.065, 0.23, roofMat, ironMat);
+      cabinRoof.position.set(-0.08, 0.275, 0.28);
+      g.add(cabinRoof);
+
+      const postMat = new THREE.MeshStandardMaterial({ color: '#ece7dc', roughness: 0.65 });
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.02, 0.46, 8), postMat);
+      post.position.set(0.16, 0.24, 0.24);
+      post.castShadow = true;
+      g.add(post);
+
+      const redArm = new THREE.Mesh(
+        new THREE.BoxGeometry(0.16, 0.032, 0.014),
+        new THREE.MeshStandardMaterial({ color: '#c4342b', roughness: 0.5 })
+      );
+      redArm.position.set(0.23, 0.41, 0.24);
+      redArm.rotation.z = -0.35;
+      g.add(redArm);
+
+      const greenLamp = new THREE.Mesh(
+        new THREE.SphereGeometry(0.022, 8, 6),
+        new THREE.MeshStandardMaterial({ color: '#7dff9a', emissive: '#38d964', emissiveIntensity: 0.95 })
+      );
+      greenLamp.position.set(0.16, 0.46, 0.24);
+      g.add(greenLamp);
+    } else if (bld.type === 'cattle_ranch') {
+      const grassBase = new THREE.Mesh(
+        new THREE.BoxGeometry(0.76, 0.025, 0.72),
+        new THREE.MeshStandardMaterial({ color: '#5f8a3c', roughness: 0.92 })
+      );
+      grassBase.position.set(0, 0.012, 0);
+      grassBase.receiveShadow = true;
+      g.add(grassBase);
+
+      const barnMat = new THREE.MeshStandardMaterial({ color: '#9e382e', roughness: 0.75 });
+      const barn = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.22, 0.26), barnMat);
+      barn.position.set(-0.16, 0.13, -0.14);
+      barn.castShadow = true;
+      g.add(barn);
+
+      const barnRoof = createPitchedRoof(0.36, 0.11, 0.3, roofMat, ironMat);
+      barnRoof.position.set(-0.16, 0.28, -0.14);
+      g.add(barnRoof);
+
+      // Paddock fence rails + golden hay stack
+      const fenceMat = new THREE.MeshStandardMaterial({ color: '#e6decb', roughness: 0.85 });
+      for (const fz of [0.02, 0.32]) {
+        const rail = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.025, 0.016), fenceMat);
+        rail.position.set(0.14, 0.07, fz);
+        g.add(rail);
+      }
+      for (const fx of [-0.07, 0.35]) {
+        const rail = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.025, 0.32), fenceMat);
+        rail.position.set(fx, 0.07, 0.17);
+        g.add(rail);
+      }
+      const hay = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.06, 0.06, 0.09, 8),
+        new THREE.MeshStandardMaterial({ color: '#deb24a', roughness: 0.9 })
+      );
+      hay.rotation.z = Math.PI / 2;
+      hay.position.set(0.24, 0.075, -0.16);
+      g.add(hay);
+
+      // Three grazing cows!
+      const cowWhite = new THREE.MeshStandardMaterial({ color: '#f5f2ea', roughness: 0.85 });
+      const cowDark = new THREE.MeshStandardMaterial({ color: '#3b2c23', roughness: 0.85 });
+      for (const [cx, cz, ry, darkBody] of [
+        [0.08, 0.16, 0.4, false],
+        [0.24, 0.22, -0.7, true],
+        [-0.02, 0.24, 1.1, false],
+      ] as Array<[number, number, number, boolean]>) {
+        const cow = new THREE.Group();
+        cow.position.set(cx, 0.055, cz);
+        cow.rotation.y = ry;
+        const body = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.052, 0.105), darkBody ? cowDark : cowWhite);
+        const spot = new THREE.Mesh(new THREE.BoxGeometry(0.064, 0.032, 0.042), darkBody ? cowWhite : cowDark);
+        const head = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.042, 0.042), darkBody ? cowDark : cowWhite);
+        head.position.set(0, 0.012, 0.065);
+        cow.add(body, spot, head);
+        g.add(cow);
+      }
+    } else if (bld.type === 'ski_resort') {
+      const snowMat = new THREE.MeshStandardMaterial({ color: '#f1f6fa', roughness: 0.88 });
+      const snowPad = new THREE.Mesh(new THREE.BoxGeometry(0.78, 0.03, 0.78), snowMat);
+      snowPad.position.set(0, 0.015, 0);
+      snowPad.receiveShadow = true;
+      g.add(snowPad);
+
+      const chalet = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.2, 0.28), darkTimberMat);
+      chalet.position.set(-0.14, 0.125, -0.14);
+      chalet.castShadow = true;
+      g.add(chalet);
+
+      const chaletRoof = createPitchedRoof(0.44, 0.12, 0.34, snowMat, woodMat);
+      chaletRoof.position.set(-0.14, 0.26, -0.14);
+      g.add(chaletRoof);
+
+      const chaletWin = new THREE.Mesh(new THREE.PlaneGeometry(0.18, 0.08), warmWinMat);
+      chaletWin.position.set(-0.14, 0.13, 0.002);
+      g.add(chaletWin);
+
+      // Alpine ski lift pylons + cable + red/blue slalom flags!
+      for (const [px, pz, py] of [
+        [-0.08, 0.26, 0.22],
+        [0.24, 0.06, 0.42],
+      ]) {
+        const pylon = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.022, py, 6), ironMat);
+        pylon.position.set(px, py * 0.5 + 0.02, pz);
+        g.add(pylon);
+      }
+      const liftCable = new THREE.Mesh(new THREE.CylinderGeometry(0.005, 0.005, 0.44, 5), ironMat);
+      liftCable.position.set(0.08, 0.32, 0.16);
+      liftCable.rotation.set(0.42, 0.55, -0.92);
+      g.add(liftCable);
+
+      for (const [fx, fz, col] of [
+        [0.18, 0.26, '#d9382e'],
+        [0.28, -0.16, '#2b7bba'],
+      ] as Array<[number, number, string]>) {
+        const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.16, 5), woodMat);
+        pole.position.set(fx, 0.095, fz);
+        const flag = new THREE.Mesh(
+          new THREE.BoxGeometry(0.065, 0.04, 0.008),
+          new THREE.MeshStandardMaterial({ color: col, roughness: 0.55 })
+        );
+        flag.position.set(fx + 0.032, 0.155, fz);
+        g.add(pole, flag);
       }
     } else if (bld.type === 'coaling_tower') {
       const legs = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.26, 0.12), darkTimberMat);
@@ -857,6 +1071,8 @@ export class BuildingRenderer {
             adj.type === 'iron_mine' ||
             adj.type === 'lumber_camp' ||
             adj.type === 'water_pump' ||
+            adj.type === 'cattle_ranch' ||
+            adj.type === 'ski_resort' ||
             adj.type === 'storage_yard' ||
             adj.type === 'smelter' ||
             adj.type === 'rolling_mill' ||

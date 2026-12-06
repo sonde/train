@@ -1044,6 +1044,32 @@ export class TrainRenderer {
       );
       cargoMesh.position.set(0, 0.146, 0);
       g.add(cargoMesh);
+    } else if (wagon.type === 'livestock') {
+      // Slatted wooden Cattle Car with vents & livestock silhouettes inside
+      const slatMat = new THREE.MeshStandardMaterial({ color: '#9c5633', map: woodTex, roughness: 0.78 });
+      const darkRoof = new THREE.MeshStandardMaterial({ color: '#3b3f46', roughness: 0.72 });
+      const framePosts = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.12, 0.32), darkRoof);
+      framePosts.position.set(0, 0.125, 0);
+      g.add(framePosts);
+
+      for (const py of [0.09, 0.135, 0.175]) {
+        const slat = new THREE.Mesh(new THREE.BoxGeometry(0.168, 0.022, 0.31), slatMat);
+        slat.position.set(0, py, 0);
+        slat.castShadow = true;
+        g.add(slat);
+      }
+
+      const roof = new THREE.Mesh(new THREE.BoxGeometry(0.174, 0.02, 0.335), darkRoof);
+      roof.position.set(0, 0.198, 0);
+      roof.castShadow = true;
+      g.add(roof);
+
+      cargoMesh = new THREE.Mesh(
+        new THREE.BoxGeometry(0.171, 0.055, 0.24),
+        new THREE.MeshStandardMaterial({ color: '#f0e7d5', roughness: 0.8 })
+      );
+      cargoMesh.position.set(0, 0.125, 0);
+      g.add(cargoMesh);
     } else {
       // Water tanker
       const tankMat = new THREE.MeshStandardMaterial({ color: '#798691', metalness: 0.45, roughness: 0.4 });
@@ -1436,6 +1462,8 @@ export class TrainRenderer {
           } else if (wagon?.type === 'tanker') {
             carVis.cargoMesh.scale.set(1, Math.max(0.2, fill), 1);
           } else if (wagon?.type === 'coach') {
+            carVis.cargoMesh.scale.set(1, 1, Math.max(0.25, fill));
+          } else if (wagon?.type === 'livestock') {
             carVis.cargoMesh.scale.set(1, 1, Math.max(0.25, fill));
           }
         }

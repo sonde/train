@@ -87,6 +87,7 @@ import { renderConsistStripSvg, renderLocoSvg, renderWagonSvg } from './trainVis
 import { ConductorCue, ConductorMood, evaluateConductorCue } from '../sim/conductor';
 import { GuideStep, evaluateGuide } from '../sim/guide';
 import {
+  HISTORICAL_ERAS,
   evaluateEraProgress,
   getBestUnlockedLoco,
   getGameDate,
@@ -171,12 +172,15 @@ const BUILD_PALETTE: BuildingType[] = [
   'coal_mine',
   'iron_mine',
   'lumber_camp',
+  'cattle_ranch',
   'water_pump',
   'train_stop',
+  'signal_box',
   'storage_yard',
   'coaling_tower',
   'water_tower',
   'depot',
+  'ski_resort',
 ];
 
 export class GameHud {
@@ -440,15 +444,20 @@ export class GameHud {
       !isRealTrain && !target.isOpeningIntro
         ? locoType === 'rocket_1829'
           ? ' · ★ Unlocks Victorian Passenger Coaches!'
-          : locoType === 'freight_280'
-            ? ' · ★ Unlocks High-Speed Steel Rails!'
-            : spec.hasTender
-              ? ' · ★ Tender-Equipped Engine'
-              : ''
+          : locoType === 'tank_040'
+            ? ' · ★ Unlocks Signal Boxes & Cattle Cars!'
+            : locoType === 'american_440'
+              ? ' · ★ Unlocks Tunnels & Alpine Ski Express!'
+              : locoType === 'freight_280'
+                ? ' · ★ Unlocks High-Speed Bessemer Steel Rails!'
+                : spec.hasTender
+                  ? ' · ★ Tender-Equipped Engine'
+                  : ''
         : '';
     const subline = isRealTrain
       ? `<strong>${target.name}</strong> · Max Speed ${spec.baseMaxSpeed.toFixed(2)} u/s · Tractive Power ${spec.tractivePower} · ${target.wagons.length} wagons`
       : `<strong>${spec.label}</strong> · Speed ${spec.baseMaxSpeed.toFixed(2)} u/s · Power ${spec.tractivePower}${bonusNote}`;
+    const matchingEra = !isRealTrain ? HISTORICAL_ERAS.find((e) => e.unveilsLoco === locoType) : undefined;
     const hasOlderTrainToUpgrade =
       !isRealTrain &&
       !target.isOpeningIntro &&
@@ -471,6 +480,11 @@ export class GameHud {
           </div>
           <div style="font-size:12px;margin-bottom:3px;">${blurb}</div>
           <div class="muted" style="font-size:11px;">${subline}</div>
+          ${
+            matchingEra && !isRealTrain && !target.isOpeningIntro
+              ? `<div style="font-size:10px;color:var(--accent-gold);margin-top:2px;">🔬 ${matchingEra.scienceUnlock} · 📈 ${matchingEra.economyUnlock}</div>`
+              : ''
+          }
           ${
             !isRealTrain && !target.isOpeningIntro
               ? `<div style="font-size:10px;color:var(--accent-green);margin-top:2px;">✓ Unveiling Charter Grant received (+$120 · +10 Ore · +10 Wood · +8 Coal)</div>`
@@ -902,7 +916,7 @@ export class GameHud {
       .join(' · ');
     const nextLocoSpec = eraSnap.nextEra ? LOCO_SPECS[eraSnap.nextEra.unveilsLoco] : null;
     const dateTitle = eraSnap.nextEra
-      ? `${dateInfo.eraTitle} → Next: ${eraSnap.nextEra.dateLabel} (${nextLocoSpec?.label ?? eraSnap.nextEra.title}) — ${goalChecklist} — Click to open Workshop`
+      ? `${dateInfo.eraTitle} → Next: ${eraSnap.nextEra.dateLabel} (${nextLocoSpec?.label ?? eraSnap.nextEra.title}) — 🔬 ${eraSnap.nextEra.scienceUnlock} | 📈 ${eraSnap.nextEra.economyUnlock} — ${goalChecklist}`
       : `${dateInfo.eraTitle} · Golden Age of Steam`;
 
     if (!this.topBarEl.dataset.init) {
@@ -1176,11 +1190,22 @@ export class GameHud {
       }
       return;
     }
+    if (step.actionKind === 'steel_rail') {
+      this.activeDrawer = 'none';
+      this.setTool(this.state.unlocked.steelRails ? 'steel' : 'select');
+      if (step.focusHexKey) {
+        this.cb.onFocusHex(step.focusHexKey, true);
+      }
+      return;
+    }
     if (
       step.actionKind === 'build_stop' ||
       step.actionKind === 'build_coal_mine' ||
       step.actionKind === 'build_iron_mine' ||
-      step.actionKind === 'build_lumber_camp'
+      step.actionKind === 'build_lumber_camp' ||
+      step.actionKind === 'build_signal_box' ||
+      step.actionKind === 'build_cattle_ranch' ||
+      step.actionKind === 'build_ski_resort'
     ) {
       const bt: BuildingType =
         step.actionKind === 'build_stop'
@@ -1189,8 +1214,19 @@ export class GameHud {
             ? 'coal_mine'
             : step.actionKind === 'build_iron_mine'
               ? 'iron_mine'
-              : 'lumber_camp';
+              : step.actionKind === 'build_signal_box'
+                ? 'signal_box'
+                : step.actionKind === 'build_cattle_ranch'
+                  ? 'cattle_ranch'
+                  : step.actionKind === 'build_ski_resort'
+                    ? 'ski_resort'
+                    : 'lumber_camp';
       this.activeDrawer = 'none';
+      const bSpec = BUILDING_SPECS[bt];
+      if (bSpec.requiredEraIndex !== undefined && (this.state.currentEraIndex ?? 0) < bSpec.requiredEraIndex) {
+        this.pushToast(`Unlocks in ${HISTORICAL_ERAS[bSpec.requiredEraIndex]?.year ?? 1845} — hold the Grand Unveiling first!`);
+        return;
+      }
       this.setTool('build', bt);
       if (step.focusHexKey) {
         this.cb.onFocusHex(step.focusHexKey, true);
@@ -1472,10 +1508,13 @@ export class GameHud {
         ? 'All charter chapters are complete! Expand into the Metropolis & Golden Express eras at your leisure.'
         : `Up Next: Chapter ${snap.activeChapter.index + 1} — ${snap.activeChapter.title}`;
       const interludeNotes: Record<number, string> = {
-        0: 'Splendid! Your first iron horse is steaming back and forth with coal. Take a moment to watch the line earn coin before expanding!',
-        1: 'Bravo! Ore and timber are pouring into Millbrook as industry awakens. Enjoy seeing your railway hum before the next chapter.',
-        2: 'Marvelous dispatch work! Multiple locomotives now share the network — admire your booming town or press on when ready.',
-        3: 'Magnificent! Heavy industry and express routes span the valley. Continue whenever you wish to pursue Grand Express mastery!',
+        0: 'Splendid! Your first iron horse is steaming back and forth with coal. Watch the line earn coin before expanding!',
+        1: 'Bravo! Millbrook leveled up to Foundry Town — and automatically expanded its Station with a new branch spur! Build more lines from the new platform when ready.',
+        2: 'Marvelous! Three historic eras of steam share your rails. Ahead lie river bridges, nearby villages, and Victorian Passenger Coaches!',
+        3: 'Bridge over the valley complete! Now install mechanical Semaphore Signals and haul Cattle from pastures to your growing towns.',
+        4: 'Signals and livestock keep booming towns thriving! Ahead lie steep foothills, bored rock tunnels, and the lucrative Frostpeak Ski Slopes Express!',
+        5: 'Alpine tunnels & ski tourists conquered! Bessemer Steel Rails await — relay your trunkline and prepare for the 1901 Pacific Express!',
+        6: 'Master Engineer! Your Continental Metropolis Express stands complete from 1804 tramways to the 1901 Pacific Golden Age.',
       };
       const storyMsg =
         interludeNotes[doneCh.index] ??
@@ -1733,15 +1772,20 @@ export class GameHud {
               const s = BUILDING_SPECS[bt];
               const act = this.activeBuildType === bt ? 'active' : '';
               const pulseCls = hlTool === 'build' && hlBuild === bt ? ' btn-guide-pulse' : '';
+              const eraLocked = Boolean(s.requiredEraIndex !== undefined && (this.state.currentEraIndex ?? 0) < s.requiredEraIndex);
               const tierLocked = Boolean(s.requiredTownLevel && getHighestTownLevel(this.state) < s.requiredTownLevel);
+              const isLocked = eraLocked || tierLocked;
               const afford = canAffordCost(this.state, s.cost);
-              const lockBadge = tierLocked ? `🔒 Lv${s.requiredTownLevel} · ` : !afford.ok ? '⚠ ' : '';
-              const title = tierLocked
-                ? `Requires Town Lv ${s.requiredTownLevel} (${getTownTierInfo(s.requiredTownLevel!).title}) — click to see how to unlock`
-                : !afford.ok
-                  ? `${afford.reason ?? 'Short on supplies'} — click any hex to unblock`
-                  : s.description;
-              return `<button class="btn dock-btn ${act}${pulseCls}" data-build="${bt}" data-build-locked="${tierLocked ? '1' : '0'}" title="${title}" style="${tierLocked || !afford.ok ? 'opacity:0.72;' : ''}">${renderBuildingIcon(bt)}<span>${lockBadge}${s.label}</span><span class="dock-cost">(${this.formatCost(s.cost)})</span></button>`;
+              const reqYear = s.requiredEraIndex !== undefined ? HISTORICAL_ERAS[s.requiredEraIndex]?.year ?? 1845 : 1845;
+              const lockBadge = eraLocked ? `🔒 ${reqYear} · ` : tierLocked ? `🔒 Lv${s.requiredTownLevel} · ` : !afford.ok ? '⚠ ' : '';
+              const title = eraLocked
+                ? `Unlocks in ${reqYear} Grand Unveiling — ${s.description}`
+                : tierLocked
+                  ? `Requires Town Lv ${s.requiredTownLevel} (${getTownTierInfo(s.requiredTownLevel!).title}) — click to see how to unlock`
+                  : !afford.ok
+                    ? `${afford.reason ?? 'Short on supplies'} — click any hex to unblock`
+                    : s.description;
+              return `<button class="btn dock-btn ${act}${pulseCls}" data-build="${bt}" data-build-locked="${isLocked ? '1' : '0'}" title="${title}" style="${isLocked || !afford.ok ? 'opacity:0.72;' : ''}">${renderBuildingIcon(bt)}<span>${lockBadge}${s.label}</span><span class="dock-cost">(${this.formatCost(s.cost)})</span></button>`;
             }).join('')}
           </div>`
         : '';
@@ -1762,7 +1806,7 @@ export class GameHud {
         <button class="btn dock-btn ${this.activeTool === 'select' ? 'active' : ''}" data-tool="select">${renderDockIcon('select')}<span>Select (1)</span></button>
         <button class="btn dock-btn ${this.activeTool === 'track' ? 'active' : ''}${hlTool === 'track' ? ' btn-guide-pulse' : ''}" data-tool="track">${renderDockIcon('track')}<span>Lay Track (2)</span></button>
         ${gradeBtn}
-        ${steelLocked ? '' : `<button class="btn dock-btn ${this.activeTool === 'steel' ? 'active' : ''}" data-tool="steel" title="Upgrade iron track to Steel Rail (+35% speed)">${renderDockIcon('steel')}<span>Steel Rail (3)</span></button>`}
+        ${steelLocked ? '' : `<button class="btn dock-btn ${this.activeTool === 'steel' ? 'active' : ''}${hlTool === 'steel' ? ' btn-guide-pulse' : ''}" data-tool="steel" title="Upgrade iron track to Steel Rail (+35% speed)">${renderDockIcon('steel')}<span>Steel Rail (3)</span></button>`}
         <button class="btn dock-btn ${this.activeTool === 'demolish' ? 'active' : ''}" data-tool="demolish">${renderDockIcon('demolish')}<span>Demolish (4)</span></button>
         <button class="btn dock-btn ${this.activeTool === 'build' ? 'active' : ''}${hlTool === 'build' ? ' btn-guide-pulse' : ''}" data-tool="build">${renderDockIcon('build')}<span>Build (5)</span></button>
         <span style="width:1px;height:20px;background:var(--border-subtle);margin:0 2px;"></span>
@@ -2344,7 +2388,9 @@ export class GameHud {
       const needsFlatbed = line.stops.some((s) => s.cargoFilter === 'timber' || s.cargoFilter === 'ingots');
       const hasWater = line.stops.some((s) => s.cargoFilter === 'water');
       const hasPass = line.stops.some((s) => s.cargoFilter === 'passengers');
+      const hasLivestock = line.stops.some((s) => s.cargoFilter === 'livestock');
       if (hasPass && (this.state.currentEraIndex ?? 0) >= 2) this.composeWagons = ['coach', 'coach'];
+      else if (hasLivestock && (this.state.currentEraIndex ?? 0) >= 3) this.composeWagons = ['livestock', 'livestock'];
       else if (needsFlatbed) this.composeWagons = ['flatbed', 'flatbed'];
       else if (hasWater) this.composeWagons = ['tanker', 'tanker'];
       else this.composeWagons = ['hopper', 'hopper'];
@@ -2581,6 +2627,7 @@ export class GameHud {
                        <option value="timber" ${st.cargoFilter === 'timber' ? 'selected' : ''}>Wood (Timber)</option>
                        <option value="water" ${st.cargoFilter === 'water' ? 'selected' : ''}>Water</option>
                        <option value="passengers" ${st.cargoFilter === 'passengers' ? 'selected' : ''}>Passengers</option>
+                       <option value="livestock" ${st.cargoFilter === 'livestock' ? 'selected' : ''}>Cattle (Livestock)</option>
                      </select>
                    </div>`
                 : '';
@@ -2720,13 +2767,16 @@ export class GameHud {
         const needsFlatbed = line.stops.some((s) => s.cargoFilter === 'timber');
         const hasWater = line.stops.some((s) => s.cargoFilter === 'water');
         const hasPass = line.stops.some((s) => s.cargoFilter === 'passengers');
+        const hasLivestock = line.stops.some((s) => s.cargoFilter === 'livestock');
         const wagons: WagonType[] = hasPass
           ? ['coach', 'coach']
-          : needsFlatbed
-            ? ['flatbed', 'flatbed']
-            : hasWater
-              ? ['tanker', 'tanker']
-              : ['hopper', 'hopper'];
+          : hasLivestock && (this.state.currentEraIndex ?? 0) >= 3
+            ? ['livestock', 'livestock']
+            : needsFlatbed
+              ? ['flatbed', 'flatbed']
+              : hasWater
+                ? ['tanker', 'tanker']
+                : ['hopper', 'hopper'];
         const bestLoco: LocoType = getBestUnlockedLoco(this.state);
         const cost = computeTrainComposeCost(bestLoco, wagons);
         const res = buildTrainAtDepot(this.state, this.findDispatchDepotId() ?? this.state.railworksId, bestLoco, wagons, line.id);
@@ -3038,7 +3088,7 @@ export class GameHud {
             const sign = val > 0 ? '+' : '';
             return `<span class="${cls}">${sign}${suffix}</span>`;
           };
-          const wTypes: WagonType[] = ['hopper', 'flatbed', 'coach', 'tanker'];
+          const wTypes: WagonType[] = ['hopper', 'flatbed', 'coach', 'livestock', 'tanker'];
           return `
             <div class="card" style="border-color:var(--border-brass);background:rgba(110,76,33,0.09);margin-top:6px;">
               <div class="row" style="margin-bottom:5px;">
@@ -3463,7 +3513,7 @@ export class GameHud {
       const canBuildLocoToStall = histUnlock.ok && locoStallOk && locoCh1Guard.ok && locoAfford.ok;
       const locoQuote = getCashImportQuote(this.state, locoCost);
       const totalLocoCash = locoCost.cash + locoQuote.totalCash;
-      const wagonTypes: WagonType[] = ['hopper', 'flatbed', 'coach', 'tanker'];
+      const wagonTypes: WagonType[] = ['hopper', 'flatbed', 'coach', 'livestock', 'tanker'];
 
       bodyHtml = `
         <div class="muted" style="margin-bottom:6px;padding:4px 6px;background:rgba(112,79,36,0.1);border-radius:5px;">
@@ -4477,6 +4527,8 @@ export class GameHud {
           bld.type === 'iron_mine' ||
           bld.type === 'lumber_camp' ||
           bld.type === 'water_pump' ||
+          bld.type === 'cattle_ranch' ||
+          bld.type === 'ski_resort' ||
           bld.type === 'storage_yard' ||
           bld.type === 'smelter' ||
           bld.type === 'rolling_mill' ||
@@ -4695,8 +4747,13 @@ export class GameHud {
             <div class="row"><span>Ore (Iron)</span><strong>${Math.floor(bld.storage.iron)}</strong></div>
             <div class="row"><span>Wood (Timber)</span><strong>${Math.floor(bld.storage.timber)}</strong></div>
             ${
-              bld.type === 'town' || (bld.storage.passengers ?? 0) > 0
-                ? `<div class="row"><span>Passengers Waiting</span><strong>${Math.floor(bld.storage.passengers ?? 0)}</strong></div>`
+              bld.type === 'town' || bld.type === 'ski_resort' || (bld.storage.passengers ?? 0) > 0
+                ? `<div class="row"><span>${bld.type === 'ski_resort' ? 'Alpine Skiers Waiting' : 'Passengers Waiting'}</span><strong>${Math.floor(bld.storage.passengers ?? 0)}</strong></div>`
+                : ''
+            }
+            ${
+              bld.type === 'cattle_ranch' || (bld.storage.livestock ?? 0) > 0
+                ? `<div class="row"><span>Cattle (Livestock)</span><strong>${Math.floor(bld.storage.livestock ?? 0)}</strong></div>`
                 : ''
             }
             ${(bld.storage.ingots ?? 0) > 0 ? `<div class="row"><span>Ingots (Legacy)</span><strong>${Math.floor(bld.storage.ingots ?? 0)}</strong></div>` : ''}
@@ -4789,7 +4846,8 @@ export class GameHud {
           const needsFlatbed = line.stops.some((s) => s.cargoFilter === 'timber');
           const hasWater = line.stops.some((s) => s.cargoFilter === 'water');
           const hasPass = line.stops.some((s) => s.cargoFilter === 'passengers');
-          const wagons: WagonType[] = hasPass ? ['coach', 'coach'] : needsFlatbed ? ['flatbed', 'flatbed'] : hasWater ? ['tanker', 'tanker'] : ['hopper', 'hopper'];
+          const hasLivestock = line.stops.some((s) => s.cargoFilter === 'livestock');
+          const wagons: WagonType[] = hasPass ? ['coach', 'coach'] : hasLivestock && (this.state.currentEraIndex ?? 0) >= 3 ? ['livestock', 'livestock'] : needsFlatbed ? ['flatbed', 'flatbed'] : hasWater ? ['tanker', 'tanker'] : ['hopper', 'hopper'];
           const bestLoco: LocoType = getBestUnlockedLoco(this.state);
           const cost = computeTrainComposeCost(bestLoco, wagons);
           const res = buildTrainAtDepot(this.state, bld.id, bestLoco, wagons, line.id);

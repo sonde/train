@@ -157,6 +157,29 @@ export function renderBuildingIcon(type: BuildingType): string {
         <polygon points="4.2,5 10,2 15.8,5" fill="#46505b"/>
         <path d="M15 8.5 L18 11" stroke="#4cb5f5" stroke-width="1.8" stroke-linecap="round"/>
       `);
+    case 'signal_box':
+      return wrapIcon(`
+        <rect x="3" y="10" width="7" height="6.5" rx="0.8" fill="#a24331" stroke="#3b1811" stroke-width="0.9"/>
+        <polygon points="2.2,10.2 6.5,6.8 10.8,10.2" fill="#46505b"/>
+        <line x1="13.5" y1="3" x2="13.5" y2="17" stroke="#e9e4d9" stroke-width="1.8"/>
+        <line x1="13.5" y1="5.5" x2="18" y2="7" stroke="#d9382e" stroke-width="2.4" stroke-linecap="round"/>
+        <circle cx="13.5" cy="3.6" r="1.4" fill="#5ce87a"/>
+      `);
+    case 'cattle_ranch':
+      return wrapIcon(`
+        <rect x="3" y="9" width="7.5" height="7" fill="#a63e2e" stroke="#421811" stroke-width="0.9"/>
+        <polygon points="2.2,9.2 6.8,5 11.4,9.2" fill="#59412c"/>
+        <line x1="11" y1="12.5" x2="18" y2="12.5" stroke="#efe6d5" stroke-width="1.2"/>
+        <ellipse cx="14.5" cy="14" rx="2.6" ry="1.8" fill="#f2ede2" stroke="#2c2219" stroke-width="0.9"/>
+        <circle cx="13.6" cy="13.8" r="0.8" fill="#3a2a1e"/>
+      `);
+    case 'ski_resort':
+      return wrapIcon(`
+        <polygon points="2,16 9,4.5 16,16" fill="#dceaf4" stroke="#59768c" stroke-width="1"/>
+        <polygon points="6.2,9.2 9,4.5 11.8,9.2 9,8.2" fill="#ffffff"/>
+        <rect x="9" y="10.5" width="7.5" height="5.5" fill="#7c522d" stroke="#3a2412" stroke-width="0.9"/>
+        <polygon points="8,11 12.8,7.8 17.5,11" fill="#ffffff" stroke="#59768c" stroke-width="0.7"/>
+      `);
     case 'depot':
       return wrapIcon(`
         <path d="M3 16 L3 8 L10 3.5 L17 8 L17 16 Z" fill="#8f3b2e" stroke="#3b1610" stroke-width="1"/>

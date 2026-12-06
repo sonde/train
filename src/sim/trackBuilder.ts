@@ -810,6 +810,7 @@ export function getNetworkStock(state: GameState): Record<CargoType, number> {
     plates: 0,
     parts: 0,
     passengers: 0,
+    livestock: 0,
   };
   for (const b of getIndustrialPoolBuildings(state)) {
     for (const c of Object.keys(stock) as CargoType[]) {

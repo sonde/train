@@ -78,6 +78,21 @@ export function migrateGameState(state: GameState): GameState {
       activeEvents: [],
     };
   }
+  if (state.buildings) {
+    for (const b of Object.values(state.buildings)) {
+      if (b.storage && typeof b.storage.livestock !== 'number') {
+        b.storage.livestock = 0;
+      }
+    }
+  }
+  if (state.stats) {
+    if (state.stats.deliveredToRailworks && typeof state.stats.deliveredToRailworks.livestock !== 'number') {
+      state.stats.deliveredToRailworks.livestock = 0;
+    }
+    if (state.stats.deliveredToTowns && typeof state.stats.deliveredToTowns.livestock !== 'number') {
+      state.stats.deliveredToTowns.livestock = 0;
+    }
+  }
   if (state.trains) {
     for (const train of Object.values(state.trains)) {
       if (typeof train.parkedInYard !== 'boolean') {

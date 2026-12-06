@@ -216,6 +216,23 @@ export function renderWagonSvg(
       <rect x="14" y="8.8" width="38" height="2.4" rx="1" fill="#4f545c"/>
       <line x1="8" y1="29" x2="58" y2="29" stroke="#d4a644" stroke-width="1.1"/>
     `;
+  } else if (wagonType === 'livestock') {
+    art = `
+      <rect x="7" y="31" width="52" height="4" rx="1" fill="#3a2f27"/>
+      <rect x="8" y="13" width="50" height="18" rx="2" fill="#2e241c" stroke="#1b140f" stroke-width="1.2"/>
+      ${
+        clampedFill > 0.05
+          ? `<ellipse cx="22" cy="24" rx="5.5" ry="3.8" fill="#f3ede0"/>
+             <circle cx="24" cy="23.5" r="1.8" fill="#3a2b20"/>
+             <ellipse cx="44" cy="24" rx="5.5" ry="3.8" fill="#6b4428"/>
+             <circle cx="42" cy="23.5" r="1.8" fill="#f3ede0"/>`
+          : ''
+      }
+      <rect x="8" y="14.5" width="50" height="2.4" fill="#a86239"/>
+      <rect x="8" y="19.5" width="50" height="2.4" fill="#a86239"/>
+      <rect x="8" y="24.5" width="50" height="2.4" fill="#a86239"/>
+      <rect x="7" y="11" width="52" height="2.8" rx="1.2" fill="#444950"/>
+    `;
   } else {
     // tanker
     art = `

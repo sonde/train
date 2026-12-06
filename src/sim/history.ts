@@ -13,6 +13,8 @@ export interface HistoricalEra {
   eraTitle: string;
   summary: string;
   unveilsLoco: LocoType;
+  scienceUnlock: string;
+  economyUnlock: string;
 }
 
 export const HISTORICAL_ERAS: HistoricalEra[] = [
@@ -26,6 +28,8 @@ export const HISTORICAL_ERAS: HistoricalEra[] = [
     eraTitle: 'Dawn of Steam (1804)',
     summary: 'Richard Trevithick proves high-pressure steam can haul ore, timber, and coal on iron rails.',
     unveilsLoco: 'penydarren_1804',
+    scienceUnlock: 'High-Pressure Steam & Iron Plateways',
+    economyUnlock: 'Valley Mine-to-Town Freight Charter',
   },
   {
     id: 'era_1825',
@@ -37,6 +41,8 @@ export const HISTORICAL_ERAS: HistoricalEra[] = [
     eraTitle: 'Public Steam Freight (1825)',
     summary: 'George & Robert Stephenson’s Locomotion No. 1 launches tender-equipped freight with coupled drivers.',
     unveilsLoco: 'locomotion_1825',
+    scienceUnlock: 'Coupled Drivers, Tenders & Timber Bridges',
+    economyUnlock: 'River Crossings & Regional Village Trade',
   },
   {
     id: 'era_1829',
@@ -48,6 +54,8 @@ export const HISTORICAL_ERAS: HistoricalEra[] = [
     eraTitle: 'Rainhill & Passenger Steam (1829)',
     summary: 'Stephenson’s canary-yellow Rocket triumphs at Rainhill — unlocking fast Passenger Coaches!',
     unveilsLoco: 'rocket_1829',
+    scienceUnlock: 'Multi-Tube Boiler & Blastpipe Speed',
+    economyUnlock: 'Passenger Coaches & Intercity Ticket Fares',
   },
   {
     id: 'era_1845',
@@ -57,8 +65,10 @@ export const HISTORICAL_ERAS: HistoricalEra[] = [
     dateLabel: '10 Jun 1845',
     title: 'Branch & Shunter Steam',
     eraTitle: 'Branch Network Era (1845)',
-    summary: 'Nimble 0-4-0 Tank engines take over local mine shuttles and crowded junction yards.',
+    summary: 'Nimble 0-4-0 Tank engines, Mechanical Semaphore Signals & Livestock Cars power booming branch networks.',
     unveilsLoco: 'tank_040',
+    scienceUnlock: 'Mechanical Semaphore Block Signals',
+    economyUnlock: 'Cattle Ranches & Livestock Express',
   },
   {
     id: 'era_1855',
@@ -68,8 +78,10 @@ export const HISTORICAL_ERAS: HistoricalEra[] = [
     dateLabel: '1 May 1855',
     title: 'Victorian Trunk Lines',
     eraTitle: 'Trunk Line Boom (1855)',
-    summary: '4-4-0 American Mixed locomotives link growing towns on fast intercity passenger & freight runs.',
+    summary: '4-4-0 American Mixed locomotives conquer mountain grades & rock tunnels to link towns and Alpine ski slopes.',
     unveilsLoco: 'american_440',
+    scienceUnlock: 'Mountain Ramps, Rock Drills & Tunnels',
+    economyUnlock: 'Alpine Ski Resorts & Winter Tourism',
   },
   {
     id: 'era_1880',
@@ -79,8 +91,10 @@ export const HISTORICAL_ERAS: HistoricalEra[] = [
     dateLabel: '15 Jun 1880',
     title: 'Bessemer Steel & Heavy Grades',
     eraTitle: 'Steel & Mountain Steam (1880)',
-    summary: 'Heavy 2-8-0 Consolidation freight haulers & high-speed Steel Rails conquer steep mountain grades.',
+    summary: 'Heavy 2-8-0 Consolidation freight haulers & high-speed Bessemer Steel Rails conquer steep mountain grades.',
     unveilsLoco: 'freight_280',
+    scienceUnlock: 'Bessemer Steel Rails (+35% Speed)',
+    economyUnlock: 'Heavy Highland Freight & Industrial Exchange',
   },
   {
     id: 'era_1901',
@@ -92,6 +106,8 @@ export const HISTORICAL_ERAS: HistoricalEra[] = [
     eraTitle: 'Express Metropolis Era (1901)',
     summary: 'High-speed 4-6-2 Pacific expresses crown the continent’s thriving metropolitan railway network.',
     unveilsLoco: 'pacific_462',
+    scienceUnlock: 'Superheated Express Steam & Grand Terminals',
+    economyUnlock: 'Continental Metropolis Express Network',
   },
 ];
 
@@ -187,23 +203,36 @@ export function evaluateEraProgress(state: GameState): EraProgressSnapshot {
       { label: 'Commission Stephenson’s Rocket', met: hasRocket >= 1, current: hasRocket, target: 1 }
     );
   } else if (idx === 3) {
-    const trainCount = allTrains.length;
+    const hasSignalOrRanchOrFleet =
+      allBlds.some((b) => b.type === 'signal_box' || b.type === 'cattle_ranch') || allTrains.length >= 3 ? 1 : 0;
     checks.push(
       { label: 'Reach Town Lv 3 Hub City', met: maxTownLv >= 3, current: maxTownLv >= 3 ? 1 : 0, target: 1 },
       { label: 'Deliver 240 total cargo', met: delivered >= 240, current: Math.min(240, delivered), target: 240 },
-      { label: 'Operate 3 locomotives', met: trainCount >= 3, current: Math.min(3, trainCount), target: 3 }
+      { label: 'Build Signal Box/Cattle Ranch (or 3 trains)', met: hasSignalOrRanchOrFleet >= 1, current: hasSignalOrRanchOrFleet, target: 1 }
     );
   } else if (idx === 4) {
-    const upgradedOrFleet = allTrains.some((t) => t.boilerLevel >= 2 || t.tenderLevel >= 2) || allTrains.length >= 4 ? 1 : 0;
+    const hasEngineeringRail = Object.values(state.tiles).some((t) =>
+      t.rails.some((r) => r.kind === 'bridge' || r.kind === 'ramp' || r.kind === 'tunnel')
+    )
+      ? 1
+      : 0;
+    const hasSkiOrFourTrains =
+      allBlds.some((b) => b.type === 'ski_resort' && b.totalDelivered > 0) || allTrains.length >= 4 ? 1 : 0;
     checks.push(
       { label: 'Deliver 380 total cargo', met: delivered >= 380, current: Math.min(380, delivered), target: 380 },
-      { label: 'Upgrade a loco or run 4 trains', met: upgradedOrFleet >= 1, current: upgradedOrFleet, target: 1 }
+      { label: 'Build a Bridge, Ramp, or Tunnel', met: hasEngineeringRail >= 1, current: hasEngineeringRail, target: 1 },
+      { label: 'Serve Ski Slopes or run 4 trains', met: hasSkiOrFourTrains >= 1, current: hasSkiOrFourTrains, target: 1 }
     );
   } else {
+    let steelRailCount = 0;
+    for (const tile of Object.values(state.tiles)) {
+      if (tile.rails.some((r) => r.tier === 'steel')) steelRailCount++;
+    }
+    const townsOrSteel = townsServed >= 3 || steelRailCount >= 5 ? 1 : 0;
     checks.push(
       { label: 'Reach Town Lv 4 Metropolis', met: maxTownLv >= 4, current: maxTownLv >= 4 ? 1 : 0, target: 1 },
       { label: 'Deliver 600 total cargo', met: delivered >= 600, current: Math.min(600, delivered), target: 600 },
-      { label: 'Serve 3 Towns by rail', met: townsServed >= 3, current: Math.min(3, townsServed), target: 3 }
+      { label: 'Serve 3 Towns or lay 5+ Steel Rails', met: townsOrSteel >= 1, current: townsOrSteel, target: 1 }
     );
   }
 

@@ -684,11 +684,13 @@ function processStopCargo(state: GameState, train: TrainState, stop: LineStop, l
                 ? 3.5
                 : cargoKey === 'ingots'
                   ? 2.5
-                  : cargoKey === 'passengers'
-                    ? 1.5
-                    : 1.0;
+                  : cargoKey === 'livestock'
+                    ? 1.6
+                    : cargoKey === 'passengers'
+                      ? 1.5
+                      : 1.0;
           hubTown.totalDelivered += drop * growthWeight;
-          if (cargoKey !== 'passengers') {
+          if (cargoKey !== 'passengers' && cargoKey !== 'livestock') {
             hubTown.storage[cargoKey] = Math.min(hubTown.capacity, hubTown.storage[cargoKey] + drop);
           }
           state.cash += cashEarned;
@@ -844,11 +846,13 @@ function processStopCargo(state: GameState, train: TrainState, stop: LineStop, l
                 ? 3.5
                 : cargoKey === 'ingots'
                   ? 2.5
-                  : cargoKey === 'passengers'
-                    ? 1.5
-                    : 1.0;
+                  : cargoKey === 'livestock'
+                    ? 1.6
+                    : cargoKey === 'passengers'
+                      ? 1.5
+                      : 1.0;
           town.totalDelivered += drop * growthWeight;
-          if (cargoKey !== 'passengers') {
+          if (cargoKey !== 'passengers' && cargoKey !== 'livestock') {
             town.storage[cargoKey] = Math.min(town.capacity, town.storage[cargoKey] + drop);
           }
           state.cash += cashEarned;
@@ -865,6 +869,35 @@ function processStopCargo(state: GameState, train: TrainState, stop: LineStop, l
             amount: cashEarned,
           });
           evaluateTownIndustrialization(state, town);
+        }
+      }
+
+      // Deliver Passengers to adjacent Alpine Ski Resorts (1.9x winter resort fare!)
+      if (w.cargo === 'passengers' && w.amount > 0.01) {
+        const resorts = adj.filter((b) => b.type === 'ski_resort');
+        for (const ski of resorts) {
+          if (w.amount <= 0.01) break;
+          const skiTile = state.tiles[ski.hexKey];
+          const drop = w.amount;
+          const demandMult = state.worldEconomy?.freightDemandMultiplier ?? 1;
+          const speedBonus = 1 + Math.max(0, train.maxSpeed - 1.2) * 0.65;
+          const cashEarned = Math.round(
+            drop * getCargoCashValue('passengers', skiTile?.elevation ?? 3, demandMult) * 1.9 * speedBonus
+          );
+          w.amount = 0;
+          w.cargo = null;
+          unloadedHere.add('passengers');
+          ski.totalDelivered += drop;
+          state.cash += cashEarned;
+          state.stats.deliveredToTowns.passengers += drop;
+          state.stats.totalCashEarned += cashEarned;
+          state.stats.totalDeliveredAll += drop;
+          transferred = true;
+          emitEvent(state, 'cash', `+$${cashEarned} (${Math.round(drop)} skiers to ${ski.name})`, {
+            hexKey: ski.hexKey,
+            trainId: train.id,
+            amount: cashEarned,
+          });
         }
       }
 
@@ -906,6 +939,8 @@ function processStopCargo(state: GameState, train: TrainState, stop: LineStop, l
         a.type === 'iron_mine' ||
         a.type === 'lumber_camp' ||
         a.type === 'water_pump' ||
+        a.type === 'cattle_ranch' ||
+        a.type === 'ski_resort' ||
         a.type === 'smelter' ||
         a.type === 'rolling_mill' ||
         a.type === 'machine_works' ||
@@ -975,6 +1010,8 @@ function processStopCargo(state: GameState, train: TrainState, stop: LineStop, l
           if (src.type === 'rolling_mill' && cargo !== 'plates') continue;
           if (src.type === 'machine_works' && cargo !== 'parts') continue;
           if (src.type === 'town' && src.id !== state.railworksId && cargo !== 'passengers') continue;
+          if (src.type === 'ski_resort' && cargo !== 'passengers') continue;
+          if (src.type === 'cattle_ranch' && cargo !== 'livestock') continue;
           if (cargo === 'passengers') {
             const townStops = line
               ? line.stops.filter((st) => {

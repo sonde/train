@@ -144,6 +144,96 @@ const GUIDE_STEP_NARRATION: Record<string, { headline: string; message: string; 
       'Open Workshop (W) and build the newly unveiled 1829 Rocket to complete a 3-era steam fleet.',
     pointer: '👇 Build Rocket',
   },
+  ch4_bridge: {
+    headline: 'Span the River with a Railway Bridge!',
+    message:
+      'Notice how Millbrook’s terminal automatically expanded as it leveled up! Use Lay Track (2) across any river hex to bridge toward Oakhaven.',
+    pointer: '👇 Build River Bridge',
+  },
+  ch4_village_stop: {
+    headline: 'Connect your nearest neighboring Village!',
+    message:
+      'Extend your branch rails across the river to the nearest village and place a Train Station alongside it.',
+    pointer: '👇 Reach Village',
+  },
+  ch4_passenger_line: {
+    headline: 'Launch a Victorian Passenger Express!',
+    message:
+      'With 1829 Rocket unlocked, link two Towns using Passenger Coaches — express speed multiplies ticket revenue!',
+    pointer: '👇 Passenger Express',
+  },
+  ch4_unveil_1845: {
+    headline: 'Hold the 1845 Branch & Signal Unveiling!',
+    message:
+      'Mechanical Semaphore Signals, 0-4-0 Tank shunters, and Cattle Ranches await! Host the 1845 Grand Unveiling.',
+    pointer: '👇 1845 Unveiling',
+  },
+  ch5_signal_box: {
+    headline: 'Install Mechanical Semaphore Signals!',
+    message:
+      'Build a Signal Box directly onto a flat mainline rail hex to divide long corridors into safe blocks for multiple trains.',
+    pointer: '👇 Place Signal Box',
+  },
+  ch5_cattle_ranch: {
+    headline: 'Establish a Cattle Ranch on open pasture!',
+    message:
+      'Choose a flat, clear green pasture hex beside a connected siding and construct a Cattle Ranch.',
+    pointer: '👇 Build Cattle Ranch',
+  },
+  ch5_cattle_train: {
+    headline: 'Haul Livestock in slatted Cattle Cars!',
+    message:
+      'Dispatch a train with Cattle Cars from your Ranch Station to Town — fresh beef boosts both coin and city growth!',
+    pointer: '👇 Dispatch Cattle Train',
+  },
+  ch5_unveil_1855: {
+    headline: 'Hold the 1855 Trunk Lines Unveiling!',
+    message:
+      'Unlock the 4-4-0 American locomotive, Rock Drills for mountain tunnels, and Alpine Ski Tourism!',
+    pointer: '👇 1855 Unveiling',
+  },
+  ch6_ramp: {
+    headline: 'Grade a Mountain Ramp into the foothills!',
+    message:
+      'Select Lay Track (2) and drag from valley Elevation 1 onto Elevation 2 foothills to automatically engineer a climbing Ramp.',
+    pointer: '👇 Build Mountain Ramp',
+  },
+  ch6_tunnel: {
+    headline: 'Bore a Tunnel through the alpine ridge!',
+    message:
+      'Drag track across an Elevation 3 mountain peak (or switch Steep/Gentle ramp) to bore a stone Tunnel!',
+    pointer: '👇 Bore Tunnel',
+  },
+  ch6_ski_express: {
+    headline: 'Open the Frostpeak Ski Slopes Express!',
+    message:
+      'Build a station beside Frostpeak Ski Slopes and run Passenger Coaches up the mountain for huge round-trip resort fares!',
+    pointer: '👇 Connect Ski Slopes',
+  },
+  ch6_unveil_1880: {
+    headline: 'Hold the 1880 Bessemer Steel Unveiling!',
+    message:
+      'Unlock heavy 2-8-0 Consolidation freight haulers and high-speed Bessemer Steel Rails (+35% track speed)!',
+    pointer: '👇 1880 Unveiling',
+  },
+  ch7_steel_rails: {
+    headline: 'Relaying the Trunkline in Bessemer Steel!',
+    message:
+      'Choose Steel Rail (3) on the bottom dock and upgrade at least 5 busy mainline tiles for +35% maximum speed.',
+    pointer: '👇 Lay Steel Rails',
+  },
+  ch7_metropolis: {
+    headline: 'Raise Millbrook to a Level 4 Metropolis!',
+    message:
+      'Supply Freight, Livestock, Plates, Parts & Passengers to crown Millbrook as a Level 4 Railway Metropolis (watching its grand terminal grow!).',
+    pointer: '👇 Grow Metropolis',
+  },
+  ch7_unveil_1901: {
+    headline: 'Crown the Golden Age: 1901 Pacific Express!',
+    message:
+      'Hold the final 1901 Grand Unveiling and build a majestic 4-6-2 Pacific Express!',
+    pointer: '👇 1901 Pacific Express',
+  },
 };
 
 export function evaluateConductorCue(state: GameState): ConductorCue {
