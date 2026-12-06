@@ -1029,6 +1029,7 @@ export class TrainRenderer {
     this.applyLiveryAndFinish(loco3D.group3D, train.liveryColor, polished, train.condition ?? 100);
     const loco2D = this.buildCar2D('loco', lineColor);
     const locoRoot = new THREE.Group();
+    locoRoot.userData.trainId = train.id;
     locoRoot.add(loco3D.group3D, loco2D.group2D);
     this.group.add(locoRoot);
     cars.push({
@@ -1051,6 +1052,7 @@ export class TrainRenderer {
       this.applyLiveryAndFinish(t3.group3D, train.liveryColor, polished, train.condition ?? 100);
       const t2 = this.buildCar2D('tender', lineColor);
       const tRoot = new THREE.Group();
+      tRoot.userData.trainId = train.id;
       tRoot.add(t3.group3D, t2.group2D);
       this.group.add(tRoot);
       cars.push({
@@ -1067,6 +1069,7 @@ export class TrainRenderer {
       const w3 = this.buildWagon3D(w);
       const w2 = this.buildCar2D('wagon', lineColor);
       const wRoot = new THREE.Group();
+      wRoot.userData.trainId = train.id;
       wRoot.add(w3.group3D, w2.group2D);
       this.group.add(wRoot);
       cars.push({
@@ -1081,6 +1084,47 @@ export class TrainRenderer {
 
     const sig = `${train.locoType}:${train.wagons.map((w) => w.type).join(',')}:${lineColor}:${livery}:${polished ? 1 : 0}:${condBucket}`;
     return { cars, signature: sig };
+  }
+
+  public pickTrainAt(raycaster: THREE.Raycaster): string | null {
+    const hits = raycaster.intersectObjects(this.group.children, true);
+    for (const hit of hits) {
+      let cur: THREE.Object3D | null = hit.object;
+      while (cur) {
+        if (typeof cur.userData?.trainId === 'string') {
+          return cur.userData.trainId;
+        }
+        cur = cur.parent;
+      }
+    }
+    return null;
+  }
+
+  public pickTrainNearScreen(
+    clientX: number,
+    clientY: number,
+    camera: THREE.Camera,
+    maxPx = 28
+  ): string | null {
+    const tmp = new THREE.Vector3();
+    let bestTrainId: string | null = null;
+    let bestDist = maxPx;
+    for (const [trainId, vis] of this.visuals.entries()) {
+      for (const car of vis.cars) {
+        tmp.copy(car.root.position);
+        tmp.y += 0.12;
+        tmp.project(camera);
+        if (tmp.z <= -1 || tmp.z >= 1) continue;
+        const sx = (tmp.x * 0.5 + 0.5) * window.innerWidth;
+        const sy = (-tmp.y * 0.5 + 0.5) * window.innerHeight;
+        const d = Math.hypot(sx - clientX, sy - clientY);
+        if (d < bestDist) {
+          bestDist = d;
+          bestTrainId = trainId;
+        }
+      }
+    }
+    return bestTrainId;
   }
 
   sync(

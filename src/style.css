@@ -112,7 +112,15 @@ body,
   background: #c9342b;
   color: #fff;
   border-color: #ffd0cc;
+  z-index: 3;
   animation: pulseStall 1s infinite alternate;
+}
+
+.badge-train {
+  background: rgba(42, 34, 24, 0.92);
+  color: #f6e7c8;
+  border-color: #c89d54;
+  z-index: 2;
 }
 
 @keyframes pulseStall {

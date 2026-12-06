@@ -638,9 +638,20 @@ let currentPlan: TrackPlanResult | null = null;
 let reshapeGrabHexKey: string | null = null;
 let currentReshape: TrackReshapePlan | null = null;
 let selectClickHexKey: string | null = null;
+let selectClickTrainId: string | null = null;
 let selectClickShift = false;
 let pointerClientX = 0;
 let pointerClientY = 0;
+
+function pickTrainAtPointer(clientX: number, clientY: number): string | null {
+  ndc.x = (clientX / window.innerWidth) * 2 - 1;
+  ndc.y = -(clientY / window.innerHeight) * 2 + 1;
+  raycaster.setFromCamera(ndc, sceneMgr.cameraCtrl.camera);
+  return (
+    trainRenderer.pickTrainAt(raycaster) ??
+    trainRenderer.pickTrainNearScreen(clientX, clientY, sceneMgr.cameraCtrl.camera, 28)
+  );
+}
 
 function pickHexAt(clientX: number, clientY: number): string | null {
   ndc.x = (clientX / window.innerWidth) * 2 - 1;
@@ -658,6 +669,7 @@ function cancelTrackDrag(): void {
   reshapeGrabHexKey = null;
   currentReshape = null;
   selectClickHexKey = null;
+  selectClickTrainId = null;
   railRenderer.setTrackPreview(state, null, false);
   hud.updateTrackTooltip(false, 0, 0, null, false);
   hud.updateReshapeTooltip(false, 0, 0, null, false);
@@ -749,7 +761,12 @@ canvas.addEventListener('pointermove', (e) => {
   } else {
     terrainRenderer.setHoveredHex(tile, 'default');
     hud.updateBuildTooltip(false, 0, 0, null);
-    if (hud.activeTool === 'select' && !hud.addingStopToLineId && isReshapableRailHex(hoveredHexKey)) {
+    const hoveredTrainId =
+      hud.activeTool === 'select' && !hud.addingStopToLineId && !dragStartHexKey && !reshapeGrabHexKey
+        ? pickTrainAtPointer(e.clientX, e.clientY)
+        : null;
+    canvas.style.cursor = hoveredTrainId ? 'pointer' : '';
+    if (hud.activeTool === 'select' && !hoveredTrainId && !hud.addingStopToLineId && isReshapableRailHex(hoveredHexKey)) {
       hud.updateUnusedRailHint(true, pointerClientX, pointerClientY);
     } else {
       hud.updateUnusedRailHint(false, 0, 0);
@@ -762,7 +779,15 @@ canvas.addEventListener('pointerdown', (e) => {
   if (e.button !== 0) return;
 
   const hitHex = pickHexAt(e.clientX, e.clientY);
-  if (!hitHex) return;
+  const hitTrainId = hud.activeTool === 'select' && !hud.addingStopToLineId ? pickTrainAtPointer(e.clientX, e.clientY) : null;
+  if (!hitHex) {
+    if (hitTrainId) {
+      selectClickTrainId = hitTrainId;
+      selectClickHexKey = null;
+      selectClickShift = e.shiftKey;
+    }
+    return;
+  }
 
   if (hud.activeTool === 'track') {
     dragStartHexKey = hitHex;
@@ -809,11 +834,12 @@ canvas.addEventListener('pointerdown', (e) => {
     return;
   }
 
-  if (!hud.addingStopToLineId && isReshapableRailHex(hitHex)) {
+  if (!hud.addingStopToLineId && !hitTrainId && isReshapableRailHex(hitHex)) {
     reshapeGrabHexKey = hitHex;
     currentReshape = null;
   }
   selectClickHexKey = hitHex;
+  selectClickTrainId = hitTrainId;
   selectClickShift = e.shiftKey;
 });
 
@@ -919,16 +945,20 @@ window.addEventListener('pointerup', (e) => {
   }
 
   // Regular click in Select mode (if not panning)
-  if (hud.activeTool === 'select' && selectClickHexKey && !sceneMgr.cameraCtrl.didLeftPanDrag) {
-    const hitHex = selectClickHexKey;
-    const tile = state.tiles[hitHex];
-    const trainAtHex = Object.values(state.trains).find(
-      (t) => t.lastHexKey === hitHex || t.trail.some((tr) => tr.hexKey === hitHex)
-    );
-    if (trainAtHex && (!tile?.buildingId || selectClickShift)) {
-      hud.selectTrain(trainAtHex.id);
-    } else {
-      hud.selectHex(hitHex);
+  if (hud.activeTool === 'select' && (selectClickTrainId || selectClickHexKey) && !sceneMgr.cameraCtrl.didLeftPanDrag) {
+    if (selectClickTrainId && state.trains[selectClickTrainId]) {
+      hud.selectTrain(selectClickTrainId);
+    } else if (selectClickHexKey) {
+      const hitHex = selectClickHexKey;
+      const tile = state.tiles[hitHex];
+      const trainAtHex = Object.values(state.trains).find(
+        (t) => t.lastHexKey === hitHex || t.trail.some((tr) => tr.hexKey === hitHex)
+      );
+      if (trainAtHex && (!tile?.buildingId || selectClickShift)) {
+        hud.selectTrain(trainAtHex.id);
+      } else {
+        hud.selectHex(hitHex);
+      }
     }
   }
   cancelTrackDrag();

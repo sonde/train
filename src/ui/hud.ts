@@ -1229,7 +1229,7 @@ export class GameHud {
         <button class="btn ${this.activeTool === 'build' ? 'active' : ''}" data-tool="build">Build (5)</button>
         <span style="width:1px;height:20px;background:var(--border-subtle);margin:0 2px;"></span>
         <button class="btn ${this.activeDrawer === 'lines' ? 'active' : ''}" id="btn-drawer-lines">Lines (L)</button>
-        <button class="btn ${this.activeDrawer === 'fleet' ? 'active' : ''}" id="btn-drawer-fleet">Fleet / Depot (T)</button>
+        <button class="btn ${this.activeDrawer === 'fleet' ? 'active' : ''}" id="btn-drawer-fleet">Trains &amp; Workshop (T)</button>
         <button class="btn ${this.activeDrawer === 'bank' ? 'active' : ''}" id="btn-drawer-bank">${bankUnlocked ? 'Bank & Market (B)' : 'Supply Market (B)'}</button>
       </div>
     `;
@@ -2084,8 +2084,8 @@ export class GameHud {
               </select>
               <button class="btn" data-follow-train="${t.id}">Follow</button>
               <button class="btn" data-closeup-train="${t.id}" title="Ultra-close Railfan view">👁</button>
-              <button class="btn" data-inspect-train="${t.id}">Workshop</button>
             </div>
+            <button class="btn btn-primary" data-inspect-train="${t.id}" style="width:100%;margin-top:5px;">🔧 Open Train Workshop (Wagons · Paint · Upgrades · Repair)</button>
             ${
               isStalled
                 ? `<div class="row" style="margin-top:6px;gap:4px;">
@@ -2101,9 +2101,15 @@ export class GameHud {
 
     this.drawerEl.innerHTML = `
       <div class="drawer-header">
-        <span class="drawer-title">Locomotive Works &amp; Fleet</span>
+        <span class="drawer-title">Trains &amp; Locomotive Workshop</span>
         <button class="btn" id="btn-close-drawer">✕</button>
       </div>
+      ${
+        trainsHtml
+          ? `<div style="font-weight:700;color:var(--accent-gold);margin-bottom:5px;">🚂 Active Trains (Open Workshop to Customize)</div>
+             ${trainsHtml}`
+          : ''
+      }
       <div class="card" style="border-color:var(--border-brass);">
         <div class="row" style="margin-bottom:5px;">
           <span style="font-weight:700;color:var(--accent-gold);">Manufacture Train</span>
@@ -2160,7 +2166,7 @@ export class GameHud {
         <button class="btn btn-primary" id="btn-build-train" style="width:100%;" ${!buildCheck.ok || depots.length === 0 ? 'disabled' : ''}>${buildCheck.ok ? 'Manufacture & Dispatch Train' : buildCheck.reason}</button>
         ${trainAdvice ? this.renderUnblockAdviceHtml(trainAdvice, 'How to Manufacture This Train') : ''}
       </div>
-      ${trainsHtml}
+      ${trainsHtml ? '' : '<div class="muted" style="font-size:10px;">No active trains yet — manufacture your first locomotive above!</div>'}
     `;
 
     this.bindUnblockButtons(this.drawerEl);
@@ -2366,7 +2372,7 @@ export class GameHud {
       this.inspectorEl.style.display = 'block';
       this.inspectorEl.innerHTML = `
         <div class="drawer-header">
-          <span class="drawer-title">${t.name}${t.polished ? ' ✨' : ''}</span>
+          <span class="drawer-title">🚂 ${t.name}${t.polished ? ' ✨' : ''} · Workshop</span>
           <button class="btn" id="btn-close-insp">✕</button>
         </div>
         <div class="muted">${LOCO_SPECS[t.locoType].label} · ${t.polished ? 'Polished (+6% spd)' : `Condition ${cond}%`}</div>
@@ -2957,6 +2963,24 @@ export class GameHud {
               })()
             : '';
 
+        const trainsHere = Object.values(this.state.trains).filter(
+          (tr) => tr.lastHexKey === tile.key || tr.trail.some((s) => s.hexKey === tile.key)
+        );
+        const trainsHereHtml =
+          trainsHere.length > 0
+            ? `<div class="card" style="border-color:var(--border-brass);">
+                 <div style="font-weight:700;color:var(--accent-gold);margin-bottom:4px;">🚂 Trains at ${bld.name}</div>
+                 ${trainsHere
+                   .map(
+                     (tr) =>
+                       `<button class="btn btn-primary" data-insp-open-train="${tr.id}" style="width:100%;margin-bottom:4px;">
+                          🔧 Open ${tr.name} Workshop (${tr.wagons.length}w · ${Math.round(tr.coal)}/${tr.maxCoal} Coal)
+                        </button>`
+                   )
+                   .join('')}
+               </div>`
+            : '';
+
         this.inspectorEl.innerHTML = `
           <div class="drawer-header">
             <span class="drawer-title">${bld.name}</span>
@@ -2964,6 +2988,7 @@ export class GameHud {
           </div>
           <div class="muted">${spec.label} · Level ${bld.level} · Hex (${tile.q},${tile.r})</div>
           <p class="muted" style="margin:6px 0;">${spec.description}</p>
+          ${trainsHereHtml}
           ${bld.type === 'town' ? `<button class="btn btn-primary" id="btn-enter-city-view" style="width:100%;margin-bottom:8px;">🏘 Enter City View (C)</button>` : ''}
           ${townReqHtml}
           ${workshopDiagHtml}
@@ -3020,6 +3045,12 @@ export class GameHud {
           this.renderInspector();
         });
         this.bindUnblockButtons(this.inspectorEl);
+        this.inspectorEl.querySelectorAll('[data-insp-open-train]').forEach((el) => {
+          el.addEventListener('click', () => {
+            const tid = (el as HTMLElement).dataset.inspOpenTrain;
+            if (tid) this.selectTrain(tid);
+          });
+        });
         this.inspectorEl.querySelectorAll('[data-order-supply]').forEach((el) => {
           el.addEventListener('click', () => this.cb.onBuyEmergencyMaterials());
         });
@@ -3330,6 +3361,12 @@ export class GameHud {
           this.renderInspector();
         });
         this.bindUnblockButtons(this.inspectorEl);
+        this.inspectorEl.querySelectorAll('[data-insp-open-train]').forEach((el) => {
+          el.addEventListener('click', () => {
+            const tid = (el as HTMLElement).dataset.inspOpenTrain;
+            if (tid) this.selectTrain(tid);
+          });
+        });
         this.inspectorEl.querySelectorAll('[data-order-supply]').forEach((el) => {
           el.addEventListener('click', () => this.cb.onBuyEmergencyMaterials());
         });
