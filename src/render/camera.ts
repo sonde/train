@@ -123,8 +123,8 @@ export class CameraController {
   enterCityView(hexKey: string, x: number, y: number, z: number, insets?: ViewportInsets): void {
     this.followTrainId = null;
     this.cityViewHexKey = hexKey;
-    this.desiredZoomT = 0;
-    const off = this.computeSafeTargetOffset(4.3, 27, 45, insets);
+    this.desiredZoomT = 0.11;
+    const off = this.computeSafeTargetOffset(2.9, 24, 44, insets);
     this.desiredTarget.set(x + off.dx, y + 0.08, z + off.dz);
   }
 
@@ -157,9 +157,12 @@ export class CameraController {
     this.followTrainId = null;
     this.cityViewHexKey = null;
     this.showcaseActive = false;
-    const nextZoomT = closeZoom && this.desiredZoomT > 0.24 ? 0.18 : this.desiredZoomT;
-    if (closeZoom && this.desiredZoomT > 0.24) {
-      this.desiredZoomT = 0.18;
+    let nextZoomT = this.desiredZoomT;
+    if (closeZoom) {
+      if (nextZoomT < 0.25 || nextZoomT > 0.36) {
+        nextZoomT = 0.29;
+      }
+      this.desiredZoomT = nextZoomT;
     }
     const { dist, pitchDeg, fov } = this.computeCameraPose(nextZoomT);
     const off = this.computeSafeTargetOffset(dist, pitchDeg, fov, insets);

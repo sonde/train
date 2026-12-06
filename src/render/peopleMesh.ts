@@ -82,6 +82,7 @@ interface PedestrianAgent {
   pauseTimer: number;
   walkSpeed: number;
   phase: number;
+  onPlatform?: boolean;
 }
 
 const COAT_COLORS = ['#2e3440', '#4a3228', '#2f4538', '#5e2c2c', '#3c4a5c', '#5b4632'];
@@ -320,9 +321,9 @@ export class PeopleRenderer {
         };
 
         for (let i = 0; i < 2; i++) {
-          const lz = 0.285 + (i % 2) * 0.04;
-          const pA = toWorld(-0.26 + rng() * 0.1, lz);
-          const pB = toWorld(0.26 - rng() * 0.1, lz);
+          const lz = i === 0 ? 0.325 : 0.405;
+          const pA = toWorld(-0.29 + rng() * 0.08, lz);
+          const pB = toWorld(0.29 - rng() * 0.08, lz);
           const mesh = this.buildPersonMesh(i === 0 ? 'passenger' : 'worker', rng);
           mesh.position.set(pA.x, pA.y, pA.z);
           this.group.add(mesh);
@@ -334,9 +335,10 @@ export class PeopleRenderer {
             z: pA.z,
             waypoints: [pA, pB],
             wpIdx: 1,
-            pauseTimer: rng() * 2.0,
+            pauseTimer: 0.4 + rng() * 1.4,
             walkSpeed: 0.16 + rng() * 0.08,
             phase: rng() * Math.PI * 2,
+            onPlatform: true,
           });
         }
       } else if (
@@ -407,6 +409,7 @@ export class PeopleRenderer {
     const stepDt = Math.min(dt, 0.08) * Math.max(0.5, state.speedMultiplier || 1);
 
     for (const ag of this.agents) {
+      const safeRadius = ag.onPlatform ? 0.21 : 0.52;
       let moving = false;
       if (ag.pauseTimer > 0) {
         ag.pauseTimer -= stepDt;
@@ -422,20 +425,23 @@ export class PeopleRenderer {
           const moveStep = Math.min(dist, ag.walkSpeed * stepDt);
           const nx = ag.x + (dx / dist) * moveStep;
           const nz = ag.z + (dz / dist) * moveStep;
-          const safe = avoidTrainsForPedestrian(nx, nz, safetyCars, 0.52);
+          const safe = avoidTrainsForPedestrian(nx, nz, safetyCars, safeRadius);
           ag.x = safe.x;
           ag.z = safe.z;
           if (!safe.yielded) {
             moving = true;
             ag.mesh.rotation.y = Math.atan2(dx, dz);
           } else {
+            if (!ag.onPlatform && safetyCars.some((c) => Math.hypot(target.x - c.x, target.z - c.z) < 0.56)) {
+              ag.wpIdx = (ag.wpIdx + 1) % ag.waypoints.length;
+            }
             ag.pauseTimer = Math.max(ag.pauseTimer, 0.35);
           }
         }
       }
 
       // Always verify safety even while paused (in case an approaching train passes nearby)
-      const guard = avoidTrainsForPedestrian(ag.x, ag.z, safetyCars, 0.52);
+      const guard = avoidTrainsForPedestrian(ag.x, ag.z, safetyCars, safeRadius);
       ag.x = guard.x;
       ag.z = guard.z;
 

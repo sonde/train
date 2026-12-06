@@ -71,7 +71,7 @@ describe('end-to-end guide playthrough (commissioning first 3 trains)', () => {
         if (hub) {
           buildTrainAtDepot(state, hub.id, 'penydarren_1804', ['hopper', 'flatbed'], null);
         }
-      } else if (nextStep.id === 'ch1_connect_yards') {
+      } else if (nextStep.id === 'ch1_connect_iron_yard' || nextStep.id === 'ch1_connect_timber_yard') {
         const target = nextStep.focusHexKey;
         if (target) {
           const ac = planAutoConnectToHex(state, target, true);
@@ -79,17 +79,26 @@ describe('end-to-end guide playthrough (commissioning first 3 trains)', () => {
             commitTrackPlan(state, ac.plan);
           }
         }
-      } else if (nextStep.id === 'ch1_deposit_stop') {
+      } else if (nextStep.id === 'ch1_coal_track') {
         const target = nextStep.focusHexKey;
         if (target) {
           const ac = planAutoConnectToHex(state, target, true);
           if (ac && canAffordCost(state, ac.plan.totalCost).ok) {
-            if (commitTrackPlan(state, ac.plan).ok) {
-              placeBuilding(state, 'train_stop', ac.targetHexKey);
-            }
+            commitTrackPlan(state, ac.plan);
           }
         }
-      } else if (nextStep.id === 'ch1_first_extractor') {
+      } else if (nextStep.id === 'ch1_coal_stop') {
+        const target = nextStep.focusHexKey;
+        if (target) {
+          const coalHex = Object.values(state.tiles).find((t) => t.resource === 'coal' && !t.buildingId)?.key ?? '4,-2';
+          const ac = planAutoConnectToHex(state, coalHex, true);
+          if (ac && state.tiles[ac.targetHexKey]?.rails.length > 0) {
+            placeBuilding(state, 'train_stop', ac.targetHexKey);
+          } else if (state.tiles[target]?.rails.length > 0) {
+            placeBuilding(state, 'train_stop', target);
+          }
+        }
+      } else if (nextStep.id === 'ch1_coal_mine') {
         if (nextStep.focusHexKey) {
           placeBuilding(state, 'coal_mine', nextStep.focusHexKey);
         }

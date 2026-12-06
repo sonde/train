@@ -443,6 +443,10 @@ const hud = new GameHud(hudRoot, state, {
     if (hud.activeCityTownId) hud.setCityView(null);
     focusHexInSafeArea(hexKey, closeZoom ?? true);
   },
+  onFrameHexes: (hexKeys) => {
+    if (hud.activeCityTownId) hud.setCityView(null);
+    frameHexKeys(hexKeys, 0.30, 0.44);
+  },
   onEnterCityView: (townId) => {
     const bld = state.buildings[townId];
     const tile = bld ? state.tiles[bld.hexKey] : undefined;

@@ -1,6 +1,12 @@
 import { hexDistance, hexNeighbors, oppositePort } from './hex';
 import { isLocoUnlockedByHistory } from './history';
-import { canAffordCost, getIndustrialPoolBuildings, getNetworkStock, spendCost } from './trackBuilder';
+import {
+  canAffordCost,
+  getIndustrialPoolBuildings,
+  getNetworkStock,
+  getRailworksConnectedHexes,
+  spendCost,
+} from './trackBuilder';
 import {
   BUILDING_SPECS,
   Building,
@@ -17,7 +23,182 @@ import {
   WAGON_SPECS,
   WagonType,
 } from './types';
-import { emptyStorage } from './worldGen';
+import { STARTER_COAL_HEX, emptyStorage } from './worldGen';
+
+export function countConnectedRailHexes(state: GameState, startHexKey: string, limit = 6): number {
+  const startTile = state.tiles[startHexKey];
+  if (!startTile || startTile.rails.length === 0) return 0;
+
+  const visited = new Set<string>([startHexKey]);
+  const queue = [startHexKey];
+  while (queue.length > 0 && visited.size < limit) {
+    const key = queue.shift()!;
+    const tile = state.tiles[key];
+    if (!tile) continue;
+    for (const rail of tile.rails) {
+      for (const port of [rail.portA, rail.portB]) {
+        const nb = hexNeighbors(tile.q, tile.r)[port];
+        if (!nb || visited.has(nb.key)) continue;
+        const nbTile = state.tiles[nb.key];
+        if (!nbTile || nbTile.rails.length === 0) continue;
+        const opp = oppositePort(port);
+        const myElev = port === rail.portA ? rail.elevA : rail.elevB;
+        const connected = nbTile.rails.some(
+          (nr) =>
+            (nr.portA === opp && Math.abs(nr.elevA - myElev) < 0.01) ||
+            (nr.portB === opp && Math.abs(nr.elevB - myElev) < 0.01)
+        );
+        if (connected) {
+          visited.add(nb.key);
+          queue.push(nb.key);
+          if (visited.size >= limit) return visited.size;
+        }
+      }
+    }
+  }
+  return visited.size;
+}
+
+function addCostTo(target: ResourceCost, add: ResourceCost, mult = 1): void {
+  target.cash += Math.round(add.cash * mult);
+  target.iron += Math.round(add.iron * mult);
+  target.timber += Math.round(add.timber * mult);
+  target.coal = (target.coal ?? 0) + Math.round((add.coal ?? 0) * mult);
+}
+
+/**
+ * Reserves the exact minimum Coin, Ore, Wood, and Coal needed to complete remaining
+ * Chapter 1 Quick-Start charter essentials so optional extras cannot soft-lock a new player.
+ */
+export function getChapter1ProtectedReserve(state: GameState): ResourceCost {
+  const zero: ResourceCost = { cash: 0, iron: 0, timber: 0, coal: 0 };
+  if (state.guideCompletedChapters.includes(0)) return zero;
+
+  const lines = Object.values(state.lines);
+  const trains = Object.values(state.trains);
+  const hasRunningLine = lines.some((l) => l.stops.length >= 2 && trains.some((t) => t.lineId === l.id));
+  if (hasRunningLine) return zero;
+
+  const reserve: ResourceCost = { cash: 0, iron: 0, timber: 0, coal: 0 };
+  const rw = state.buildings[state.railworksId];
+  const rwHexes = getRailworksConnectedHexes(state);
+
+  const hasMillbrookStop = Boolean(
+    rw && getAdjacentBuildings(state, rw.hexKey).some((b) => b.type === 'train_stop')
+  );
+  if (!hasMillbrookStop) {
+    addCostTo(reserve, RAIL_COSTS.flat);
+    addCostTo(reserve, BUILDING_SPECS.train_stop.cost);
+  }
+
+  if (trains.length === 0) {
+    addCostTo(reserve, computeTrainComposeCost('penydarren_1804', ['hopper', 'flatbed']));
+  }
+
+  const allBlds = Object.values(state.buildings);
+  const isConnected = (bld: Building): boolean => {
+    if (rwHexes.has(bld.hexKey)) return true;
+    const tile = state.tiles[bld.hexKey];
+    if (!tile) return false;
+    return hexNeighbors(tile.q, tile.r).some((nb) => rwHexes.has(nb.key));
+  };
+
+  for (const name of ['Iron Rail Storage', 'Railway Sleepers Yard']) {
+    const yard = allBlds.find((b) => b.type === 'storage_yard' && b.name === name);
+    if (yard && !isConnected(yard)) {
+      addCostTo(reserve, RAIL_COSTS.flat);
+    }
+  }
+
+  const hasExtractor = allBlds.some(
+    (b) => b.type === 'coal_mine' || b.type === 'iron_mine' || b.type === 'lumber_camp'
+  );
+  const hasConnectedDepositStop = Object.values(state.tiles).some((tile) => {
+    if (tile.resource === 'none') return false;
+    return getAdjacentBuildings(state, tile.key).some((b) => b.type === 'train_stop' && rwHexes.has(b.hexKey));
+  });
+  const hasConnectedTrackBesideCoal = (() => {
+    const t = state.tiles[STARTER_COAL_HEX];
+    if (!t) return false;
+    return hexNeighbors(t.q, t.r).some((nb) => rwHexes.has(nb.key));
+  })();
+
+  if (!hasConnectedDepositStop) {
+    if (!hasConnectedTrackBesideCoal) {
+      addCostTo(reserve, RAIL_COSTS.flat, 2);
+    }
+    addCostTo(reserve, BUILDING_SPECS.train_stop.cost);
+  }
+  if (!hasExtractor) {
+    addCostTo(reserve, BUILDING_SPECS.coal_mine.cost);
+  }
+
+  return reserve;
+}
+
+export function checkChapter1ReserveForOptionalSpend(
+  state: GameState,
+  spend: ResourceCost,
+  subtractEssential?: ResourceCost
+): { ok: boolean; reason?: string } {
+  const reserve = getChapter1ProtectedReserve(state);
+  if (subtractEssential) {
+    reserve.cash = Math.max(0, reserve.cash - subtractEssential.cash);
+    reserve.iron = Math.max(0, reserve.iron - subtractEssential.iron);
+    reserve.timber = Math.max(0, reserve.timber - subtractEssential.timber);
+    reserve.coal = Math.max(0, (reserve.coal ?? 0) - (subtractEssential.coal ?? 0));
+  }
+  if (reserve.cash <= 0 && reserve.iron <= 0 && reserve.timber <= 0 && (reserve.coal ?? 0) <= 0) {
+    return { ok: true };
+  }
+
+  const stock = getNetworkStock(state);
+  if (
+    state.cash - spend.cash < reserve.cash ||
+    stock.iron - spend.iron < reserve.iron ||
+    stock.timber - spend.timber < reserve.timber ||
+    stock.coal - (spend.coal ?? 0) < (reserve.coal ?? 0)
+  ) {
+    return {
+      ok: false,
+      reason: 'Reserved for Chapter 1 Charter — finish connecting your Coal Mine & first Line before buying extras!',
+    };
+  }
+  return { ok: true };
+}
+
+export function grantChapter1CharterRescue(
+  state: GameState,
+  targetCost: ResourceCost
+): { ok: boolean; granted: string } {
+  const stock = getNetworkStock(state);
+  const rw = state.buildings[state.railworksId];
+  const parts: string[] = [];
+
+  const needCash = Math.max(0, Math.ceil(targetCost.cash - state.cash));
+  if (needCash > 0) {
+    state.cash += needCash;
+    parts.push(`+$${needCash}`);
+  }
+  if (rw) {
+    const needIron = Math.max(0, Math.ceil(targetCost.iron - stock.iron));
+    const needTimber = Math.max(0, Math.ceil(targetCost.timber - stock.timber));
+    const needCoal = Math.max(0, Math.ceil((targetCost.coal ?? 0) - stock.coal));
+    if (needIron > 0) {
+      rw.storage.iron += needIron;
+      parts.push(`+${needIron} Ore`);
+    }
+    if (needTimber > 0) {
+      rw.storage.timber += needTimber;
+      parts.push(`+${needTimber} Wood`);
+    }
+    if (needCoal > 0) {
+      rw.storage.coal += needCoal;
+      parts.push(`+${needCoal} Coal`);
+    }
+  }
+  return { ok: true, granted: parts.join(', ') || 'Charter Grant Ready' };
+}
 
 export function getHighestTownLevel(state: GameState): 1 | 2 | 3 | 4 {
   let maxLv: 1 | 2 | 3 | 4 = 1;
@@ -280,6 +461,18 @@ export function placeBuilding(
   if (!check.ok) return check;
 
   const spec = BUILDING_SPECS[type];
+  const isCh1Exempt =
+    type === 'train_stop' ||
+    type === 'coal_mine' ||
+    type === 'iron_mine' ||
+    type === 'lumber_camp' ||
+    type === 'smelter' ||
+    type === 'rolling_mill' ||
+    type === 'machine_works';
+  if (!isCh1Exempt) {
+    const resGuard = checkChapter1ReserveForOptionalSpend(state, spec.cost);
+    if (!resGuard.ok) return resGuard;
+  }
   if (!spendCost(state, spec.cost)) {
     return { ok: false, reason: 'Insufficient resources' };
   }
@@ -334,6 +527,8 @@ export function upgradeBuilding(state: GameState, buildingId: string): { ok: boo
   if (!bld) return { ok: false, reason: 'Building not found' };
   const cost = getBuildingUpgradeCost(bld);
   if (!cost) return { ok: false, reason: 'Max level reached' };
+  const resGuard = checkChapter1ReserveForOptionalSpend(state, cost);
+  if (!resGuard.ok) return resGuard;
   const afford = canAffordCost(state, cost);
   if (!afford.ok) return afford;
 
@@ -417,8 +612,20 @@ export function canBuildTrain(
   if (!tile || tile.rails.length === 0) {
     return { ok: false, reason: 'Station has no track' };
   }
+  if (wagonTypes.length > 2 && countConnectedRailHexes(state, depot.hexKey) < 2) {
+    return {
+      ok: false,
+      reason: 'Extend track beyond the station before building 3+ wagons (1-hex station fits up to 2 wagons).',
+    };
+  }
 
   const cost = computeTrainComposeCost(locoType, wagonTypes);
+  const isStarterTrain =
+    Object.keys(state.trains).length === 0 && wagonTypes.length <= 2;
+  if (!isStarterTrain) {
+    const resGuard = checkChapter1ReserveForOptionalSpend(state, cost);
+    if (!resGuard.ok) return resGuard;
+  }
   return canAffordCost(state, cost);
 }
 
@@ -543,6 +750,10 @@ export function setTrainLivery(state: GameState, trainId: string, colorHex: stri
   if (colorHex !== '' && state.cash < TRAIN_LIVERY_COST) {
     return { ok: false, reason: `Need $${TRAIN_LIVERY_COST} for livery paint` };
   }
+  if (colorHex !== '') {
+    const resGuard = checkChapter1ReserveForOptionalSpend(state, { cash: TRAIN_LIVERY_COST, iron: 0, timber: 0 });
+    if (!resGuard.ok) return resGuard;
+  }
   if (colorHex !== '') state.cash -= TRAIN_LIVERY_COST;
   train.liveryColor = colorHex || undefined;
   return { ok: true };
@@ -554,6 +765,8 @@ export function polishTrain(state: GameState, trainId: string): { ok: boolean; r
   if (state.cash < TRAIN_POLISH_COST) {
     return { ok: false, reason: `Need $${TRAIN_POLISH_COST} to polish locomotive` };
   }
+  const resGuard = checkChapter1ReserveForOptionalSpend(state, { cash: TRAIN_POLISH_COST, iron: 0, timber: 0 });
+  if (!resGuard.ok) return resGuard;
   state.cash -= TRAIN_POLISH_COST;
   train.polished = true;
   train.condition = Math.min(100, Math.round((train.condition ?? 100) + 15));
@@ -621,6 +834,8 @@ export function upgradeTrain(
   }
   const cost = getTrainUpgradeCost(kind, level);
   if (!cost) return { ok: false, reason: 'Already upgraded' };
+  const resGuard = checkChapter1ReserveForOptionalSpend(state, cost);
+  if (!resGuard.ok) return resGuard;
   const afford = canAffordCost(state, cost);
   if (!afford.ok) return afford;
 
@@ -668,9 +883,17 @@ export function addWagonToTrain(
   if (train.wagons.length >= 5) {
     return { ok: false, reason: 'Maximum 5 wagons per trainset' };
   }
+  if (!train.parkedInYard && train.wagons.length >= 2 && countConnectedRailHexes(state, train.lastHexKey) < 2) {
+    return {
+      ok: false,
+      reason: 'Extend track beyond the station before coupling 3+ wagons (1-hex siding fits up to 2 wagons).',
+    };
+  }
   const wUnlock = isWagonUnlocked(state, wagonType);
   if (!wUnlock.ok) return wUnlock;
   const spec = WAGON_SPECS[wagonType];
+  const resGuard = checkChapter1ReserveForOptionalSpend(state, spec.cost);
+  if (!resGuard.ok) return resGuard;
   const afford = canAffordCost(state, spec.cost);
   if (!afford.ok) return afford;
 
@@ -2469,6 +2692,8 @@ export function manufactureLocomotiveToYard(
   }
 
   const cost = LOCO_SPECS[locoType].cost;
+  const resGuard = checkChapter1ReserveForOptionalSpend(state, cost);
+  if (!resGuard.ok) return resGuard;
   const afford = canAffordCost(state, cost);
   if (!afford.ok) return { ok: false, reason: afford.reason };
 
@@ -2552,6 +2777,8 @@ export function manufactureWagonToYard(
       reason: 'Wagon Stalls full — build or upgrade an Engine Yard & Stalls, or couple spare wagons onto trains',
     };
   }
+  const resGuard = checkChapter1ReserveForOptionalSpend(state, spec.cost);
+  if (!resGuard.ok) return resGuard;
   const afford = canAffordCost(state, spec.cost);
   if (!afford.ok) return afford;
   if (!spendCost(state, spec.cost)) {
@@ -2606,6 +2833,12 @@ export function coupleWagonFromYard(
   if (!train) return { ok: false, reason: 'Train not found' };
   if (train.wagons.length >= 5) {
     return { ok: false, reason: 'Maximum 5 wagons per trainset' };
+  }
+  if (!train.parkedInYard && train.wagons.length >= 2 && countConnectedRailHexes(state, train.lastHexKey) < 2) {
+    return {
+      ok: false,
+      reason: 'Extend track beyond the station before coupling 3+ wagons (1-hex siding fits up to 2 wagons).',
+    };
   }
   const pool = state.yardWagons ?? [];
   if (yardWagonIndex < 0 || yardWagonIndex >= pool.length) {

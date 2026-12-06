@@ -1510,15 +1510,81 @@ function sampleDistanceBack(
   };
 }
 
+function buildVirtualBackTrail(state: GameState, curStep: PathStep, maxLen = 5.5): TrailStep[] {
+  const out: TrailStep[] = [];
+  const visited = new Set<string>([`${curStep.hexKey}:${curStep.inPort}`]);
+  let tile = state.tiles[curStep.hexKey];
+  let exitPort = curStep.inPort;
+  let elev = curStep.elevIn;
+  let totalLen = 0;
+
+  while (tile && totalLen < maxLen && out.length < 4) {
+    const nb = hexNeighbors(tile.q, tile.r)[exitPort];
+    if (!nb) break;
+    const prevTile = state.tiles[nb.key];
+    if (!prevTile || prevTile.rails.length === 0) break;
+
+    const entryOutPort = oppositePort(exitPort);
+    const matchingRail = prevTile.rails.find(
+      (r) =>
+        (r.portB === entryOutPort && Math.abs(r.elevB - elev) < 0.01) ||
+        (r.portA === entryOutPort && Math.abs(r.elevA - elev) < 0.01)
+    );
+    if (!matchingRail) break;
+
+    const matchB = matchingRail.portB === entryOutPort && Math.abs(matchingRail.elevB - elev) < 0.01;
+    const prevInPort = matchB ? matchingRail.portA : matchingRail.portB;
+    const prevElevIn = matchB ? matchingRail.elevA : matchingRail.elevB;
+    const visitKey = `${prevTile.key}:${prevInPort}:${entryOutPort}`;
+    if (visited.has(visitKey)) break;
+    visited.add(visitKey);
+
+    const segLen = railSegmentLength(prevInPort, entryOutPort, prevElevIn, elev);
+    out.push({
+      hexKey: prevTile.key,
+      inPort: prevInPort,
+      outPort: entryOutPort,
+      elevIn: prevElevIn,
+      elevOut: elev,
+      length: segLen,
+    });
+    totalLen += segLen;
+    tile = prevTile;
+    exitPort = prevInPort;
+    elev = prevElevIn;
+  }
+
+  return out;
+}
+
 export function getTrainCarTransforms(state: GameState, train: TrainState): CarTransform[] {
   const pendingDepart =
     train.segProgress === 0 &&
     Boolean(train.path[train.pathIndex] && train.path[train.pathIndex].hexKey !== train.lastHexKey);
   const curStep = pendingDepart ? getParkedStep(state, train) : getCurrentStep(state, train);
-  const curProgress = pendingDepart ? 0.5 : train.segProgress;
+  let curProgress = pendingDepart ? 0.5 : train.segProgress;
   const cars: CarTransform[] = [];
 
-  const locoSample = sampleDistanceBack(state, curStep, curProgress, train.trail, 0);
+  const effectiveTrail = train.trail.length > 0 ? train.trail : buildVirtualBackTrail(state, curStep);
+  const hasTender = LOCO_SPECS[train.locoType].hasTender;
+  const carCountAfterLoco = (hasTender ? 1 : 0) + train.wagons.length;
+
+  // On an isolated 1-hex station stub with no connected rail behind curStep.inPort,
+  // shift visual consist placement forward within the 1-hex rail so wagons stay on the ties.
+  if (effectiveTrail.length === 0 && carCountAfterLoco > 0) {
+    const trailingDist = (hasTender ? 0.54 : train.wagons.length > 0 ? 0.46 : 0) +
+      (hasTender && train.wagons.length > 0 ? 0.48 : 0) +
+      Math.max(0, train.wagons.length - (hasTender ? 0 : 1)) * 0.46 -
+      (hasTender && train.wagons.length > 0 ? 0.46 : 0);
+    const totalNeeded = (hasTender ? 0.54 : 0) + (train.wagons.length > 0 ? (hasTender ? 0.48 : 0.46) + Math.max(0, train.wagons.length - 1) * 0.46 : 0);
+    void trailingDist;
+    const minProgress = Math.min(0.92, (totalNeeded + 0.16) / Math.max(0.1, curStep.length));
+    if (curProgress < minProgress) {
+      curProgress = minProgress;
+    }
+  }
+
+  const locoSample = sampleDistanceBack(state, curStep, curProgress, effectiveTrail, 0);
   if (train.status === 'reversing') {
     const turnFrac = 1 - Math.max(0, Math.min(1, train.waitTimer / REVERSE_DURATION));
     const angle = (1 - turnFrac) * Math.PI;
@@ -1531,16 +1597,15 @@ export function getTrainCarTransforms(state: GameState, train: TrainState): CarT
     cars.push({ kind: 'loco', ...locoSample });
   }
 
-  const hasTender = LOCO_SPECS[train.locoType].hasTender;
   let offset = hasTender ? 0.54 : 0.46;
   if (hasTender) {
-    const tenderSample = sampleDistanceBack(state, curStep, curProgress, train.trail, offset);
+    const tenderSample = sampleDistanceBack(state, curStep, curProgress, effectiveTrail, offset);
     cars.push({ kind: 'tender', ...tenderSample });
     offset += 0.48;
   }
 
   for (let i = 0; i < train.wagons.length; i++) {
-    const wSample = sampleDistanceBack(state, curStep, curProgress, train.trail, offset);
+    const wSample = sampleDistanceBack(state, curStep, curProgress, effectiveTrail, offset);
     cars.push({ kind: 'wagon', wagonIndex: i, ...wSample });
     offset += 0.46;
   }

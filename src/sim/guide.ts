@@ -1,8 +1,8 @@
-import { findAdjacentTrackForStop, getAdjacentBuildings, getHighestTownLevel } from './economy';
+import { computeTrainComposeCost, findAdjacentTrackForStop, getAdjacentBuildings, getHighestTownLevel } from './economy';
 import { hexDistance, hexNeighbors } from './hex';
 import { getRailworksConnectedHexes } from './trackBuilder';
 import { diagnoseLineConnectivity } from './trains';
-import { Building, GameState } from './types';
+import { BUILDING_SPECS, Building, BuildingType, GameState, RAIL_COSTS, ResourceCost } from './types';
 import { STARTER_COAL_HEX, STARTER_FOREST_HEX, STARTER_IRON_HEX } from './worldGen';
 
 export type GuideActionKind =
@@ -12,6 +12,10 @@ export type GuideActionKind =
   | 'fleet_flatbed'
   | 'fleet'
   | 'lines'
+  | 'build_stop'
+  | 'build_coal_mine'
+  | 'build_iron_mine'
+  | 'build_lumber_camp'
   | 'build_smelter'
   | 'build_rolling_mill'
   | 'build_machine_works'
@@ -24,6 +28,10 @@ export interface GuideStep {
   label: string;
   done: boolean;
   focusHexKey?: string;
+  frameHexKeys?: string[];
+  highlightTool?: 'track' | 'build' | 'lines' | 'workshop' | 'city';
+  highlightBuildType?: BuildingType;
+  requiredCost?: ResourceCost;
   actionKind: GuideActionKind;
   actionLabel: string;
 }
@@ -48,9 +56,11 @@ export const CHAPTER_REWARD_CASH = 120;
 export const STEP_REWARDS: Record<string, { cash: number; iron?: number; timber?: number; coal?: number; label: string }> = {
   ch1_millbrook_stop: { cash: 25, label: 'Town Station Grant' },
   ch1_first_train: { cash: 45, label: 'Locomotive Charter Grant' },
-  ch1_connect_yards: { cash: 80, label: 'Supply Yard Connection Grant' },
-  ch1_deposit_stop: { cash: 90, label: 'Deposit Siding Grant' },
-  ch1_first_extractor: { cash: 40, label: 'Mining Permit Grant' },
+  ch1_connect_iron_yard: { cash: 40, label: 'Iron Yard Connection Grant' },
+  ch1_connect_timber_yard: { cash: 40, label: 'Sleepers Yard Connection Grant' },
+  ch1_coal_track: { cash: 45, label: 'Coalfield Track Grant' },
+  ch1_coal_stop: { cash: 45, label: 'Coal Siding Grant' },
+  ch1_coal_mine: { cash: 40, label: 'Mining Permit Grant' },
   ch2_iron_stop: { cash: 60, timber: 8, label: 'Iron Siding Wood Grant' },
   ch2_iron_mine: { cash: 50, coal: 6, label: 'Ore Charter Grant' },
   ch2_iron_line: { cash: 65, timber: 10, label: 'Ore Freight Contract' },
@@ -153,18 +163,17 @@ export function evaluateGuide(state: GameState): GuideSnapshot {
   );
 
   // --- Chapter 1: From-Scratch Quick Start ---
-  const millbrookHasStop = Boolean(
-    millbrook && getAdjacentBuildings(state, millbrook.hexKey).some((b) => b.type === 'train_stop')
-  );
+  const millbrookStop = millbrook
+    ? getAdjacentBuildings(state, millbrook.hexKey).find((b) => b.type === 'train_stop')
+    : undefined;
+  const millbrookHasStop = Boolean(millbrookStop);
+  const hubStopHex = millbrookStop?.hexKey ?? '0,-1';
   const hasBoughtFirstTrain = allTrains.length >= 1;
 
-  const starterYards = allBuildings.filter(
-    (b) =>
-      b.type === 'storage_yard' &&
-      (b.name === 'Iron Rail Storage' || b.name === 'Railway Sleepers Yard')
-  );
-  const unconnectedYard = starterYards.find((y) => !isBuildingConnectedToRailworks(state, rwHexes, y));
-  const yardsConnected = starterYards.length === 0 || !unconnectedYard;
+  const ironYard = allBuildings.find((b) => b.type === 'storage_yard' && b.name === 'Iron Rail Storage');
+  const sleepersYard = allBuildings.find((b) => b.type === 'storage_yard' && b.name === 'Railway Sleepers Yard');
+  const ironYardConnected = !ironYard || isBuildingConnectedToRailworks(state, rwHexes, ironYard);
+  const sleepersYardConnected = !sleepersYard || isBuildingConnectedToRailworks(state, rwHexes, sleepersYard);
 
   const nearestCoal = findNearestDepositHex(state, 'coal');
   const nearestIron = findNearestDepositHex(state, 'iron');
@@ -199,55 +208,108 @@ export function evaluateGuide(state: GameState): GuideSnapshot {
       ? STARTER_COAL_HEX
       : pickClosestDeposit());
 
+  const connectedDepositTrackHex = firstDepositTarget
+    ? findAdjacentTrackForStop(state, firstDepositTarget, rwHexes) ?? undefined
+    : undefined;
+  const firstDepositTrackDone = Boolean(connectedDepositTrackHex || firstDepositStopDone);
+
   const hasFirstRunningLine = allLines.some(
     (l) => l.stops.length >= 2 && linesWithTrains.has(l.id) && diagnoseLineConnectivity(state, l).ok
   );
 
+  const firstStationCost: ResourceCost = {
+    cash: RAIL_COSTS.flat.cash + BUILDING_SPECS.train_stop.cost.cash,
+    iron: RAIL_COSTS.flat.iron + BUILDING_SPECS.train_stop.cost.iron,
+    timber: RAIL_COSTS.flat.timber + BUILDING_SPECS.train_stop.cost.timber,
+    coal: (RAIL_COSTS.flat.coal ?? 0) + (BUILDING_SPECS.train_stop.cost.coal ?? 0),
+  };
+
   const ch1Steps: GuideStep[] = [
     {
       id: 'ch1_millbrook_stop',
-      label: 'Build first Train Station in Millbrook',
+      label: 'Build Train Station in Millbrook',
       done: millbrookHasStop,
       focusHexKey: millbrook?.hexKey ?? '0,0',
+      highlightTool: 'city',
+      requiredCost: firstStationCost,
       actionKind: 'city_view',
-      actionLabel: 'City View',
+      actionLabel: 'Open Millbrook',
     },
     {
       id: 'ch1_first_train',
-      label: 'Buy first Train (Hopper + Flatbed)',
+      label: 'Buy Starter Train (Hopper + Flatbed)',
       done: hasBoughtFirstTrain,
+      highlightTool: 'workshop',
+      requiredCost: computeTrainComposeCost('penydarren_1804', ['hopper', 'flatbed']),
       actionKind: 'fleet_flatbed',
       actionLabel: 'Buy Train',
     },
     {
-      id: 'ch1_connect_yards',
-      label: 'Lay tracks past Iron Rail & Sleepers Yards',
-      done: yardsConnected,
-      focusHexKey: unconnectedYard?.hexKey ?? '-1,-2',
-      actionKind: 'focus',
-      actionLabel: 'Show Yard',
+      id: 'ch1_connect_iron_yard',
+      label: 'Lay Track past Iron Rail Storage',
+      done: ironYardConnected,
+      focusHexKey: ironYard?.hexKey ?? '-1,-2',
+      frameHexKeys: [hubStopHex, ironYard?.hexKey ?? '-1,-2'],
+      highlightTool: 'track',
+      requiredCost: RAIL_COSTS.flat,
+      actionKind: 'track',
+      actionLabel: 'Lay Track',
     },
     {
-      id: 'ch1_deposit_stop',
-      label: 'Lay track past Coal Deposit & build Station',
-      done: firstDepositStopDone,
+      id: 'ch1_connect_timber_yard',
+      label: 'Lay Track past Sleepers Yard',
+      done: sleepersYardConnected,
+      focusHexKey: sleepersYard?.hexKey ?? '1,0',
+      frameHexKeys: [hubStopHex, sleepersYard?.hexKey ?? '1,0'],
+      highlightTool: 'track',
+      requiredCost: RAIL_COSTS.flat,
+      actionKind: 'track',
+      actionLabel: 'Lay Track',
+    },
+    {
+      id: 'ch1_coal_track',
+      label: 'Lay Track beside Coal Deposit',
+      done: firstDepositTrackDone,
       focusHexKey: firstDepositTarget,
-      actionKind: 'focus',
-      actionLabel: 'Go Deposit',
+      frameHexKeys: firstDepositTarget ? [hubStopHex, firstDepositTarget] : undefined,
+      highlightTool: 'track',
+      requiredCost: {
+        cash: RAIL_COSTS.flat.cash * 2,
+        iron: RAIL_COSTS.flat.iron * 2,
+        timber: RAIL_COSTS.flat.timber * 2,
+        coal: (RAIL_COSTS.flat.coal ?? 0) * 2,
+      },
+      actionKind: 'track',
+      actionLabel: 'Lay Track',
     },
     {
-      id: 'ch1_first_extractor',
-      label: 'Build Coal Mine at the deposit',
+      id: 'ch1_coal_stop',
+      label: 'Build Station beside Coal Deposit',
+      done: firstDepositStopDone,
+      focusHexKey: connectedDepositTrackHex ?? firstDepositTarget,
+      highlightTool: 'build',
+      highlightBuildType: 'train_stop',
+      requiredCost: BUILDING_SPECS.train_stop.cost,
+      actionKind: 'build_stop',
+      actionLabel: 'Build Station',
+    },
+    {
+      id: 'ch1_coal_mine',
+      label: 'Build Coal Mine on the Deposit',
       done: Boolean(firstBuiltExtractor),
       focusHexKey: firstDepositTarget,
-      actionKind: 'focus',
+      highlightTool: 'build',
+      highlightBuildType: 'coal_mine',
+      requiredCost: BUILDING_SPECS.coal_mine.cost,
+      actionKind: 'build_coal_mine',
       actionLabel: 'Build Mine',
     },
     {
       id: 'ch1_first_line',
-      label: 'Start your first Freight Line',
+      label: 'Start your first Coal Line',
       done: hasFirstRunningLine,
       focusHexKey: firstDepositTarget ?? millbrook?.hexKey,
+      highlightTool: 'lines',
       actionKind: 'lines',
       actionLabel: 'Start Line',
     },
@@ -293,7 +355,9 @@ export function evaluateGuide(state: GameState): GuideSnapshot {
       label: 'Build Iron Mine at the Ore deposit',
       done: ironMineDone,
       focusHexKey: ironTargetHex,
-      actionKind: 'focus',
+      highlightTool: 'build',
+      highlightBuildType: 'iron_mine',
+      actionKind: 'build_iron_mine',
       actionLabel: 'Build Mine',
     },
     {

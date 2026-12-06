@@ -363,28 +363,32 @@ describe('simulation', () => {
     expect(futureEraEarly.ok).toBe(false);
 
     // 3. Connect tracks passing alongside Iron Rail Storage (-1,-2) and Railway Sleepers Yard (1,0)
+    expect(evaluateGuide(state).chapters[0].steps[2].id).toBe('ch1_connect_iron_yard');
     expect(commitTrackPlan(state, planTrackPath(state, '0,-1', '-1,-1')).ok).toBe(true);
-    expect(commitTrackPlan(state, planTrackPath(state, '0,-1', '1,-1')).ok).toBe(true);
     expect(evaluateGuide(state).chapters[0].steps[2].done).toBe(true);
+    expect(commitTrackPlan(state, planTrackPath(state, '0,-1', '1,-1')).ok).toBe(true);
+    expect(evaluateGuide(state).chapters[0].steps[3].done).toBe(true);
     claimCompletedStepRewards(state);
 
-    // 4. Guide targets deterministic Coal deposit (4,-2); Auto-connect routes past it to (3,-1) without dead-ending into it
-    expect(evaluateGuide(state).chapters[0].steps[3].focusHexKey).toBe('4,-2');
+    // 4. Guide targets deterministic Coal deposit (4,-2) separately for Track -> Station -> Mine
+    expect(evaluateGuide(state).chapters[0].steps[4].focusHexKey).toBe('4,-2');
     const autoCoal = planAutoConnectToHex(state, '4,-2', true);
     expect(autoCoal).not.toBeNull();
     expect(autoCoal!.targetHexKey).toBe('3,-1');
     expect(commitTrackPlan(state, autoCoal!.plan).ok).toBe(true);
+    expect(evaluateGuide(state).chapters[0].steps[4].done).toBe(true);
+    expect(evaluateGuide(state).chapters[0].steps[5].done).toBe(false);
     const coalStopRes = placeBuilding(state, 'train_stop', autoCoal!.targetHexKey);
     expect(coalStopRes.ok).toBe(true);
     const coalStop = coalStopRes.building!;
+    expect(evaluateGuide(state).chapters[0].steps[5].done).toBe(true);
     claimCompletedStepRewards(state);
 
     const coalMineRes = placeBuilding(state, 'coal_mine', '4,-2');
     expect(coalMineRes.ok).toBe(true);
     const coalMine = coalMineRes.building!;
     expect(coalMine.type).toBe('coal_mine');
-    expect(evaluateGuide(state).chapters[0].steps[3].done).toBe(true);
-    expect(evaluateGuide(state).chapters[0].steps[4].done).toBe(true);
+    expect(evaluateGuide(state).chapters[0].steps[6].done).toBe(true);
     claimCompletedStepRewards(state);
     expect(state.cash).toBeGreaterThan(0);
 

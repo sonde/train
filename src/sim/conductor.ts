@@ -1,9 +1,9 @@
 import { getAdjacentBuildings, getHubStopBuilding } from './economy';
 import { GuideActionKind, GuideSnapshot, GuideStep, evaluateGuide } from './guide';
 import { evaluateEraProgress } from './history';
-import { getNetworkStock } from './trackBuilder';
+import { canAffordCost, getNetworkStock } from './trackBuilder';
 import { diagnoseLineCargoFlow, diagnoseLineConnectivity } from './trains';
-import { GameState } from './types';
+import { GameState, ResourceCost } from './types';
 
 export type ConductorMood = 'urgent' | 'celebrate' | 'tip' | 'guide';
 
@@ -14,6 +14,7 @@ export type ConductorActionKind =
   | 'fix_line_flow'
   | 'open_market'
   | 'sell_surplus_and_market'
+  | 'grant_ch1_rescue'
   | 'trigger_unveiling';
 
 export interface ConductorCue {
@@ -27,6 +28,7 @@ export interface ConductorCue {
   focusHexKey?: string;
   trainId?: string;
   lineId?: string;
+  rescueCost?: ResourceCost;
   guideStep?: GuideStep;
   guideSnapshot: GuideSnapshot;
   mapPointerLabel: string;
@@ -37,37 +39,49 @@ const GUIDE_STEP_NARRATION: Record<string, { headline: string; message: string; 
   ch1_millbrook_stop: {
     headline: 'Open the gates of Millbrook!',
     message:
-      'Step up to Millbrook in City View and erect your first Train Station alongside town so locomotives may call here.',
+      'Click "Build First Train Station" in Millbrook so locomotives can call beside town.',
     pointer: '👇 Build Town Station',
   },
   ch1_first_train: {
-    headline: 'Time to commission a locomotive!',
+    headline: 'Commission your starter locomotive!',
     message:
-      'Every railway begins with iron and steam. Open the Fleet Workshop and buy your first Penydarren with Hopper & Flatbed.',
-    pointer: '👇 Commission Train',
+      'Open Workshop (W) and launch your starter Pen-y-darren with Hopper & Flatbed (2 wagons max until you extend track!).',
+    pointer: '👇 Buy Starter Train',
   },
-  ch1_connect_yards: {
-    headline: 'Join our Supply Yards to the main line!',
+  ch1_connect_iron_yard: {
+    headline: 'Connect Iron Rail Storage (-1,-2)!',
     message:
-      'Lay track past both the Iron Rail Storage and Railway Sleepers Yard so Millbrook Railworks can draw iron and timber.',
-    pointer: '👇 Connect Supply Yard',
+      'With "Lay Track (2)" selected, drag track from Millbrook Station (0,-1) west past Iron Rail Storage (-1,-2).',
+    pointer: '👇 Lay Track Past Iron Yard',
   },
-  ch1_deposit_stop: {
-    headline: 'Run steel to the Coalfields!',
+  ch1_connect_timber_yard: {
+    headline: 'Connect Railway Sleepers Yard (1,0)!',
     message:
-      'Extend rails out beside a Coal deposit and place a Train Station beside it for colliery wagons to load.',
-    pointer: '👇 Track & Coal Station',
+      'With "Lay Track (2)" selected, drag track from Millbrook Station east past Railway Sleepers Yard (1,0).',
+    pointer: '👇 Lay Track Past Sleepers',
   },
-  ch1_first_extractor: {
+  ch1_coal_track: {
+    headline: 'Run steel out beside the Coal Deposit!',
+    message:
+      'Use "Lay Track (2)" to draw rails east until track runs right next to the highlighted Coal hex.',
+    pointer: '👇 Lay Track Beside Coal',
+  },
+  ch1_coal_stop: {
+    headline: 'Place a Train Station beside Coal!',
+    message:
+      'Select Build (5) → Train Stop and click the highlighted flat track hex next to the Coal deposit.',
+    pointer: '👇 Build Coal Station',
+  },
+  ch1_coal_mine: {
     headline: 'Strike the Coal seam!',
     message:
-      'Select this highlighted Coal hex and build a Coal Mine so hopper wagons always have steaming coal to haul home.',
+      'Select Build (5) → Coal Mine and click the highlighted Coal hex beside your new station.',
     pointer: '👇 Build Coal Mine',
   },
   ch1_first_line: {
-    headline: 'Dispatch your maiden freight!',
+    headline: 'Dispatch your maiden Coal line!',
     message:
-      'Open Lines and create a route calling at Millbrook and your Coal Station, then assign your new locomotive to it.',
+      'Open Lines (L), create a line between Millbrook Station and your Coal Station, then assign your locomotive.',
     pointer: '👇 Create Freight Line',
   },
   ch2_iron_stop: {
@@ -288,9 +302,30 @@ export function evaluateConductorCue(state: GameState): ConductorCue {
     }
   }
 
-  // Priority 6: Chief Conductor runs the active Guide chapter & step
+  // Priority 5.8: Chapter 1 Emergency Charter Grant if player ran short before starting Line #1
   const ch = guideSnapshot.activeChapter;
   const activeStep = ch.steps.find((s) => !s.done) ?? ch.steps[ch.steps.length - 1];
+  if (!guideSnapshot.chapters[0].completed && !hasRunningLine && activeStep?.requiredCost) {
+    const affordStep = canAffordCost(state, activeStep.requiredCost);
+    if (!affordStep.ok) {
+      return {
+        id: `ch1_rescue:${activeStep.id}`,
+        mood: 'urgent',
+        badge: 'Ch 1 Charter Rescue',
+        headline: `Short on supplies for "${activeStep.label}"!`,
+        message: `${affordStep.reason ?? 'Supplies ran low before your first Coal line began running.'} Claim a Millbrook Emergency Charter Grant to finish Chapter 1 cleanly.`,
+        actionLabel: 'Claim Charter Supplies',
+        actionKind: 'grant_ch1_rescue',
+        focusHexKey: activeStep.focusHexKey,
+        rescueCost: activeStep.requiredCost,
+        guideSnapshot,
+        mapPointerLabel: '👇 Claim Charter Grant',
+        isAlert: true,
+      };
+    }
+  }
+
+  // Priority 6: Chief Conductor runs the active Guide chapter & step
   if (guideSnapshot.allComplete) {
     return {
       id: 'guide:complete',

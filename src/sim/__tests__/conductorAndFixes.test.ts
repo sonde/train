@@ -3,19 +3,22 @@ import { samplePedestrianSurfaceY } from '../../render/peopleMesh';
 import { findBestWorkshopPlot } from '../advisor';
 import { evaluateConductorCue } from '../conductor';
 import {
+  addWagonToTrain,
   buildFirstStationBeside,
   buildTrainAtDepot,
   buyAndBuildTrainWithCash,
   buyDirectSupplyCargo,
   createTrainLine,
+  grantChapter1CharterRescue,
   placeBuilding,
   sellDirectSupplyCargo,
   tickBuildingsProduction,
 } from '../economy';
+import { evaluateGuide } from '../guide';
 import { elevationToY, hexToWorld, isStraightRailPair } from '../hex';
 import { SimulationRunner } from '../simulation';
 import { commitTrackPlan, getNetworkStock, planTrackPath } from '../trackBuilder';
-import { diagnoseLineCargoFlow, fixLineCargoFlow } from '../trains';
+import { diagnoseLineCargoFlow, fixLineCargoFlow, getTrainCarTransforms } from '../trains';
 import { STARTER_COAL_HEX, STARTER_FOREST_HEX, STARTER_IRON_HEX, createNewGame } from '../worldGen';
 
 describe('Station Arrival Smoothness, Pedestrian Platform Surface & Chief Conductor', () => {
@@ -376,5 +379,85 @@ describe('Station Arrival Smoothness, Pedestrian Platform Surface & Chief Conduc
     }
     expect(rw.storage.passengers).toBeGreaterThan(12);
     expect(getNetworkStock(state).coal).toBe(100);
+  });
+
+  it('keeps 1-hex starter trains physically on station rails and requires track extension for 3+ wagons', () => {
+    const state = createNewGame(4207);
+    const rw = state.buildings[state.railworksId]!;
+    const station = buildFirstStationBeside(state, rw.hexKey).building!;
+
+    // 1. Starter 2-wagon train fits cleanly within the single-hex station rail segment
+    const res2 = buildTrainAtDepot(state, station.id, 'penydarren_1804', ['hopper', 'flatbed'], null);
+    expect(res2.ok).toBe(true);
+    const train = res2.train!;
+
+    const stTile = state.tiles[station.hexKey]!;
+    const center = hexToWorld(stTile.q, stTile.r);
+    const cars = getTrainCarTransforms(state, train);
+    expect(cars).toHaveLength(3);
+    for (const c of cars) {
+      // Every locomotive/wagon must stay within the 1-hex station rail span (radius <= 0.92 around center)
+      expect(Math.hypot(c.x - center.x, c.z - center.z)).toBeLessThanOrEqual(0.92);
+    }
+
+    // 2. Adding a 3rd wagon on an isolated 1-hex station is disallowed
+    state.cash = 3000;
+    rw.storage.iron = 200;
+    rw.storage.timber = 200;
+    rw.storage.coal = 200;
+    const blockedAdd = addWagonToTrain(state, train.id, 'hopper');
+    expect(blockedAdd.ok).toBe(false);
+    expect(blockedAdd.reason).toContain('Extend track');
+
+    // 3. Extend track behind & beyond station -> trailing cars follow track & 3+ wagons are allowed
+    expect(commitTrackPlan(state, planTrackPath(state, station.hexKey, '2,-1')).ok).toBe(true);
+    expect(addWagonToTrain(state, train.id, 'hopper').ok).toBe(true);
+    expect(train.wagons).toHaveLength(3);
+  });
+
+  it('protects Chapter 1 budget from extra wagon purchases and rescues stuck Chapter 1 saves', () => {
+    const state = createNewGame(4207);
+    const rw = state.buildings[state.railworksId]!;
+    const station = buildFirstStationBeside(state, rw.hexKey).building!;
+    expect(commitTrackPlan(state, planTrackPath(state, station.hexKey, '2,-1')).ok).toBe(true);
+    const t1 = buildTrainAtDepot(state, station.id, 'penydarren_1804', ['hopper', 'flatbed'], null).train!;
+
+    // Trying to buy extra wagons before Coal Mine + Line #1 is running is blocked to protect Ch 1 funds
+    const extraWagon = addWagonToTrain(state, t1.id, 'hopper');
+    expect(extraWagon.ok).toBe(false);
+    expect(extraWagon.reason).toContain('Reserved for Chapter 1');
+
+    // Simulate an already-stuck player (0 cash/iron before building Coal Mine): Conductor surfaces Charter Rescue & fixes it
+    state.cash = 0;
+    const stuckCue = evaluateConductorCue(state);
+    expect(stuckCue.mood).toBe('urgent');
+    expect(stuckCue.actionKind).toBe('grant_ch1_rescue');
+    expect(stuckCue.rescueCost).toBeDefined();
+
+    grantChapter1CharterRescue(state, stuckCue.rescueCost!);
+    expect(evaluateConductorCue(state).actionKind).not.toBe('grant_ch1_rescue');
+  });
+
+  it('separates Chapter 1 guide into atomic 1-task steps with exact tool highlights', () => {
+    const state = createNewGame(4207);
+    const g = evaluateGuide(state);
+    const ch1Ids = g.chapters[0].steps.map((s) => s.id);
+    expect(ch1Ids).toEqual([
+      'ch1_millbrook_stop',
+      'ch1_first_train',
+      'ch1_connect_iron_yard',
+      'ch1_connect_timber_yard',
+      'ch1_coal_track',
+      'ch1_coal_stop',
+      'ch1_coal_mine',
+      'ch1_first_line',
+    ]);
+    expect(g.chapters[0].steps.find((s) => s.id === 'ch1_connect_iron_yard')?.highlightTool).toBe('track');
+    expect(g.chapters[0].steps.find((s) => s.id === 'ch1_connect_iron_yard')?.frameHexKeys).toContain('-1,-2');
+    expect(g.chapters[0].steps.find((s) => s.id === 'ch1_coal_track')?.actionKind).toBe('track');
+    expect(g.chapters[0].steps.find((s) => s.id === 'ch1_coal_stop')?.actionKind).toBe('build_stop');
+    expect(g.chapters[0].steps.find((s) => s.id === 'ch1_coal_stop')?.highlightBuildType).toBe('train_stop');
+    expect(g.chapters[0].steps.find((s) => s.id === 'ch1_coal_mine')?.actionKind).toBe('build_coal_mine');
+    expect(g.chapters[0].steps.find((s) => s.id === 'ch1_coal_mine')?.highlightBuildType).toBe('coal_mine');
   });
 });
