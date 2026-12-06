@@ -737,16 +737,28 @@ export function planTrackPath(
 
 export function getIndustrialPoolBuildings(state: GameState): Building[] {
   const pool: Building[] = [];
+  const seen = new Set<string>();
   const rw = state.buildings[state.railworksId];
   if (!rw) return pool;
   pool.push(rw);
+  seen.add(rw.id);
 
   const rwTile = state.tiles[rw.hexKey];
   const adjRwKeys = new Set<string>(rwTile ? hexNeighbors(rwTile.q, rwTile.r).map((n) => n.key) : []);
   const rwHexes = getRailworksConnectedHexes(state);
 
+  const isDirectlyHubLinked = (b: Building): boolean => {
+    const bTile = state.tiles[b.hexKey];
+    return (
+      adjRwKeys.has(b.hexKey) ||
+      rwHexes.has(b.hexKey) ||
+      Boolean(bTile && hexNeighbors(bTile.q, bTile.r).some((n) => rwHexes.has(n.key)))
+    );
+  };
+
+  // Pass 1: buildings adjacent to Railworks or connected to tracked Railworks corridor
   for (const b of Object.values(state.buildings)) {
-    if (b.id === rw.id) continue;
+    if (seen.has(b.id)) continue;
     if (
       b.type !== 'storage_yard' &&
       b.type !== 'smelter' &&
@@ -755,13 +767,34 @@ export function getIndustrialPoolBuildings(state: GameState): Building[] {
     ) {
       continue;
     }
-    const bTile = state.tiles[b.hexKey];
-    const connected =
-      adjRwKeys.has(b.hexKey) ||
-      rwHexes.has(b.hexKey) ||
-      Boolean(bTile && hexNeighbors(bTile.q, bTile.r).some((n) => rwHexes.has(n.key)));
-    if (connected) pool.push(b);
+    if (isDirectlyHubLinked(b)) {
+      pool.push(b);
+      seen.add(b.id);
+    }
   }
+
+  // Pass 2: workshops/yards flanking a starter yard or hub workshop within Millbrook district (dist <= 3)
+  if (rwTile) {
+    const pass1Hexes = new Set(pool.map((p) => p.hexKey));
+    for (const b of Object.values(state.buildings)) {
+      if (seen.has(b.id)) continue;
+      if (
+        b.type !== 'storage_yard' &&
+        b.type !== 'smelter' &&
+        b.type !== 'rolling_mill' &&
+        b.type !== 'machine_works'
+      ) {
+        continue;
+      }
+      const bTile = state.tiles[b.hexKey];
+      if (!bTile || hexDistance(rwTile.q, rwTile.r, bTile.q, bTile.r) > 3) continue;
+      if (hexNeighbors(bTile.q, bTile.r).some((n) => pass1Hexes.has(n.key))) {
+        pool.push(b);
+        seen.add(b.id);
+      }
+    }
+  }
+
   return pool;
 }
 

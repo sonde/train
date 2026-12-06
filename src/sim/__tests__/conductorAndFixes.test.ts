@@ -1,10 +1,22 @@
 import { describe, expect, it } from 'vitest';
 import { samplePedestrianSurfaceY } from '../../render/peopleMesh';
+import { findBestWorkshopPlot } from '../advisor';
 import { evaluateConductorCue } from '../conductor';
-import { buildFirstStationBeside, buildTrainAtDepot, createTrainLine, placeBuilding } from '../economy';
+import {
+  buildFirstStationBeside,
+  buildTrainAtDepot,
+  buyAndBuildTrainWithCash,
+  buyDirectSupplyCargo,
+  createTrainLine,
+  diagnoseWorkshopProduction,
+  placeBuilding,
+  sellDirectSupplyCargo,
+  sellSurplusStockForCash,
+  tickBuildingsProduction,
+} from '../economy';
 import { elevationToY, hexToWorld, isStraightRailPair } from '../hex';
 import { SimulationRunner } from '../simulation';
-import { commitTrackPlan, planTrackPath } from '../trackBuilder';
+import { commitTrackPlan, getNetworkStock, planTrackPath } from '../trackBuilder';
 import { createNewGame } from '../worldGen';
 
 describe('Station Arrival Smoothness, Pedestrian Platform Surface & Chief Conductor', () => {
@@ -184,5 +196,122 @@ describe('Station Arrival Smoothness, Pedestrian Platform Surface & Chief Conduc
     expect(cueUnveil.mood).toBe('celebrate');
     expect(cueUnveil.actionKind).toBe('trigger_unveiling');
     expect(cueUnveil.isAlert).toBe(true);
+  });
+
+  it('preserves Iron & Ingots reserves across workshops when Plates & Parts are stocked and allows direct market buy/sell & 1-click train building', () => {
+    const state = createNewGame(4207);
+    const rw = state.buildings[state.railworksId]!;
+    state.cash = 2500;
+    rw.level = 2;
+    const town = Object.values(state.buildings).find((b) => b.type === 'town')!;
+    town.level = 2;
+    rw.storage.iron = 40;
+    rw.storage.timber = 40;
+    rw.storage.coal = 40;
+
+    buildFirstStationBeside(state, rw.hexKey);
+    const plot1 = findBestWorkshopPlot(state)!;
+    const smelter = placeBuilding(state, 'smelter', plot1).building!;
+    expect(smelter).toBeDefined();
+    rw.storage.ingots = 30;
+    const plot2 = findBestWorkshopPlot(state)!;
+    const mill = placeBuilding(state, 'rolling_mill', plot2).building!;
+    expect(mill).toBeDefined();
+    rw.storage.plates = 475;
+    const plot3 = findBestWorkshopPlot(state)!;
+    const works = placeBuilding(state, 'machine_works', plot3).building!;
+    expect(works).toBeDefined();
+    rw.storage.plates = 475;
+    rw.storage.parts = 226;
+
+    // Simulate user scenario: 475 plates, 226 parts, buying Iron & Ingots on Market
+    expect(buyDirectSupplyCargo(state, 'iron', 15).ok).toBe(true);
+    expect(buyDirectSupplyCargo(state, 'ingots', 10).ok).toBe(true);
+    const ironAfterBuy = getNetworkStock(state).iron;
+    const ingotsAfterBuy = getNetworkStock(state).ingots;
+    expect(ironAfterBuy).toBeGreaterThanOrEqual(15);
+    expect(ingotsAfterBuy).toBeGreaterThanOrEqual(10);
+
+    // Tick workshops for 25s -> workshops must NOT drain Iron & Ingots below reserves or balloon Plates/Parts further!
+    for (let i = 0; i < 25; i++) {
+      tickBuildingsProduction(state, 1);
+    }
+    const afterTick = getNetworkStock(state);
+    expect(afterTick.iron).toBeGreaterThanOrEqual(20);
+    expect(afterTick.ingots).toBeGreaterThanOrEqual(ingotsAfterBuy);
+    expect(afterTick.plates).toBe(475);
+    expect(afterTick.parts).toBe(226);
+
+    // Clear surplus iron above reserve -> all 3 workshops report balanced/full ('output_full'), NOT stalled
+    for (const b of Object.values(state.buildings)) b.storage.iron = 0;
+    rw.storage.iron = 18;
+    expect(diagnoseWorkshopProduction(state, smelter).status).toBe('output_full');
+    expect(diagnoseWorkshopProduction(state, mill).status).toBe('output_full');
+    expect(diagnoseWorkshopProduction(state, works).status).toBe('output_full');
+
+    // Direct sell works even before Chapter 1 completion & converts surplus Plates/Parts into Cash
+    const preCash = state.cash;
+    expect(sellDirectSupplyCargo(state, 'plates', 25).ok).toBe(true);
+    expect(state.cash).toBeGreaterThan(preCash);
+    const surplusRes = sellSurplusStockForCash(state, 15);
+    expect(surplusRes.ok).toBe(true);
+    expect(surplusRes.revenue).toBeGreaterThan(0);
+
+    // Atomic 1-click buy-missing-and-build train works cleanly when Ingots/Iron are short
+    rw.storage.iron = 0;
+    rw.storage.ingots = 0;
+    smelter.storage.iron = 0;
+    smelter.storage.ingots = 0;
+    mill.storage.ingots = 0;
+    works.storage.ingots = 0;
+    state.cash = 1000;
+    const hub = Object.values(state.buildings).find((b) => b.type === 'train_stop')!;
+    const atomicBuild = buyAndBuildTrainWithCash(state, hub.id, 'penydarren_1804', ['hopper', 'flatbed'], null);
+    expect(atomicBuild.ok).toBe(true);
+    expect(atomicBuild.train).toBeDefined();
+    expect(atomicBuild.importedSummary).toBeDefined();
+  });
+
+  it('gives descriptive names to newly built stations beside mines and deposits', () => {
+    const state = createNewGame(4207);
+    const rw = state.buildings[state.railworksId]!;
+    state.cash = 3000;
+    rw.storage.iron = 200;
+    rw.storage.timber = 200;
+
+    // Pre-existing coal mine next to tracked hex -> station named "<Mine Name> Station"
+    const coalHex = '4,-2';
+    const mine = placeBuilding(state, 'coal_mine', coalHex).building!;
+    const adjTrackHex = '3,-1';
+    state.tiles[adjTrackHex].elevation = state.tiles[coalHex].elevation;
+    state.tiles[adjTrackHex].rails.push({
+      portA: 0,
+      portB: 3,
+      elevA: state.tiles[adjTrackHex].elevation,
+      elevB: state.tiles[adjTrackHex].elevation,
+      kind: 'flat',
+      tier: 'iron',
+    });
+    const st = placeBuilding(state, 'train_stop', adjTrackHex).building!;
+    expect(st.name).toBe(`${mine.name} Station`);
+
+    // Station built BEFORE mine beside isolated iron deposit (-4,-2) -> "Iron Ore Siding #..."
+    const ironHex = '-4,-2';
+    const adjIronTrack = '-4,-1';
+    state.tiles[adjIronTrack].elevation = state.tiles[ironHex].elevation;
+    state.tiles[adjIronTrack].buildingId = null;
+    state.tiles[adjIronTrack].resource = 'none';
+    state.tiles[adjIronTrack].rails = [
+      {
+        portA: 0,
+        portB: 3,
+        elevA: state.tiles[adjIronTrack].elevation,
+        elevB: state.tiles[adjIronTrack].elevation,
+        kind: 'flat',
+        tier: 'iron',
+      },
+    ];
+    const ironSt = placeBuilding(state, 'train_stop', adjIronTrack).building!;
+    expect(ironSt.name).toContain('Iron Ore Siding');
   });
 });

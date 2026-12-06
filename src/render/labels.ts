@@ -142,10 +142,13 @@ export class LabelOverlay {
           bld.type === 'town' ||
           bld.type === 'railworks' ||
           bld.type === 'smelter' ||
+          bld.type === 'rolling_mill' ||
+          bld.type === 'machine_works' ||
           bld.type === 'storage_yard' ||
+          isStopType ||
           isFull ||
           ((morphT > 0.35 || highlightStops) &&
-            (isStopType || bld.type === 'iron_mine' || bld.type === 'coal_mine' || bld.type === 'lumber_camp'));
+            (bld.type === 'iron_mine' || bld.type === 'coal_mine' || bld.type === 'lumber_camp'));
         if (!showLabel) continue;
 
         const tile = state.tiles[bld.hexKey];
