@@ -871,7 +871,7 @@ export function diagnoseWorkshopProduction(state: GameState, bld: Building): Wor
           hasStationOrHub,
         };
       }
-      const ironReserve = net.ingots >= 6 || net.plates >= 10 ? 20 : 0;
+      const ironReserve = net.ingots >= 6 ? 20 : net.plates >= 10 ? 8 : 0;
       if (ironReserve > 0 && net.iron <= ironReserve) {
         return {
           recipeText,
@@ -1013,7 +1013,7 @@ export function tickBuildingsProduction(state: GameState, dt: number): void {
       const netStockSmelter = getNetworkStock(state);
       const inHubPoolSmelter = getIndustrialPoolBuildings(state).some((b) => b.id === bld.id);
       const smelterSurplusFull = inHubPoolSmelter && netStockSmelter.ingots >= 80 && netStockSmelter.plates >= 140;
-      const ironReserve = inHubPoolSmelter && (netStockSmelter.ingots >= 6 || netStockSmelter.plates >= 10) ? 20 : 0;
+      const ironReserve = !inHubPoolSmelter ? 0 : netStockSmelter.ingots >= 6 ? 20 : netStockSmelter.plates >= 10 ? 8 : 0;
       const holdIron = ironReserve > 0 && netStockSmelter.iron <= ironReserve;
       // Pull iron & coal from adjacent or station-shared Railworks, Towns, Storage Yards, Stops, or Mines
       for (const adjBld of adj) {

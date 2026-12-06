@@ -81,7 +81,15 @@ import {
   isTrackHexInUse,
   planAutoConnectToHex,
 } from '../sim/trackBuilder';
-import { EMERGENCY_REFUEL_COST, diagnoseLineConnectivity, emergencyRefuelTrain, emergencyTowTrain, getEmergencyTowFee } from '../sim/trains';
+import {
+  EMERGENCY_REFUEL_COST,
+  diagnoseLineCargoFlow,
+  diagnoseLineConnectivity,
+  emergencyRefuelTrain,
+  emergencyTowTrain,
+  fixLineCargoFlow,
+  getEmergencyTowFee,
+} from '../sim/trains';
 import {
   BUILDING_SPECS,
   Building,
@@ -648,7 +656,7 @@ export class GameHud {
   tickLiveStats(zoomT: number, muted: boolean): void {
     this.renderTopBar(zoomT, muted);
     this.renderHint();
-    if (this.activeDrawer === 'bank' || this.activeDrawer === 'fleet') {
+    if ((this.activeDrawer === 'bank' || this.activeDrawer === 'fleet' || this.activeDrawer === 'lines') && !this.dragStopInfo) {
       const activeEl = document.activeElement;
       const editingInsideDrawer = Boolean(
         activeEl &&
@@ -657,7 +665,13 @@ export class GameHud {
       );
       if (!editingInsideDrawer) {
         const st = getNetworkStock(this.state);
-        const sig = `${this.activeDrawer}:${this.fleetTab}:${Math.floor(this.state.cash)}:${Math.floor(st.iron)}:${Math.floor(st.timber)}:${Math.floor(st.coal)}:${Math.floor(st.ingots)}:${Math.floor(st.plates)}:${Math.floor(st.parts)}:${Object.keys(this.state.trains).length}:${this.state.currentEraIndex ?? 0}`;
+        const wagonSig =
+          this.activeDrawer === 'lines'
+            ? Object.values(this.state.trains)
+                .map((t) => `${t.id}:${t.wagons.map((w) => `${w.cargo ?? ''}${Math.floor(w.amount)}`).join(',')}`)
+                .join(';')
+            : '';
+        const sig = `${this.activeDrawer}:${this.fleetTab}:${Math.floor(this.state.cash)}:${Math.floor(st.iron)}:${Math.floor(st.timber)}:${Math.floor(st.coal)}:${Math.floor(st.ingots)}:${Math.floor(st.plates)}:${Math.floor(st.parts)}:${Object.keys(this.state.trains).length}:${this.state.currentEraIndex ?? 0}:${wagonSig}`;
         if (sig !== this.lastDrawerLiveSig) {
           this.lastDrawerLiveSig = sig;
           this.renderDrawer();
@@ -1055,6 +1069,45 @@ export class GameHud {
       if (cue.focusHexKey) {
         this.cb.onFocusHex(cue.focusHexKey, true);
       }
+      return;
+    }
+    if (cue.actionKind === 'fix_line_flow' && cue.lineId) {
+      const line = this.state.lines[cue.lineId];
+      const prevLinesJson = JSON.stringify(this.state.lines);
+      const res = fixLineCargoFlow(this.state, cue.lineId);
+      if (res.ok) {
+        this.cb.onRecordUndo({
+          kind: 'lines_change',
+          label: `Auto-fix ${line?.name ?? 'line'} cargo flow`,
+          prevLinesJson,
+        });
+        this.cb.onPlaySound('whistle');
+        this.pushToast(res.changes[0] ?? 'Fixed line cargo filters & return route!');
+        this.cb.onFocusLine(cue.lineId);
+      }
+      this.activeDrawer = 'lines';
+      this.renderHint();
+      this.renderDrawer();
+      this.renderDock();
+      return;
+    }
+    if (cue.actionKind === 'sell_surplus_and_market') {
+      const res = sellSurplusStockForCash(this.state, 15);
+      if (res.ok) {
+        this.cb.onPlaySound('cash');
+        this.pushToast(`Sold ${res.summary} (+$${res.revenue}) — now buy needed Iron/Ingots!`);
+      }
+      this.activeDrawer = 'bank';
+      this.renderHint();
+      this.renderDrawer();
+      this.renderDock();
+      return;
+    }
+    if (cue.actionKind === 'open_market') {
+      this.activeDrawer = 'bank';
+      this.renderHint();
+      this.renderDrawer();
+      this.renderDock();
       return;
     }
     if (cue.actionKind === 'trigger_unveiling') {
@@ -2000,7 +2053,14 @@ export class GameHud {
       ${lines
         .map((line) => {
           const diag = diagnoseLineConnectivity(this.state, line);
+          const flowDiag = diag.ok ? diagnoseLineCargoFlow(this.state, line) : { ok: true, fixable: false };
           const assignedTrains = Object.values(this.state.trains).filter((t) => t.lineId === line.id);
+          const fmtTrainLoad = (t: TrainState) => {
+            const items = t.wagons
+              .filter((w) => w.cargo && w.amount > 0.5)
+              .map((w) => `${Math.round(w.amount)} ${w.cargo}`);
+            return `${t.name} [${items.length > 0 ? items.join(', ') : 'Empty'}]`;
+          };
           const describeStopFlow = (st: (typeof line.stops)[number]): string => {
             const prof = getStationCargoProfile(this.state, st.hexKey);
             const fmtList = (items: CargoType[]) =>
@@ -2063,18 +2123,31 @@ export class GameHud {
             .join('');
 
           return `
-            <div class="card">
+            <div class="card" style="${!flowDiag.ok ? 'border-color:var(--accent-red);' : ''}">
               <div class="row">
                 <div style="display:flex;align-items:center;gap:6px;">
                   <span style="width:11px;height:11px;border-radius:50%;background:${line.color};display:inline-block;"></span>
                   <strong>${line.name}</strong>
                 </div>
-                <span style="font-size:10px;font-weight:700;color:${diag.ok ? 'var(--accent-green)' : 'var(--accent-red)'};">
-                  ${diag.ok ? '✓ Route Ready' : `⚠ ${diag.reason}`}
+                <span style="font-size:10px;font-weight:700;color:${!diag.ok || !flowDiag.ok ? 'var(--accent-red)' : 'var(--accent-green)'};">
+                  ${!diag.ok ? `⚠ ${diag.reason}` : !flowDiag.ok ? '⚠ Cargo Clogged' : '✓ Route Ready'}
                 </span>
               </div>
+              ${
+                !flowDiag.ok
+                  ? `<div style="margin-top:5px;padding:6px;border-radius:5px;background:rgba(164,48,34,0.12);border:1px solid rgba(178,52,34,0.4);font-size:11px;">
+                       <div style="color:#6c1d14;font-weight:700;">Cargo Flow Bottleneck</div>
+                       <div style="color:#4a1d17;margin-top:2px;">${flowDiag.summary}</div>
+                       ${
+                         flowDiag.fixable
+                           ? `<button class="btn btn-primary" data-fix-line-flow="${line.id}" style="width:100%;margin-top:5px;">🔧 Auto-Fix Line Filters &amp; Route</button>`
+                           : ''
+                       }
+                     </div>`
+                  : ''
+              }
               ${stopsHtml || '<div class="muted" style="margin-top:4px;">No stops yet. Click + Add Stop then click stops on the map.</div>'}
-              <div class="muted" style="margin-top:5px;">Trains: ${assignedTrains.map((t) => t.name).join(', ') || 'None assigned'}</div>
+              <div class="muted" style="margin-top:5px;">Trains: ${assignedTrains.map(fmtTrainLoad).join(' · ') || 'None assigned'}</div>
               <div class="row" style="margin-top:6px;gap:4px;">
                 <button class="btn" data-add-stop="${line.id}" style="flex:1;">+ Add Stop</button>
                 ${line.stops.length >= 3 ? `<button class="btn" data-optimize-line="${line.id}" title="Sort stations by shortest geographic loop">↕ Auto-Order</button>` : ''}
@@ -2193,6 +2266,26 @@ export class GameHud {
         } else {
           line.stops[idx].cargoFilter = sel.value as CargoType | 'any';
         }
+        this.renderLinesDrawer();
+      });
+    });
+    this.drawerEl.querySelectorAll('[data-fix-line-flow]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const lid = (el as HTMLElement).dataset.fixLineFlow!;
+        const line = this.state.lines[lid];
+        const prevLinesJson = JSON.stringify(this.state.lines);
+        const res = fixLineCargoFlow(this.state, lid);
+        if (res.ok) {
+          this.cb.onRecordUndo({
+            kind: 'lines_change',
+            label: `Auto-fix ${line?.name ?? 'line'} cargo flow`,
+            prevLinesJson,
+          });
+          this.cb.onPlaySound('whistle');
+          this.pushToast(res.changes[0] ?? 'Fixed line cargo flow!');
+          this.cb.onFocusLine(lid);
+        }
+        this.renderHint();
         this.renderLinesDrawer();
       });
     });

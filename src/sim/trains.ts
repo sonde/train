@@ -210,6 +210,269 @@ export function diagnoseLineConnectivity(
   return { ok: true };
 }
 
+export interface LineCargoDiagnosis {
+  ok: boolean;
+  issueKind?: 'ununloadable_cargo' | 'hub_filter_narrow' | 'shared_wagon_starvation' | 'missing_wagon_type';
+  summary?: string;
+  blockedCargo?: CargoType[];
+  fixable: boolean;
+}
+
+export function diagnoseLineCargoFlow(state: GameState, line: TrainLine): LineCargoDiagnosis {
+  const lineTrains = Object.values(state.trains).filter((t) => t.lineId === line.id);
+  if (line.stops.length < 2 || lineTrains.length === 0) {
+    return { ok: true, fixable: false };
+  }
+
+  const profiles = line.stops.map((s) => getStationCargoProfile(state, s.hexKey));
+  const n = line.stops.length;
+
+  const canStopUnloadCargo = (idx: number, cargo: CargoType): boolean => {
+    const st = line.stops[idx];
+    if (st.action !== 'unload' && st.action !== 'both') return false;
+    if (st.cargoFilter !== 'any' && st.cargoFilter !== cargo) return false;
+    const prof = profiles[idx];
+    return prof.role === 'hub' || prof.role === 'town' || prof.role === 'yard' || prof.inputs.includes(cargo);
+  };
+
+  const loadedCargos = new Set<CargoType>();
+  const coalLoadIdxs: number[] = [];
+  const ironLoadIdxs: number[] = [];
+
+  for (let i = 0; i < n; i++) {
+    const st = line.stops[i];
+    const prof = profiles[i];
+    if (st.action === 'load' || st.action === 'both') {
+      if (st.cargoFilter !== 'any' && prof.role !== 'hub') {
+        loadedCargos.add(st.cargoFilter);
+        if (st.cargoFilter === 'coal') coalLoadIdxs.push(i);
+        if (st.cargoFilter === 'iron') ironLoadIdxs.push(i);
+      } else if (prof.role === 'mine' || prof.role === 'workshop') {
+        for (const c of prof.outputs) {
+          loadedCargos.add(c);
+          if (c === 'coal') coalLoadIdxs.push(i);
+          if (c === 'iron') ironLoadIdxs.push(i);
+        }
+      }
+    }
+  }
+
+  for (const tr of lineTrains) {
+    for (const w of tr.wagons) {
+      if (w.cargo && w.amount > 0.5) loadedCargos.add(w.cargo);
+    }
+  }
+
+  // 1. Check whether any loaded/carried cargo has NO stop that can unload it
+  const blockedCargo: CargoType[] = [];
+  for (const c of loadedCargos) {
+    let hasUnload = false;
+    for (let i = 0; i < n; i++) {
+      if (canStopUnloadCargo(i, c)) {
+        hasUnload = true;
+        break;
+      }
+    }
+    if (!hasUnload) blockedCargo.push(c);
+  }
+  if (blockedCargo.length > 0) {
+    const hasHubOnLine = profiles.some((p) => p.role === 'hub');
+    const hubBld = getHubStopBuilding(state);
+    const fixable = hasHubOnLine || Boolean(hubBld);
+    return {
+      ok: false,
+      issueKind: 'ununloadable_cargo',
+      blockedCargo,
+      fixable,
+      summary: `Wagons carrying ${blockedCargo.join(', ')} have nowhere to unload (check Millbrook's cargo filter — set it to Auto) so full wagons block other pickups!`,
+    };
+  }
+
+  // 2. Check narrow single-cargo filter on Hub stop on a multi-cargo line
+  if (loadedCargos.size >= 2) {
+    for (let i = 0; i < n; i++) {
+      if (profiles[i].role === 'hub' && (line.stops[i].cargoFilter !== 'any' || line.stops[i].action === 'load')) {
+        return {
+          ok: false,
+          issueKind: 'hub_filter_narrow',
+          fixable: true,
+          summary: `${profiles[i].label} is filtered to "${line.stops[i].cargoFilter}" on a multi-cargo line — change it to Auto (In/Out) · Auto.`,
+        };
+      }
+    }
+  }
+
+  // 3. Check single-hopper starvation: Coal Mine & Iron Mine with no unload stop between them
+  const maxHoppers = Math.max(...lineTrains.map((t) => t.wagons.filter((w) => w.type === 'hopper').length));
+  const hasUnloadBetween = (fromIdx: number, toIdx: number, cargo: CargoType): boolean => {
+    let k = (fromIdx + 1) % n;
+    let guard = 0;
+    while (k !== toIdx && guard < n) {
+      if (canStopUnloadCargo(k, cargo)) return true;
+      k = (k + 1) % n;
+      guard++;
+    }
+    return false;
+  };
+  if (maxHoppers === 1 && coalLoadIdxs.length > 0 && ironLoadIdxs.length > 0) {
+    for (const ci of coalLoadIdxs) {
+      for (const ii of ironLoadIdxs) {
+        if (!hasUnloadBetween(ci, ii, 'coal') || !hasUnloadBetween(ii, ci, 'iron')) {
+          const hubAvail = Boolean(getHubStopBuilding(state));
+          return {
+            ok: false,
+            issueKind: 'shared_wagon_starvation',
+            blockedCargo: ['iron'],
+            fixable: hubAvail,
+            summary:
+              'Train has 1 Hopper visiting both Coal & Iron Mines without unloading at Millbrook between them — Iron never gets loaded!',
+          };
+        }
+      }
+    }
+  }
+
+  // 4. Check missing wagon types on assigned trains
+  const hasAnyHopper = lineTrains.some((t) => t.wagons.some((w) => w.type === 'hopper'));
+  const hasAnyFlatOrBox = lineTrains.some((t) =>
+    t.wagons.some((w) => w.type === 'flatbed' || w.type === 'boxcar')
+  );
+  if ((loadedCargos.has('coal') || loadedCargos.has('iron')) && !hasAnyHopper) {
+    return {
+      ok: false,
+      issueKind: 'missing_wagon_type',
+      blockedCargo: ['iron'],
+      fixable: false,
+      summary: 'Line hauls Coal/Iron Ore but assigned train has no Open Hopper wagon — add a Hopper in Train Workshop.',
+    };
+  }
+  if ((loadedCargos.has('timber') || loadedCargos.has('ingots') || loadedCargos.has('plates')) && !hasAnyFlatOrBox) {
+    return {
+      ok: false,
+      issueKind: 'missing_wagon_type',
+      fixable: false,
+      summary: 'Line hauls Timber/Ingots/Plates but assigned train has no Flatbed or Boxcar wagon.',
+    };
+  }
+
+  return { ok: true, fixable: false };
+}
+
+export function fixLineCargoFlow(state: GameState, lineId: string): { ok: boolean; changes: string[] } {
+  const line = state.lines[lineId];
+  if (!line) return { ok: false, changes: [] };
+
+  const changes: string[] = [];
+
+  // 1. Open all Hub stops on the line to Auto (In/Out) · Auto
+  let hasHubStop = false;
+  for (const st of line.stops) {
+    const prof = getStationCargoProfile(state, st.hexKey);
+    if (prof.role === 'hub') {
+      hasHubStop = true;
+      if (st.action !== 'both' || st.cargoFilter !== 'any') {
+        st.action = 'both';
+        st.cargoFilter = 'any';
+        changes.push(`Set ${prof.label} to Auto (In/Out) · Auto`);
+      }
+    }
+  }
+
+  // 2. If there is no Hub stop at all, add Millbrook hub stop
+  const hubBld = getHubStopBuilding(state);
+  if (!hasHubStop && hubBld) {
+    line.stops.push({
+      buildingId: hubBld.id,
+      hexKey: hubBld.hexKey,
+      action: 'both',
+      cargoFilter: 'any',
+      waitMode: 'brief',
+    });
+    changes.push(`Added ${hubBld.name} unload stop`);
+  }
+
+  // 3. Separate Coal & Iron mine stops with a Millbrook hub unload if a 1-hopper train visits both consecutively
+  if (hubBld) {
+    const lineTrains = Object.values(state.trains).filter((t) => t.lineId === line.id);
+    const maxHoppers =
+      lineTrains.length > 0
+        ? Math.max(...lineTrains.map((t) => t.wagons.filter((w) => w.type === 'hopper').length))
+        : 0;
+    if (maxHoppers === 1) {
+      const findMineStopIdxs = (cargo: 'coal' | 'iron'): number[] => {
+        const out: number[] = [];
+        for (let i = 0; i < line.stops.length; i++) {
+          const st = line.stops[i];
+          const prof = getStationCargoProfile(state, st.hexKey);
+          if ((st.action === 'load' || st.action === 'both') && (st.cargoFilter === cargo || prof.outputs.includes(cargo))) {
+            out.push(i);
+          }
+        }
+        return out;
+      };
+      const hasHubOrUnloadBetween = (fromIdx: number, toIdx: number, cargo: CargoType): boolean => {
+        const n = line.stops.length;
+        let k = (fromIdx + 1) % n;
+        let guard = 0;
+        while (k !== toIdx && guard < n) {
+          const st = line.stops[k];
+          const prof = getStationCargoProfile(state, st.hexKey);
+          if (
+            (st.action === 'unload' || st.action === 'both') &&
+            (st.cargoFilter === 'any' || st.cargoFilter === cargo) &&
+            (prof.role === 'hub' || prof.role === 'town' || prof.role === 'yard')
+          ) {
+            return true;
+          }
+          k = (k + 1) % n;
+          guard++;
+        }
+        return false;
+      };
+
+      const coalIdxs = findMineStopIdxs('coal');
+      const ironIdxs = findMineStopIdxs('iron');
+      if (coalIdxs.length > 0 && ironIdxs.length > 0) {
+        const ci = coalIdxs[0];
+        const ii = ironIdxs[0];
+        if (!hasHubOrUnloadBetween(ci, ii, 'coal')) {
+          const insertIdx = ii === 0 ? line.stops.length : ii;
+          line.stops.splice(insertIdx, 0, {
+            buildingId: hubBld.id,
+            hexKey: hubBld.hexKey,
+            action: 'both',
+            cargoFilter: 'any',
+            waitMode: 'brief',
+          });
+          changes.push(`Inserted ${hubBld.name} return leg between Coal & Iron Mines so Hopper arrives empty`);
+        }
+        const coalIdxs2 = findMineStopIdxs('coal');
+        const ironIdxs2 = findMineStopIdxs('iron');
+        if (coalIdxs2.length > 0 && ironIdxs2.length > 0 && !hasHubOrUnloadBetween(ironIdxs2[0], coalIdxs2[0], 'iron')) {
+          const insertIdx = coalIdxs2[0] === 0 ? line.stops.length : coalIdxs2[0];
+          line.stops.splice(insertIdx, 0, {
+            buildingId: hubBld.id,
+            hexKey: hubBld.hexKey,
+            action: 'both',
+            cargoFilter: 'any',
+            waitMode: 'brief',
+          });
+          changes.push(`Inserted ${hubBld.name} return leg after Iron Mine`);
+        }
+      }
+    }
+  }
+
+  for (const tr of Object.values(state.trains)) {
+    if (tr.lineId === line.id) {
+      tr.path = [];
+      if (tr.currentStopIndex >= line.stops.length) tr.currentStopIndex = 0;
+    }
+  }
+
+  return { ok: changes.length > 0, changes };
+}
+
 export function emitEvent(
   state: GameState,
   type: 'cash' | 'stall' | 'milestone' | 'refuel' | 'delivery',

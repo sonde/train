@@ -1,7 +1,8 @@
-import { diagnoseWorkshopProduction } from './economy';
+import { diagnoseWorkshopProduction, getAdjacentBuildings, getHubStopBuilding, getSurplusStockSalePreview } from './economy';
 import { GuideActionKind, GuideSnapshot, GuideStep, evaluateGuide } from './guide';
 import { evaluateEraProgress } from './history';
-import { diagnoseLineConnectivity } from './trains';
+import { getNetworkStock } from './trackBuilder';
+import { diagnoseLineCargoFlow, diagnoseLineConnectivity } from './trains';
 import { GameState } from './types';
 
 export type ConductorMood = 'urgent' | 'celebrate' | 'tip' | 'guide';
@@ -10,6 +11,9 @@ export type ConductorActionKind =
   | GuideActionKind
   | 'inspect_train'
   | 'open_lines'
+  | 'fix_line_flow'
+  | 'open_market'
+  | 'sell_surplus_and_market'
   | 'trigger_unveiling';
 
 export interface ConductorCue {
@@ -252,6 +256,30 @@ export function evaluateConductorCue(state: GameState): ConductorCue {
     }
   }
 
+  // Priority 2.5: Clogged / un-unloadable cargo or single-hopper mine starvation on an active line
+  for (const line of lines) {
+    const hasTrain = trains.some((t) => t.lineId === line.id);
+    if (!hasTrain) continue;
+    const flow = diagnoseLineCargoFlow(state, line);
+    if (!flow.ok) {
+      const targetHex = getHubStopBuilding(state)?.hexKey ?? line.stops[0]?.hexKey;
+      return {
+        id: `flow:${line.id}:${flow.issueKind}:${(flow.blockedCargo ?? []).join(',')}`,
+        mood: 'urgent',
+        badge: 'Line Cargo Clogged!',
+        headline: `${line.name}: Wagons Blocked!`,
+        message: flow.summary ?? 'Cargo on this line cannot unload cleanly.',
+        actionLabel: flow.fixable ? 'Auto-Fix Line Now' : 'Open Train Workshop',
+        actionKind: flow.fixable ? 'fix_line_flow' : 'fleet',
+        focusHexKey: targetHex,
+        lineId: line.id,
+        guideSnapshot,
+        mapPointerLabel: '👇 Fix Clogged Line',
+        isAlert: true,
+      };
+    }
+  }
+
   // Priority 3: Historic Grand Unveiling ready
   const era = evaluateEraProgress(state);
   if (era.readyForUnveiling && era.nextEra) {
@@ -316,6 +344,74 @@ export function evaluateConductorCue(state: GameState): ConductorCue {
       mapPointerLabel: '👇 Idle Engine',
       isAlert: true,
     };
+  }
+
+  // Priority 5.5: Active railway short on Iron or Ingots -> point directly to the bottleneck & Market
+  const hasRunningLine = lines.some((l) => l.stops.length >= 2 && trains.some((t) => t.lineId === l.id));
+  if (hasRunningLine) {
+    const stock = getNetworkStock(state);
+    const surplus = getSurplusStockSalePreview(state, 15);
+
+    const ironMines = buildings.filter((b) => b.type === 'iron_mine');
+    const unservedFullIronMine = ironMines.find((m) => {
+      if (m.storage.iron < 8) return false;
+      const adjStopIds = new Set(getAdjacentBuildings(state, m.hexKey).filter((a) => a.type === 'train_stop').map((a) => a.id));
+      return !lines.some(
+        (l) => trains.some((t) => t.lineId === l.id) && l.stops.some((s) => adjStopIds.has(s.buildingId))
+      );
+    });
+    if (unservedFullIronMine) {
+      return {
+        id: `iron_unserved:${unservedFullIronMine.id}`,
+        mood: 'tip',
+        badge: 'Iron Ore Waiting!',
+        headline: `${unservedFullIronMine.name} has ${Math.floor(unservedFullIronMine.storage.iron)} Ore waiting!`,
+        message: 'Your Iron Mine has no active train line hauling ore back to Millbrook. Connect a station & assign a train!',
+        actionLabel: 'Inspect Iron Mine',
+        actionKind: 'focus',
+        focusHexKey: unservedFullIronMine.hexKey,
+        guideSnapshot,
+        mapPointerLabel: '👇 Unhauled Iron Ore',
+        isAlert: true,
+      };
+    }
+
+    if (stock.iron < 10) {
+      const shouldCashOut = surplus.revenue > 0 && state.cash < 180;
+      return {
+        id: `low_iron:${Math.floor(stock.iron)}:${shouldCashOut ? 1 : 0}`,
+        mood: 'tip',
+        badge: 'Iron Shortage!',
+        headline: `Only ${Math.floor(stock.iron)} Iron in storage — let's stock up!`,
+        message: shouldCashOut
+          ? `Millbrook only trickles up to 6 Iron on its own. Sell surplus stock (+$${surplus.revenue}) and buy Iron at the Exchange, or dedicate a Hopper train to Iron Mine!`
+          : `Millbrook's emergency trickle caps at 6 Iron. Buy Iron directly at the Supply Market ($12/u) or check your Iron Mine train.`,
+        actionLabel: shouldCashOut ? `Sell Surplus (+$${surplus.revenue}) & Buy Iron` : 'Buy Iron in Market (B)',
+        actionKind: shouldCashOut ? 'sell_surplus_and_market' : 'open_market',
+        focusHexKey: ironMines[0]?.hexKey ?? state.buildings[state.railworksId]?.hexKey,
+        guideSnapshot,
+        mapPointerLabel: '👇 Low Iron Supply',
+        isAlert: true,
+      };
+    }
+
+    const smelter = buildings.find((b) => b.type === 'smelter');
+    if (smelter && stock.ingots < 4) {
+      const shouldCashOut = surplus.revenue > 0 && state.cash < 150;
+      return {
+        id: `low_ingots:${Math.floor(stock.ingots)}:${shouldCashOut ? 1 : 0}`,
+        mood: 'tip',
+        badge: 'Low Steel Ingots!',
+        headline: `Only ${Math.floor(stock.ingots)} Steel Ingots in stock`,
+        message: `Buy Steel Ingots directly in the Market for instant building, or keep Iron & Coal flowing into ${smelter.name}.`,
+        actionLabel: shouldCashOut ? `Sell Surplus (+$${surplus.revenue}) & Buy Ingots` : 'Buy Ingots in Market (B)',
+        actionKind: shouldCashOut ? 'sell_surplus_and_market' : 'open_market',
+        focusHexKey: smelter.hexKey,
+        guideSnapshot,
+        mapPointerLabel: '👇 Low Steel Ingots',
+        isAlert: true,
+      };
+    }
   }
 
   // Priority 6: Chief Conductor runs the active Guide chapter & step

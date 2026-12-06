@@ -17,7 +17,8 @@ import {
 import { elevationToY, hexToWorld, isStraightRailPair } from '../hex';
 import { SimulationRunner } from '../simulation';
 import { commitTrackPlan, getNetworkStock, planTrackPath } from '../trackBuilder';
-import { createNewGame } from '../worldGen';
+import { diagnoseLineCargoFlow, fixLineCargoFlow } from '../trains';
+import { STARTER_COAL_HEX, STARTER_FOREST_HEX, STARTER_IRON_HEX, createNewGame } from '../worldGen';
 
 describe('Station Arrival Smoothness, Pedestrian Platform Surface & Chief Conductor', () => {
   it('stops cleanly at station center (segProgress = 0.5) without overshooting past it and snapping back', () => {
@@ -313,5 +314,89 @@ describe('Station Arrival Smoothness, Pedestrian Platform Surface & Chief Conduc
     ];
     const ironSt = placeBuilding(state, 'train_stop', adjIronTrack).building!;
     expect(ironSt.name).toContain('Iron Ore Siding');
+  });
+
+  it('diagnoses and auto-fixes clogged multi-mine loop (Ingots filter on hub & shared-hopper starvation) so Iron and Ingots flow cleanly', () => {
+    const state = createNewGame(4207);
+    const rw = state.buildings[state.railworksId]!;
+    state.cash = 5000;
+    rw.level = 2;
+    rw.storage.iron = 120;
+    rw.storage.timber = 120;
+    rw.storage.coal = 80;
+
+    const hub = buildFirstStationBeside(state, rw.hexKey).building!;
+
+    // Connect Coal deposit (STARTER_COAL_HEX), Iron deposit (STARTER_IRON_HEX), Forest (STARTER_FOREST_HEX)
+    const coalAdj = '3,-1';
+    const ironAdj = '-2,-2';
+    const forestAdj = '2,-3';
+    for (const k of [coalAdj, ironAdj, forestAdj, '-1,-1', '1,-1', '2,-1', '-2,-1', '3,-3']) {
+      if (state.tiles[k] && state.tiles[k].elevation === 0) state.tiles[k].elevation = 1;
+    }
+    expect(commitTrackPlan(state, planTrackPath(state, hub.hexKey, coalAdj, false)).ok).toBe(true);
+    expect(commitTrackPlan(state, planTrackPath(state, hub.hexKey, ironAdj, false)).ok).toBe(true);
+    expect(commitTrackPlan(state, planTrackPath(state, coalAdj, forestAdj, false)).ok).toBe(true);
+
+    const coalStop = placeBuilding(state, 'train_stop', coalAdj).building!;
+    const coalMine = placeBuilding(state, 'coal_mine', STARTER_COAL_HEX).building!;
+    coalMine.storage.coal = 60;
+    const ironStop = placeBuilding(state, 'train_stop', ironAdj).building!;
+    const ironMine = placeBuilding(state, 'iron_mine', STARTER_IRON_HEX).building!;
+    ironMine.storage.iron = 60;
+    const timberStop = placeBuilding(state, 'train_stop', forestAdj).building!;
+    const camp = placeBuilding(state, 'lumber_camp', STARTER_FOREST_HEX).building!;
+    camp.storage.timber = 60;
+
+    const plotSm = findBestWorkshopPlot(state)!;
+    const smelter = placeBuilding(state, 'smelter', plotSm).building!;
+    expect(smelter).toBeDefined();
+
+    const ironStorage = Object.values(state.buildings).find((b) => b.name === 'Iron Rail Storage')!;
+    const ironStorageStop = ironStop; // at '-2,-2', adjacent to '-1,-2' Iron Rail Storage & '-3,-2' Iron Mine
+
+    const line = createTrainLine(state, 'Coal Mine #1 -> Millbrook');
+    line.stops.push(
+      { buildingId: ironStop.id, hexKey: ironStop.hexKey, action: 'load', cargoFilter: 'iron', waitMode: 'brief' },
+      { buildingId: ironStorageStop.id, hexKey: ironStorageStop.hexKey, action: 'unload', cargoFilter: 'iron', waitMode: 'brief' },
+      { buildingId: hub.id, hexKey: hub.hexKey, action: 'both', cargoFilter: 'ingots', waitMode: 'brief' },
+      { buildingId: coalStop.id, hexKey: coalStop.hexKey, action: 'load', cargoFilter: 'coal', waitMode: 'brief' },
+      { buildingId: timberStop.id, hexKey: timberStop.hexKey, action: 'load', cargoFilter: 'timber', waitMode: 'brief' }
+    );
+    void ironStorage;
+    const train = buildTrainAtDepot(state, hub.id, 'penydarren_1804', ['hopper', 'flatbed'], line.id).train!;
+    expect(train).toBeDefined();
+
+    // Recreate player's exact stuck stockpile state: 6 Iron, 1 Ingot, 475 Plates, 226 Parts
+    for (const b of Object.values(state.buildings)) b.storage.iron = b.type === 'iron_mine' ? 60 : 0;
+    rw.storage.iron = 6;
+    rw.storage.ingots = 1;
+    rw.storage.plates = 475;
+    rw.storage.parts = 226;
+
+    // 1. Diagnose flags clogged cargo AND Chief Conductor urgently points to auto-fix!
+    const diagBefore = diagnoseLineCargoFlow(state, line);
+    expect(diagBefore.ok).toBe(false);
+    expect(diagBefore.fixable).toBe(true);
+    const cue = evaluateConductorCue(state);
+    expect(cue.mood).toBe('urgent');
+    expect(cue.actionKind).toBe('fix_line_flow');
+    expect(cue.lineId).toBe(line.id);
+
+    // 2. Apply 1-click Auto-Fix -> fixes Millbrook filter & separates Coal Mine -> Iron Mine with Hub return!
+    const fixed = fixLineCargoFlow(state, line.id);
+    expect(fixed.ok).toBe(true);
+    expect(diagnoseLineCargoFlow(state, line).ok).toBe(true);
+    expect(line.stops.some((s) => s.hexKey === hub.hexKey && s.action === 'both' && s.cargoFilter === 'any')).toBe(true);
+
+    // 3. Run simulation: single train now unloads Coal at Millbrook, fetches real Iron, and Smelter produces > 4 Ingots!
+    const runner = new SimulationRunner();
+    for (let i = 0; i < 650; i++) {
+      runner.step(state, 0.1);
+    }
+    const netAfter = getNetworkStock(state);
+    expect(train.coal).toBeGreaterThan(0);
+    expect(netAfter.iron).toBeGreaterThan(6);
+    expect(netAfter.ingots).toBeGreaterThanOrEqual(4);
   });
 });
