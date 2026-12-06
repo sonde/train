@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { getBuildingPlacementAdvice, getTrainBuildAdvice } from '../advisor';
+import { avoidTrainsForPedestrian } from '../../render/peopleMesh';
+import { getBuildingPlacementAdvice, getCostUnblockAdvice, getTrainBuildAdvice } from '../advisor';
 import {
   BANK_INTEREST_INTERVAL,
   buildFirstStationBeside,
   buildTrainAtDepot,
+  buyDirectSupplyCargo,
   buyMarketGoods,
+  buyMissingResourcesWithCash,
   createTrainLine,
   isBankMarketUnlocked,
   placeBuilding,
@@ -178,5 +181,34 @@ describe('Advisor, Workshop Sharing & Bank/Market', () => {
     expect(g.chapters[1].steps.find((s) => s.id === 'ch2_iron_line')?.done).toBe(true);
     expect(g.chapters[1].steps.some((s) => s.id === 'ch2_timber_stop')).toBe(true);
     expect(g.chapters[1].steps.some((s) => s.id === 'ch2_lumber_line')).toBe(true);
+  });
+
+  it('offers instant Cash import shortcut when short on plates/ingots with cash and keeps pedestrians clear of trains', () => {
+    const state = createNewGame(4207);
+    const mill = state.buildings[state.railworksId]!;
+    state.cash = 1000;
+    mill.storage.plates = 0;
+
+    // Advisor surfaces buy_missing_with_cash first whenever cash covers missing plates
+    const neededCost = { cash: 120, iron: 4, timber: 4, plates: 4 };
+    const advice = getCostUnblockAdvice(state, neededCost);
+    expect(advice).not.toBeNull();
+    expect(advice!.shortcuts[0].kind).toBe('buy_missing_with_cash');
+
+    // Direct cash purchase & missing-resource import both populate Millbrook storage immediately
+    expect(buyMissingResourcesWithCash(state, neededCost).ok).toBe(true);
+    expect(mill.storage.plates).toBeGreaterThanOrEqual(4);
+    expect(buyDirectSupplyCargo(state, 'coal', 5).ok).toBe(true);
+    expect(mill.storage.coal).toBeGreaterThanOrEqual(65);
+
+    // Pedestrian safety resolver pushes people out of oncoming train corridor
+    const trainCars = [{ x: 1.0, z: 0.0, tx: 1.0, tz: 0.0, speed: 1.2 }];
+    const safe1 = avoidTrainsForPedestrian(1.0, 0.02, trainCars, 0.52);
+    expect(safe1.yielded).toBe(true);
+    expect(Math.hypot(safe1.x - 1.0, safe1.z - 0.0)).toBeGreaterThanOrEqual(0.519);
+
+    const safeAhead = avoidTrainsForPedestrian(1.6, 0.05, trainCars, 0.52);
+    expect(safeAhead.yielded).toBe(true);
+    expect(Math.hypot(safeAhead.x - 1.65, safeAhead.z - 0.0)).toBeGreaterThanOrEqual(0.519);
   });
 });

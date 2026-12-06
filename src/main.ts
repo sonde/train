@@ -3,6 +3,7 @@ import { SoundEngine } from './audio/sound';
 import { BuildingRenderer } from './render/buildingMesh';
 import { LabelOverlay } from './render/labels';
 import { SteamParticleSystem } from './render/particles';
+import { PeopleRenderer } from './render/peopleMesh';
 import { RailRenderer } from './render/railMesh';
 import { RolloutShowcase } from './render/rolloutShowcase';
 import { SceneManager } from './render/sceneManager';
@@ -56,6 +57,7 @@ let terrainRenderer = new TerrainRenderer(state);
 const railRenderer = new RailRenderer();
 const buildingRenderer = new BuildingRenderer();
 const trainRenderer = new TrainRenderer();
+const peopleRenderer = new PeopleRenderer();
 const steamParticles = new SteamParticleSystem();
 const rolloutShowcase = new RolloutShowcase();
 
@@ -64,6 +66,7 @@ sceneMgr.scene.add(
   railRenderer.group,
   buildingRenderer.group,
   trainRenderer.group,
+  peopleRenderer.group,
   steamParticles.mesh,
   rolloutShowcase.group
 );
@@ -1142,6 +1145,7 @@ function frame(now: number): void {
   railRenderer.update(morphT, showLinesOverlay);
   buildingRenderer.sync(state, morphT, dt);
   const exhausts = trainRenderer.sync(state, morphT, timeSec, rolloutRes?.active && !rolloutRes.isStandalone ? rolloutRes : null);
+  peopleRenderer.update(state, dt, morphT, timeSec);
   if (rolloutRes?.extraSteamSource) {
     exhausts.push(rolloutRes.extraSteamSource);
   }

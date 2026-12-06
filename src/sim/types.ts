@@ -144,6 +144,10 @@ export interface TrainState {
   lastOutPort: number;
   effort: number;
   wheelAngle: number;
+  liveryColor?: string;
+  condition?: number;
+  polished?: boolean;
+  brakeLevel?: 1 | 2;
 }
 
 export interface Milestone {

@@ -11,16 +11,26 @@ import {
 import {
   BANK_INTEREST_INTERVAL,
   BANK_INTEREST_RATE,
+  DIRECT_SUPPLY_PRICES,
+  DirectSupplyCargo,
   EMERGENCY_SUPPLY_AMOUNT,
   EMERGENCY_SUPPLY_COST,
   MARKET_CATALOG,
+  TRAIN_LIVERIES,
+  TRAIN_LIVERY_COST,
+  TRAIN_POLISH_COST,
   addStopToExistingLine,
+  addWagonToTrain,
   buildTrainAtDepot,
+  buyDirectSupplyCargo,
   buyMarketGoods,
+  buyMissingResourcesWithCash,
   canBuildTrain,
   canPlaceBuilding,
   computeTrainComposeCost,
   createTrainLine,
+  decommissionTrain,
+  diagnoseWorkshopProduction,
   findAdjacentTrackForStop,
   findBestNewStationHexBeside,
   getAdjacentBuildings,
@@ -29,13 +39,24 @@ import {
   getHubStopBuilding,
   getLoanCreditLimit,
   getRecommendedStopRoute,
+  getStationCargoProfile,
   getTownNextTierRequirements,
   getTownTierInfo,
+  getTrainDecommissionRefund,
+  getTrainRepairCost,
   getTrainUpgradeCost,
   isAdjacentToWater,
   isBankMarketUnlocked,
+  moveLineStop,
+  optimizeLineStopOrder,
+  polishTrain,
+  removeWagonFromTrain,
+  renameTrain,
   repayBankLoan,
+  repairTrain,
+  replaceTrainWagon,
   sellMarketGoods,
+  setTrainLivery,
   takeBankLoan,
   upgradeBuilding,
   upgradeTrain,
@@ -55,7 +76,7 @@ import {
   isTrackHexInUse,
   planAutoConnectToHex,
 } from '../sim/trackBuilder';
-import { diagnoseLineConnectivity, emergencyTowTrain, getEmergencyTowFee } from '../sim/trains';
+import { EMERGENCY_REFUEL_COST, diagnoseLineConnectivity, emergencyRefuelTrain, emergencyTowTrain, getEmergencyTowFee } from '../sim/trains';
 import {
   BUILDING_SPECS,
   Building,
@@ -139,6 +160,9 @@ export class GameHud {
   private showHint = true;
   private introFlowActive = false;
   private shortcutRegistry = new Map<string, UnblockShortcut>();
+  private confirmDecommissionTrainId: string | null = null;
+  private lastSelectedTrainStalled: boolean | null = null;
+  private dragStopInfo: { lineId: string; fromIndex: number } | null = null;
 
   // Train composer state
   private composeDepotId = '';
@@ -448,10 +472,6 @@ export class GameHud {
   }
 
   toggleDrawer(mode: DrawerMode): void {
-    if (mode === 'bank' && !isBankMarketUnlocked(this.state)) {
-      this.pushToast('Finish the Quick Start guide first to unlock Railway Bank & Market.');
-      return;
-    }
     this.activeDrawer = this.activeDrawer === mode ? 'none' : mode;
     if (this.activeDrawer !== 'lines') this.addingStopToLineId = null;
     this.renderHint();
@@ -463,6 +483,9 @@ export class GameHud {
     this.selectedTrainId = trainId;
     this.selectedHexKey = null;
     this.blockedBuildType = null;
+    this.confirmDecommissionTrainId = null;
+    const tr = this.state.trains[trainId];
+    this.lastSelectedTrainStalled = tr ? tr.status === 'stalled_coal' || tr.status === 'stalled_water' : null;
     this.renderInspector();
   }
 
@@ -470,6 +493,8 @@ export class GameHud {
     this.selectedHexKey = hexKey;
     this.selectedTrainId = null;
     this.blockedBuildType = null;
+    this.confirmDecommissionTrainId = null;
+    this.lastSelectedTrainStalled = null;
     this.renderInspector();
   }
 
@@ -629,9 +654,15 @@ export class GameHud {
       const statusEl = this.inspectorEl.querySelector('[data-live="train-status"]') as HTMLElement | null;
       if (this.selectedTrainId && this.state.trains[this.selectedTrainId]) {
         const t = this.state.trains[this.selectedTrainId];
-        if (coalEl) coalEl.style.width = `${Math.round((t.coal / t.maxCoal) * 100)}%`;
-        if (waterEl) waterEl.style.width = `${Math.round((t.water / t.maxWater) * 100)}%`;
-        if (statusEl) statusEl.textContent = this.formatTrainStatus(t.status, t.speed);
+        const stalledNow = t.status === 'stalled_coal' || t.status === 'stalled_water';
+        if (this.lastSelectedTrainStalled !== stalledNow) {
+          this.lastSelectedTrainStalled = stalledNow;
+          this.renderInspector();
+        } else {
+          if (coalEl) coalEl.style.width = `${Math.round((t.coal / t.maxCoal) * 100)}%`;
+          if (waterEl) waterEl.style.width = `${Math.round((t.water / t.maxWater) * 100)}%`;
+          if (statusEl) statusEl.textContent = this.formatTrainStatus(t.status, t.speed);
+        }
       }
     }
   }
@@ -682,7 +713,7 @@ export class GameHud {
     if (!this.topBarEl.dataset.init) {
       this.topBarEl.dataset.init = '1';
       this.topBarEl.innerHTML = `
-        <div class="panel stock-strip hud-interactive">
+        <div class="panel stock-strip hud-interactive" id="hud-stock-strip" title="Click to open Cash Supply Market (B)" style="cursor:pointer;">
           <div class="stock-item"><span class="stock-label">Cash</span><span class="stock-val val-cash" id="hud-cash"></span></div>
           <div class="stock-item"><span class="stock-label">Iron</span><span class="stock-val" id="hud-iron"></span></div>
           <div class="stock-item"><span class="stock-label">Timber</span><span class="stock-val" id="hud-timber"></span></div>
@@ -695,6 +726,7 @@ export class GameHud {
         <div class="panel date-pill hud-interactive" id="hud-date-wrap" title="${dateTitle}">
           <span id="hud-date">📅 ${dateInfo.formatted}</span>
           <button class="btn btn-primary" id="btn-grand-unveiling" style="display:none;padding:2px 8px;font-size:11px;"></button>
+          <button class="btn btn-danger" id="btn-stalled-alert" style="display:none;padding:2px 8px;font-size:11px;"></button>
         </div>
         <div class="panel milestone-pill hud-interactive" id="hud-milestone">
           <div>
@@ -785,6 +817,17 @@ export class GameHud {
       this.topBarEl.querySelector('#btn-grand-unveiling')?.addEventListener('click', () => {
         this.cb.onTriggerEraUnveiling();
       });
+      this.topBarEl.querySelector('#hud-stock-strip')?.addEventListener('click', () => {
+        this.toggleDrawer('bank');
+      });
+      this.topBarEl.querySelector('#btn-stalled-alert')?.addEventListener('click', (ev) => {
+        const tid = (ev.currentTarget as HTMLElement).dataset.trainId;
+        const tr = tid ? this.state.trains[tid] : undefined;
+        if (tr) {
+          this.selectTrain(tr.id);
+          this.cb.onFocusHex(tr.lastHexKey, true);
+        }
+      });
     }
 
     (this.topBarEl.querySelector('#hud-cash') as HTMLElement).textContent = `$${Math.floor(this.state.cash)}`;
@@ -807,6 +850,23 @@ export class GameHud {
         unveilBtn.title = `Unveil ${eraSnap.nextEra.title} (${LOCO_SPECS[eraSnap.nextEra.unveilsLoco].label})`;
       } else {
         unveilBtn.style.display = 'none';
+      }
+    }
+    const stalledTrain = Object.values(this.state.trains).find(
+      (tr) => tr.status === 'stalled_coal' || tr.status === 'stalled_water'
+    );
+    const stalledBtn = this.topBarEl.querySelector('#btn-stalled-alert') as HTMLButtonElement | null;
+    if (stalledBtn) {
+      if (stalledTrain) {
+        stalledBtn.style.display = 'inline-block';
+        stalledBtn.dataset.trainId = stalledTrain.id;
+        stalledBtn.textContent =
+          stalledTrain.status === 'stalled_coal'
+            ? `⚠ NO COAL: ${stalledTrain.name} (Fix)`
+            : `⚠ NO WATER: ${stalledTrain.name} (Fix)`;
+        stalledBtn.title = 'Click to focus stalled train and refuel or tow it';
+      } else {
+        stalledBtn.style.display = 'none';
       }
     }
 
@@ -1170,7 +1230,7 @@ export class GameHud {
         <span style="width:1px;height:20px;background:var(--border-subtle);margin:0 2px;"></span>
         <button class="btn ${this.activeDrawer === 'lines' ? 'active' : ''}" id="btn-drawer-lines">Lines (L)</button>
         <button class="btn ${this.activeDrawer === 'fleet' ? 'active' : ''}" id="btn-drawer-fleet">Fleet / Depot (T)</button>
-        ${bankUnlocked ? `<button class="btn ${this.activeDrawer === 'bank' ? 'active' : ''}" id="btn-drawer-bank">Bank / Market (B)</button>` : ''}
+        <button class="btn ${this.activeDrawer === 'bank' ? 'active' : ''}" id="btn-drawer-bank">${bankUnlocked ? 'Bank & Market (B)' : 'Supply Market (B)'}</button>
       </div>
     `;
 
@@ -1298,6 +1358,31 @@ export class GameHud {
       this.cb.onBuyEmergencyMaterials();
       this.renderDrawer();
       this.renderInspector();
+    } else if (sc.kind === 'buy_missing_with_cash' && sc.cost) {
+      const res = buyMissingResourcesWithCash(this.state, sc.cost);
+      if (res.ok) {
+        this.cb.onPlaySound('cash');
+        this.pushToast(`Purchased ${res.summary} for Millbrook (-$${res.spent})`);
+        this.renderHint();
+        this.renderDrawer();
+        this.renderInspector();
+        this.renderDock();
+      } else if (res.reason) {
+        this.pushToast(res.reason);
+      }
+    } else if (sc.kind === 'buy_direct_cargo' && sc.cargo) {
+      const qty = sc.qty ?? 5;
+      const res = buyDirectSupplyCargo(this.state, sc.cargo, qty);
+      if (res.ok) {
+        this.cb.onPlaySound('cash');
+        this.pushToast(`Delivered +${qty} ${sc.cargo} to Millbrook (-$${res.totalCost})`);
+        this.renderHint();
+        this.renderDrawer();
+        this.renderInspector();
+        this.renderDock();
+      } else if (res.reason) {
+        this.pushToast(res.reason);
+      }
     } else if (sc.kind === 'open_lines') {
       this.activeDrawer = 'lines';
       this.renderHint();
@@ -1309,10 +1394,6 @@ export class GameHud {
       this.renderDrawer();
       this.renderDock();
     } else if (sc.kind === 'open_bank') {
-      if (!isBankMarketUnlocked(this.state)) {
-        this.pushToast('Finish the Quick Start guide to unlock Railway Bank & Market.');
-        return;
-      }
       this.activeDrawer = 'bank';
       this.renderHint();
       this.renderDrawer();
@@ -1337,6 +1418,7 @@ export class GameHud {
   }
 
   private renderBankDrawer(): void {
+    const bankUnlocked = isBankMarketUnlocked(this.state);
     const owed = Math.round(this.state.loanBalance ?? 0);
     const limit = getLoanCreditLimit(this.state);
     const availCredit = Math.max(0, limit - owed);
@@ -1345,26 +1427,35 @@ export class GameHud {
     const nextInterestIn = owed > 0 ? Math.max(1, Math.ceil(BANK_INTEREST_INTERVAL - (this.state.loanInterestTimer ?? 0))) : 0;
 
     const marketRows = MARKET_CATALOG.map((m) => {
-      const locked = maxLv < m.requiredTownLevel;
+      const unitBuy = DIRECT_SUPPLY_PRICES[m.cargo as DirectSupplyCargo] ?? m.buyPrice;
       const inStock = Math.floor(stock[m.cargo] ?? 0);
-      const batchCost = m.buyPrice * m.batchSize;
-      const canBuy = !locked && this.state.cash >= batchCost;
+      const batchCost = unitBuy * m.batchSize;
+      const canBuyOne = this.state.cash >= unitBuy;
+      const canBuyBatch = this.state.cash >= batchCost;
       const sellQty = Math.min(inStock, m.batchSize);
-      const canSell = inStock >= 1;
+      const canSell = bankUnlocked && inStock >= 1;
+      const lockedNote = maxLv < m.requiredTownLevel ? `<span class="muted">[Direct Import]</span>` : '';
       return `
-        <div class="card" style="padding:7px;margin-bottom:5px;${locked ? 'opacity:0.7;' : ''}">
+        <div class="card" style="padding:7px;margin-bottom:5px;">
           <div class="row">
-            <strong>${m.label} ${locked ? `<span class="muted">[Lv ${m.requiredTownLevel}]</span>` : ''}</strong>
+            <strong>${m.label} ${lockedNote}</strong>
             <span class="muted">Stock: <strong>${inStock}</strong></span>
           </div>
-          <div class="muted" style="font-size:10px;margin:2px 0;">Buy $${m.buyPrice}/u · Sell $${m.sellPrice}/u</div>
+          <div class="muted" style="font-size:10px;margin:2px 0;">Buy $${unitBuy}/u · Sell $${m.sellPrice}/u</div>
           <div class="row" style="gap:4px;margin-top:4px;">
-            <button class="btn" data-mkt-buy="${m.cargo}" style="flex:1;" ${!canBuy ? 'disabled' : ''}>
-              Buy +${m.batchSize} ($${batchCost})
+            <button class="btn" data-mkt-buy1="${m.cargo}" style="flex:1;" ${!canBuyOne ? 'disabled' : ''}>
+              +1 ($${unitBuy})
             </button>
-            <button class="btn" data-mkt-sell="${m.cargo}" style="flex:1;" ${!canSell ? 'disabled' : ''}>
-              Sell -${sellQty || 1} (+$${(sellQty || 1) * m.sellPrice})
+            <button class="btn btn-primary" data-mkt-buy="${m.cargo}" style="flex:1;" ${!canBuyBatch ? 'disabled' : ''}>
+              +${m.batchSize} ($${batchCost})
             </button>
+            ${
+              bankUnlocked
+                ? `<button class="btn" data-mkt-sell="${m.cargo}" style="flex:1;" ${!canSell ? 'disabled' : ''}>
+                     Sell -${sellQty || 1} (+$${(sellQty || 1) * m.sellPrice})
+                   </button>`
+                : ''
+            }
           </div>
         </div>
       `;
@@ -1372,32 +1463,41 @@ export class GameHud {
 
     this.drawerEl.innerHTML = `
       <div class="drawer-header">
-        <span class="drawer-title">Railway Bank &amp; Exchange</span>
+        <span class="drawer-title">${bankUnlocked ? 'Railway Bank &amp; Exchange' : 'Direct Cash Supply Market'}</span>
         <button class="btn" id="btn-close-drawer">✕</button>
       </div>
-      <div class="card" style="border-color:var(--border-brass);margin-bottom:8px;">
-        <div class="row">
-          <strong style="color:var(--accent-gold);">🏦 Railway Credit</strong>
-          <span>Cash: <strong class="val-cash">$${Math.floor(this.state.cash)}</strong></span>
-        </div>
-        <div class="row" style="margin-top:4px;">
-          <span class="muted">Loan Debt</span>
-          <strong style="color:${owed > 0 ? 'var(--accent-red)' : 'var(--accent-green)'};">$${owed} / $${limit}</strong>
-        </div>
-        <div class="muted" style="font-size:10px;margin:3px 0 6px 0;">
-          Interest: ${Math.round(BANK_INTEREST_RATE * 100)}% per ${BANK_INTEREST_INTERVAL}s${owed > 0 ? ` · Next in ${nextInterestIn}s (~$${Math.max(1, Math.round(owed * BANK_INTEREST_RATE))})` : ' · Debt-free'}
-        </div>
-        <div class="row" style="gap:4px;margin-bottom:4px;">
-          <button class="btn btn-primary" id="btn-loan-100" style="flex:1;" ${availCredit < 100 ? 'disabled' : ''}>Borrow $100</button>
-          <button class="btn btn-primary" id="btn-loan-250" style="flex:1;" ${availCredit < 250 ? 'disabled' : ''}>Borrow $250</button>
-        </div>
-        <div class="row" style="gap:4px;">
-          <button class="btn" id="btn-repay-100" style="flex:1;" ${owed <= 0 || this.state.cash < 1 ? 'disabled' : ''}>Repay $100</button>
-          <button class="btn" id="btn-repay-all" style="flex:1;" ${owed <= 0 || this.state.cash < 1 ? 'disabled' : ''}>Repay Max</button>
-        </div>
-      </div>
-      <div style="font-weight:700;color:var(--accent-gold);margin-bottom:5px;">📦 Commodity Exchange (Millbrook Depot)</div>
-      <div class="muted" style="font-size:10px;margin-bottom:6px;">Buy scarce materials directly to unblock builds, or sell surplus stockpile for instant capital.</div>
+      ${
+        bankUnlocked
+          ? `<div class="card" style="border-color:var(--border-brass);margin-bottom:8px;">
+               <div class="row">
+                 <strong style="color:var(--accent-gold);">🏦 Railway Credit</strong>
+                 <span>Cash: <strong class="val-cash">$${Math.floor(this.state.cash)}</strong></span>
+               </div>
+               <div class="row" style="margin-top:4px;">
+                 <span class="muted">Loan Debt</span>
+                 <strong style="color:${owed > 0 ? 'var(--accent-red)' : 'var(--accent-green)'};">$${owed} / $${limit}</strong>
+               </div>
+               <div class="muted" style="font-size:10px;margin:3px 0 6px 0;">
+                 Interest: ${Math.round(BANK_INTEREST_RATE * 100)}% per ${BANK_INTEREST_INTERVAL}s${owed > 0 ? ` · Next in ${nextInterestIn}s (~$${Math.max(1, Math.round(owed * BANK_INTEREST_RATE))})` : ' · Debt-free'}
+               </div>
+               <div class="row" style="gap:4px;margin-bottom:4px;">
+                 <button class="btn btn-primary" id="btn-loan-100" style="flex:1;" ${availCredit < 100 ? 'disabled' : ''}>Borrow $100</button>
+                 <button class="btn btn-primary" id="btn-loan-250" style="flex:1;" ${availCredit < 250 ? 'disabled' : ''}>Borrow $250</button>
+               </div>
+               <div class="row" style="gap:4px;">
+                 <button class="btn" id="btn-repay-100" style="flex:1;" ${owed <= 0 || this.state.cash < 1 ? 'disabled' : ''}>Repay $100</button>
+                 <button class="btn" id="btn-repay-all" style="flex:1;" ${owed <= 0 || this.state.cash < 1 ? 'disabled' : ''}>Repay Max</button>
+               </div>
+             </div>`
+          : `<div class="card" style="border-color:var(--border-brass);margin-bottom:8px;">
+               <div class="row">
+                 <strong style="color:var(--accent-gold);">💰 Cash Reserve: $${Math.floor(this.state.cash)}</strong>
+                 <span class="muted">Loans unlock after Ch. 1</span>
+               </div>
+             </div>`
+      }
+      <div style="font-weight:700;color:var(--accent-gold);margin-bottom:5px;">📦 Direct Cash Supplies (Millbrook Depot)</div>
+      <div class="muted" style="font-size:10px;margin-bottom:6px;">Order Coal, Iron, Timber, Ingots, Steel Plates &amp; Parts directly with Cash whenever a train or workshop stalls.</div>
       ${marketRows}
     `;
 
@@ -1439,12 +1539,30 @@ export class GameHud {
         this.renderInspector();
       } else if (res.reason) this.pushToast(res.reason);
     });
-    this.drawerEl.querySelectorAll('[data-mkt-buy]').forEach((el) => {
+    this.drawerEl.querySelectorAll('[data-mkt-buy1]').forEach((el) => {
       el.addEventListener('click', () => {
-        const cargo = (el as HTMLElement).dataset.mktBuy as CargoType;
+        const cargo = (el as HTMLElement).dataset.mktBuy1 as DirectSupplyCargo;
         const entry = MARKET_CATALOG.find((m) => m.cargo === cargo);
         if (!entry) return;
-        const res = buyMarketGoods(this.state, cargo, entry.batchSize);
+        const res = buyDirectSupplyCargo(this.state, cargo, 1);
+        if (res.ok) {
+          this.cb.onPlaySound('build');
+          this.pushToast(`Purchased 1 ${entry.label} (-$${res.totalCost})`);
+          this.renderBankDrawer();
+          this.renderInspector();
+          this.renderDock();
+        } else if (res.reason) this.pushToast(res.reason);
+      });
+    });
+    this.drawerEl.querySelectorAll('[data-mkt-buy]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const cargo = (el as HTMLElement).dataset.mktBuy as DirectSupplyCargo;
+        const entry = MARKET_CATALOG.find((m) => m.cargo === cargo);
+        if (!entry) return;
+        const res =
+          bankUnlocked && maxLv >= entry.requiredTownLevel
+            ? buyMarketGoods(this.state, cargo, entry.batchSize)
+            : buyDirectSupplyCargo(this.state, cargo, entry.batchSize);
         if (res.ok) {
           this.cb.onPlaySound('build');
           this.pushToast(`Purchased ${entry.batchSize} ${entry.label} (-$${res.totalCost})`);
@@ -1635,29 +1753,52 @@ export class GameHud {
         .map((line) => {
           const diag = diagnoseLineConnectivity(this.state, line);
           const assignedTrains = Object.values(this.state.trains).filter((t) => t.lineId === line.id);
+          const describeStopFlow = (st: (typeof line.stops)[number]): string => {
+            const prof = getStationCargoProfile(this.state, st.hexKey);
+            const fmtList = (items: CargoType[]) =>
+              items.length > 0 ? items.map((c) => c.charAt(0).toUpperCase() + c.slice(1)).join(', ') : 'None';
+            if (st.action === 'refuel') return `${prof.label}: Coal & Water Refuel`;
+            if (st.cargoFilter !== 'any') {
+              const cName = st.cargoFilter.charAt(0).toUpperCase() + st.cargoFilter.slice(1);
+              return st.action === 'load'
+                ? `${prof.label}: Loads ${cName}`
+                : st.action === 'unload'
+                  ? `${prof.label}: Unloads ${cName}`
+                  : `${prof.label}: Auto In/Out (${cName})`;
+            }
+            if (st.action === 'load') return `${prof.label}: Loads ${fmtList(prof.outputs)}`;
+            if (st.action === 'unload') return `${prof.label}: Unloads ${fmtList(prof.inputs)}`;
+            if (prof.role === 'hub') return `${prof.label}: Unloads freight · Loads downstream inputs`;
+            return `${prof.label}: Unloads ${fmtList(prof.inputs)} · Loads ${fmtList(prof.outputs)}`;
+          };
           const stopsHtml = line.stops
             .map((st, idx) => {
               const bld = this.state.buildings[st.buildingId];
               return `
-                <div class="row" style="margin-top:5px;font-size:11px;gap:4px;">
-                  <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${idx + 1}. ${bld?.name ?? st.hexKey}</span>
-                  <select data-line="${line.id}" data-stop-idx="${idx}" data-field="action">
-                    <option value="load" ${st.action === 'load' ? 'selected' : ''}>Load</option>
-                    <option value="unload" ${st.action === 'unload' ? 'selected' : ''}>Unload</option>
-                    <option value="both" ${st.action === 'both' ? 'selected' : ''}>Both</option>
-                    <option value="refuel" ${st.action === 'refuel' ? 'selected' : ''}>Refuel</option>
-                  </select>
-                  <select data-line="${line.id}" data-stop-idx="${idx}" data-field="cargo">
-                    <option value="any" ${st.cargoFilter === 'any' ? 'selected' : ''}>Any</option>
-                    <option value="coal" ${st.cargoFilter === 'coal' ? 'selected' : ''}>Coal</option>
-                    <option value="iron" ${st.cargoFilter === 'iron' ? 'selected' : ''}>Iron</option>
-                    <option value="timber" ${st.cargoFilter === 'timber' ? 'selected' : ''}>Timber</option>
-                    <option value="ingots" ${st.cargoFilter === 'ingots' ? 'selected' : ''}>Ingots</option>
-                    <option value="plates" ${st.cargoFilter === 'plates' ? 'selected' : ''}>Plates</option>
-                    <option value="parts" ${st.cargoFilter === 'parts' ? 'selected' : ''}>Parts</option>
-                    <option value="water" ${st.cargoFilter === 'water' ? 'selected' : ''}>Water</option>
-                  </select>
-                  <button class="btn btn-danger" data-del-stop="${line.id}:${idx}" style="padding:2px 6px;">✕</button>
+                <div draggable="true" data-stop-row="${line.id}:${idx}" style="margin-top:5px;padding:3px 4px;border-radius:5px;background:rgba(112,79,36,0.08);">
+                  <div class="row" style="font-size:11px;gap:3px;">
+                    <span title="Drag or use ▲▼ arrows to shift station order" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:grab;">⋮ ${idx + 1}. ${bld?.name ?? st.hexKey}</span>
+                    <button class="btn" data-move-stop="${line.id}:${idx}:-1" style="padding:1px 5px;font-size:10px;" title="Move stop earlier" ${idx === 0 ? 'disabled' : ''}>▲</button>
+                    <button class="btn" data-move-stop="${line.id}:${idx}:1" style="padding:1px 5px;font-size:10px;" title="Move stop later" ${idx === line.stops.length - 1 ? 'disabled' : ''}>▼</button>
+                    <select data-line="${line.id}" data-stop-idx="${idx}" data-field="action">
+                      <option value="load" ${st.action === 'load' ? 'selected' : ''}>Load</option>
+                      <option value="unload" ${st.action === 'unload' ? 'selected' : ''}>Unload</option>
+                      <option value="both" ${st.action === 'both' ? 'selected' : ''}>Auto (In/Out)</option>
+                      <option value="refuel" ${st.action === 'refuel' ? 'selected' : ''}>Refuel</option>
+                    </select>
+                    <select data-line="${line.id}" data-stop-idx="${idx}" data-field="cargo">
+                      <option value="any" ${st.cargoFilter === 'any' ? 'selected' : ''}>Auto</option>
+                      <option value="coal" ${st.cargoFilter === 'coal' ? 'selected' : ''}>Coal</option>
+                      <option value="iron" ${st.cargoFilter === 'iron' ? 'selected' : ''}>Iron</option>
+                      <option value="timber" ${st.cargoFilter === 'timber' ? 'selected' : ''}>Timber</option>
+                      <option value="ingots" ${st.cargoFilter === 'ingots' ? 'selected' : ''}>Ingots</option>
+                      <option value="plates" ${st.cargoFilter === 'plates' ? 'selected' : ''}>Plates</option>
+                      <option value="parts" ${st.cargoFilter === 'parts' ? 'selected' : ''}>Parts</option>
+                      <option value="water" ${st.cargoFilter === 'water' ? 'selected' : ''}>Water</option>
+                    </select>
+                    <button class="btn btn-danger" data-del-stop="${line.id}:${idx}" style="padding:2px 6px;">✕</button>
+                  </div>
+                  <div class="muted" style="font-size:9px;margin-top:2px;padding-left:10px;">↳ ${describeStopFlow(st)}</div>
                 </div>
               `;
             })
@@ -1676,8 +1817,9 @@ export class GameHud {
               </div>
               ${stopsHtml || '<div class="muted" style="margin-top:4px;">No stops yet. Click + Add Stop then click stops on the map.</div>'}
               <div class="muted" style="margin-top:5px;">Trains: ${assignedTrains.map((t) => t.name).join(', ') || 'None assigned'}</div>
-              <div class="row" style="margin-top:6px;">
+              <div class="row" style="margin-top:6px;gap:4px;">
                 <button class="btn" data-add-stop="${line.id}" style="flex:1;">+ Add Stop</button>
+                ${line.stops.length >= 3 ? `<button class="btn" data-optimize-line="${line.id}" title="Sort stations by shortest geographic loop">↕ Auto-Order</button>` : ''}
                 ${
                   diag.ok && assignedTrains.length === 0 && idleTrains.length > 0
                     ? `<button class="btn btn-primary" data-assign-idle-line="${line.id}" style="flex:1;">▶ Assign ${idleTrains[0].name}</button>`
@@ -1793,6 +1935,81 @@ export class GameHud {
         } else {
           line.stops[idx].cargoFilter = sel.value as CargoType | 'any';
         }
+        this.renderLinesDrawer();
+      });
+    });
+    this.drawerEl.querySelectorAll('[data-move-stop]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const [lid, idxStr, deltaStr] = (el as HTMLElement).dataset.moveStop!.split(':');
+        const fromIdx = Number(idxStr);
+        const toIdx = fromIdx + Number(deltaStr);
+        const line = this.state.lines[lid];
+        if (!line) return;
+        const prevLinesJson = JSON.stringify(this.state.lines);
+        if (moveLineStop(this.state, lid, fromIdx, toIdx)) {
+          this.cb.onRecordUndo({ kind: 'lines_change', label: `Reorder stops on ${line.name}`, prevLinesJson });
+          this.cb.onFocusLine(lid);
+          this.renderLinesDrawer();
+          this.renderHint();
+        }
+      });
+    });
+    this.drawerEl.querySelectorAll('[data-optimize-line]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const lid = (el as HTMLElement).dataset.optimizeLine!;
+        const line = this.state.lines[lid];
+        if (!line) return;
+        const prevLinesJson = JSON.stringify(this.state.lines);
+        if (optimizeLineStopOrder(this.state, lid)) {
+          this.cb.onRecordUndo({ kind: 'lines_change', label: `Auto-order ${line.name}`, prevLinesJson });
+          this.pushToast(`Ordered stops along ${line.name}`);
+          this.cb.onFocusLine(lid);
+          this.renderLinesDrawer();
+        }
+      });
+    });
+    this.drawerEl.querySelectorAll('[data-stop-row]').forEach((el) => {
+      const row = el as HTMLElement;
+      row.addEventListener('dragstart', (ev) => {
+        const [lid, idxStr] = row.dataset.stopRow!.split(':');
+        this.dragStopInfo = { lineId: lid, fromIndex: Number(idxStr) };
+        row.style.opacity = '0.5';
+        if (ev instanceof DragEvent && ev.dataTransfer) {
+          ev.dataTransfer.effectAllowed = 'move';
+          ev.dataTransfer.setData('text/plain', row.dataset.stopRow!);
+        }
+      });
+      row.addEventListener('dragend', () => {
+        row.style.opacity = '1';
+        this.dragStopInfo = null;
+      });
+      row.addEventListener('dragover', (ev) => {
+        const [lid] = row.dataset.stopRow!.split(':');
+        if (this.dragStopInfo && this.dragStopInfo.lineId === lid) {
+          ev.preventDefault();
+          row.style.outline = '1px solid var(--accent-gold)';
+        }
+      });
+      row.addEventListener('dragleave', () => {
+        row.style.outline = '';
+      });
+      row.addEventListener('drop', (ev) => {
+        ev.preventDefault();
+        row.style.outline = '';
+        const [lid, toIdxStr] = row.dataset.stopRow!.split(':');
+        if (!this.dragStopInfo || this.dragStopInfo.lineId !== lid) return;
+        const toIdx = Number(toIdxStr);
+        const fromIdx = this.dragStopInfo.fromIndex;
+        this.dragStopInfo = null;
+        if (fromIdx === toIdx) return;
+        const line = this.state.lines[lid];
+        if (!line) return;
+        const prevLinesJson = JSON.stringify(this.state.lines);
+        if (moveLineStop(this.state, lid, fromIdx, toIdx)) {
+          this.cb.onRecordUndo({ kind: 'lines_change', label: `Reorder stops on ${line.name}`, prevLinesJson });
+          this.cb.onFocusLine(lid);
+          this.renderLinesDrawer();
+        }
       });
     });
     this.drawerEl.querySelectorAll('[data-del-stop]').forEach((el) => {
@@ -1867,9 +2084,16 @@ export class GameHud {
               </select>
               <button class="btn" data-follow-train="${t.id}">Follow</button>
               <button class="btn" data-closeup-train="${t.id}" title="Ultra-close Railfan view">👁</button>
-              <button class="btn" data-inspect-train="${t.id}">Inspect</button>
+              <button class="btn" data-inspect-train="${t.id}">Workshop</button>
             </div>
-            ${isStalled ? `<button class="btn btn-danger" data-tow-train="${t.id}" style="width:100%;margin-top:6px;">Emergency Tow to Depot ($${towFee})</button>` : ''}
+            ${
+              isStalled
+                ? `<div class="row" style="margin-top:6px;gap:4px;">
+                     <button class="btn btn-primary" data-refuel-train="${t.id}" style="flex:1;" ${this.state.cash < EMERGENCY_REFUEL_COST ? 'disabled' : ''}>⛽ Refuel ($${EMERGENCY_REFUEL_COST})</button>
+                     <button class="btn btn-danger" data-tow-train="${t.id}" style="flex:1;">🚜 Tow ($${towFee})</button>
+                   </div>`
+                : ''
+            }
           </div>
         `;
       })
@@ -2035,6 +2259,19 @@ export class GameHud {
         this.selectTrain((el as HTMLElement).dataset.inspectTrain!);
       });
     });
+    this.drawerEl.querySelectorAll('[data-refuel-train]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const res = emergencyRefuelTrain(this.state, (el as HTMLElement).dataset.refuelTrain!);
+        if (res.ok) {
+          this.cb.onPlaySound('whistle');
+          this.pushToast(`Refueled train on site (-$${res.fee})`);
+          this.renderFleetDrawer();
+          this.renderInspector();
+        } else if (res.reason) {
+          this.pushToast(res.reason);
+        }
+      });
+    });
     this.drawerEl.querySelectorAll('[data-tow-train]').forEach((el) => {
       el.addEventListener('click', () => {
         const res = emergencyTowTrain(this.state, (el as HTMLElement).dataset.towTrain!);
@@ -2054,31 +2291,151 @@ export class GameHud {
     if (this.selectedTrainId && this.state.trains[this.selectedTrainId]) {
       const t = this.state.trains[this.selectedTrainId];
       const isStalled = t.status === 'stalled_coal' || t.status === 'stalled_water';
+      const lowCoal = t.coal / Math.max(1, t.maxCoal) < 0.25;
       const towFee = getEmergencyTowFee(this.state, t);
+      const cond = Math.round(t.condition ?? 100);
+      const repairCost = getTrainRepairCost(t);
       const boilerCost = getTrainUpgradeCost('boiler', t.boilerLevel);
       const tenderCost = getTrainUpgradeCost('tender', t.tenderLevel);
+      const brakesCost = getTrainUpgradeCost('brakes', t.brakeLevel ?? 1);
       const boilerAdvice = boilerCost
         ? getUpgradeUnblockAdvice(this.state, boilerCost, t.boilerLevel === 2 ? 3 : undefined, 'Superheater Boiler Lv3')
         : null;
       const tenderAdvice = tenderCost ? getUpgradeUnblockAdvice(this.state, tenderCost) : null;
+      const brakesAdvice = brakesCost ? getUpgradeUnblockAdvice(this.state, brakesCost) : null;
+      const decommRefund = getTrainDecommissionRefund(t);
+      const confirmDecomm = this.confirmDecommissionTrainId === t.id;
+      const rw = this.state.buildings[this.state.railworksId];
+      const rwCoal = rw ? Math.floor(rw.storage.coal) : 0;
       const lines = Object.values(this.state.lines);
+      const maxTownLv = getHighestTownLevel(this.state);
+      const wagonTypes: WagonType[] = ['hopper', 'flatbed', 'boxcar', 'tanker'];
+
+      const liveryHtml = TRAIN_LIVERIES.map((liv) => {
+        const active = (t.liveryColor ?? '') === liv.color;
+        const bg = liv.color || '#485058';
+        return `<button class="btn ${active ? 'active' : ''}" data-livery="${liv.color}" title="${liv.label}${liv.color ? ` ($${TRAIN_LIVERY_COST})` : ' (Free)'}" style="width:26px;height:22px;padding:0;background:${bg};border:${active ? '2px solid var(--accent-gold)' : '1px solid rgba(255,255,255,0.25)'};"></button>`;
+      }).join('');
+
+      const consistRowsHtml =
+        t.wagons.length > 0
+          ? t.wagons
+              .map((w, i) => {
+                const opts = wagonTypes
+                  .map((wt) => {
+                    const locked = WAGON_SPECS[wt].requiredTownLevel > maxTownLv;
+                    return `<option value="${wt}" ${w.type === wt ? 'selected' : ''} ${locked ? 'disabled' : ''}>${WAGON_SPECS[wt].label}${locked ? ' [Lv2]' : ''}</option>`;
+                  })
+                  .join('');
+                return `
+                  <div class="row" style="margin-bottom:4px;gap:4px;font-size:11px;">
+                    <span class="muted" style="min-width:14px;">${i + 1}.</span>
+                    <select data-swap-wagon="${i}" style="flex:1;min-width:0;">${opts}</select>
+                    <span class="muted" style="font-size:10px;white-space:nowrap;">${Math.round(w.amount)}/${w.capacity} ${w.cargo ?? ''}</span>
+                    <button class="btn btn-danger" data-rem-wagon="${i}" title="Remove wagon (+50% refund)" style="padding:1px 6px;">✕</button>
+                  </div>
+                `;
+              })
+              .join('')
+          : '<div class="muted" style="margin-bottom:5px;">No wagons coupled — add wagons below.</div>';
+
+      const addWagonBtns =
+        t.wagons.length < 5
+          ? `<div class="row" style="flex-wrap:wrap;gap:4px;margin-top:5px;">
+               ${wagonTypes
+                 .map((wt) => {
+                   const sp = WAGON_SPECS[wt];
+                   const locked = sp.requiredTownLevel > maxTownLv;
+                   const aff = canAffordCost(this.state, sp.cost);
+                   return `<button class="btn" data-insp-add-wagon="${wt}" style="flex:1 1 45%;font-size:10px;padding:3px 5px;${locked || !aff.ok ? 'opacity:0.75;' : ''}" title="${locked ? `Requires Town Lv ${sp.requiredTownLevel}` : `Add ${sp.label} (${this.formatCost(sp.cost)})`}">
+                             ${locked ? '🔒 ' : '+ '}${sp.label.split(' ')[0]} ($${sp.cost.cash})
+                           </button>`;
+                 })
+                 .join('')}
+             </div>`
+          : '<div class="muted" style="font-size:10px;">Maximum 5 wagons reached</div>';
+
+      let wagonShortageCost: ResourceCost | null = null;
+      if (t.wagons.length < 5) {
+        const firstShort = wagonTypes.find(
+          (wt) => WAGON_SPECS[wt].requiredTownLevel <= maxTownLv && !canAffordCost(this.state, WAGON_SPECS[wt].cost).ok
+        );
+        if (firstShort) wagonShortageCost = WAGON_SPECS[firstShort].cost;
+      }
 
       this.inspectorEl.style.display = 'block';
       this.inspectorEl.innerHTML = `
         <div class="drawer-header">
-          <span class="drawer-title">${t.name}</span>
+          <span class="drawer-title">${t.name}${t.polished ? ' ✨' : ''}</span>
           <button class="btn" id="btn-close-insp">✕</button>
         </div>
-        <div class="muted">${LOCO_SPECS[t.locoType].label}</div>
-        <div style="margin:6px 0;" data-live="train-status">${this.formatTrainStatus(t.status, t.speed)}</div>
+        <div class="muted">${LOCO_SPECS[t.locoType].label} · ${t.polished ? 'Polished (+6% spd)' : `Condition ${cond}%`}</div>
+        <div style="margin:5px 0;" data-live="train-status">${this.formatTrainStatus(t.status, t.speed)}</div>
         <div class="muted">Coal: ${Math.round(t.coal)}/${t.maxCoal}</div>
         <div class="fuel-bar-wrap"><div class="fuel-coal" data-live="train-coal" style="width:${Math.round((t.coal / t.maxCoal) * 100)}%"></div></div>
         <div class="muted">Water: ${Math.round(t.water)}/${t.maxWater}</div>
         <div class="fuel-bar-wrap"><div class="fuel-water" data-live="train-water" style="width:${Math.round((t.water / t.maxWater) * 100)}%"></div></div>
 
+        ${
+          isStalled || lowCoal
+            ? `<div class="card" style="border-color:var(--accent-red);margin-top:6px;">
+                 <div style="font-weight:700;color:var(--accent-red);margin-bottom:3px;">
+                   ${isStalled ? '⚠ Train Out of Fuel — Recovery' : '⚠ Low Coal Warning'}
+                 </div>
+                 <div class="muted" style="font-size:10px;margin-bottom:6px;">
+                   Trains refuel Coal automatically at Millbrook Station, Coal Mines, Depots, Storage Yards &amp; Coaling Towers.
+                 </div>
+                 <button class="btn btn-primary" id="insp-refuel" style="width:100%;margin-bottom:4px;" ${this.state.cash < EMERGENCY_REFUEL_COST ? 'disabled' : ''}>
+                   ⛽ Refuel On Spot ($${EMERGENCY_REFUEL_COST} — Full Coal &amp; Water)
+                 </button>
+                 ${
+                   rwCoal < 15
+                     ? `<button class="btn" id="insp-buy-coal" style="width:100%;margin-bottom:4px;" ${this.state.cash < DIRECT_SUPPLY_PRICES.coal * 10 ? 'disabled' : ''}>
+                          📦 Buy +10 Coal for Millbrook ($${DIRECT_SUPPLY_PRICES.coal * 10})
+                        </button>`
+                     : ''
+                 }
+                 ${
+                   isStalled
+                     ? `<button class="btn btn-danger" id="insp-tow" style="width:100%;">
+                          🚜 Emergency Tow to Depot ($${towFee})
+                        </button>`
+                     : ''
+                 }
+               </div>`
+            : ''
+        }
+
         <div class="card">
-          <div style="font-weight:700;margin-bottom:4px;">Consist (${t.wagons.length} wagons)</div>
-          ${t.wagons.map((w, i) => `<div class="muted">${i + 1}. ${WAGON_SPECS[w.type].label}: ${Math.round(w.amount)}/${w.capacity} ${w.cargo ?? 'empty'}</div>`).join('') || '<div class="muted">No wagons</div>'}
+          <div style="font-weight:700;margin-bottom:5px;">Identity, Livery &amp; Maintenance</div>
+          <div class="row" style="gap:4px;margin-bottom:6px;">
+            <input type="text" id="insp-train-name" value="${t.name.replace(/"/g, '&quot;')}" maxlength="28" style="flex:1;min-width:0;padding:3px 6px;border-radius:4px;border:1px solid var(--border-subtle);background:rgba(20,16,12,0.55);color:var(--text-cream);font-family:inherit;font-size:11px;" />
+            <button class="btn" id="insp-rename-btn" style="padding:3px 8px;">Rename</button>
+          </div>
+          <div class="row" style="margin-bottom:6px;gap:4px;align-items:center;">
+            <span class="muted" style="font-size:10px;">Paint ($${TRAIN_LIVERY_COST}):</span>
+            <div style="display:flex;gap:4px;flex-wrap:wrap;">${liveryHtml}</div>
+          </div>
+          <div class="row" style="margin-bottom:4px;font-size:11px;">
+            <span>Mechanical Condition</span>
+            <strong style="color:${cond >= 75 ? 'var(--accent-green)' : cond >= 45 ? 'var(--accent-gold)' : 'var(--accent-red)'};">${cond}%</strong>
+          </div>
+          <div class="fuel-bar-wrap" style="margin-bottom:6px;"><div style="height:100%;width:${cond}%;background:${cond >= 75 ? 'var(--accent-green)' : cond >= 45 ? 'var(--accent-gold)' : 'var(--accent-red)'};"></div></div>
+          <div class="row" style="gap:4px;">
+            <button class="btn" id="insp-polish-btn" style="flex:1;" ${this.state.cash < TRAIN_POLISH_COST ? 'disabled' : ''}>
+              ${t.polished ? '✨ Re-Polish' : '✨ Polish Brass'} ($${TRAIN_POLISH_COST})
+            </button>
+            <button class="btn" id="insp-repair-btn" style="flex:1;" ${repairCost <= 0 || this.state.cash < repairCost ? 'disabled' : ''}>
+              ${repairCost <= 0 ? '🔧 Mint (100%)' : `🔧 Repair ($${repairCost})`}
+            </button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div style="font-weight:700;margin-bottom:4px;">Consist &amp; Wagons (${t.wagons.length}/5)</div>
+          ${consistRowsHtml}
+          ${addWagonBtns}
+          ${wagonShortageCost ? this.renderShortageSupplyHtml(wagonShortageCost) : ''}
         </div>
 
         <div class="row" style="margin-bottom:8px;">
@@ -2090,25 +2447,43 @@ export class GameHud {
           <button class="btn" id="insp-closeup" title="Ultra-close Railfan view">👁 Close-Up</button>
         </div>
 
-        ${isStalled ? `<button class="btn btn-danger" id="insp-tow" style="width:100%;margin-bottom:8px;">Emergency Tow ($${towFee})</button>` : ''}
-
         <div class="card">
           <div style="font-weight:700;margin-bottom:6px;">Locomotive Upgrades</div>
-          <button class="btn" id="insp-up-boiler" style="width:100%;margin-bottom:5px;" ${!boilerCost || !canAffordCost(this.state, boilerCost).ok || (t.boilerLevel === 2 && getHighestTownLevel(this.state) < 3) ? 'disabled' : ''}>
-            ${boilerCost ? `Upgrade Boiler Lv${t.boilerLevel + 1} (${this.formatCost(boilerCost)})${t.boilerLevel === 2 && getHighestTownLevel(this.state) < 3 ? ' [Town Lv 3]' : ''}` : 'Boiler Lv3 Superheater (Max)'}
+          <button class="btn" id="insp-up-boiler" style="width:100%;margin-bottom:5px;" ${!boilerCost || !canAffordCost(this.state, boilerCost).ok || (t.boilerLevel === 2 && maxTownLv < 3) ? 'disabled' : ''}>
+            ${boilerCost ? `Upgrade Boiler Lv${t.boilerLevel + 1} (${this.formatCost(boilerCost)})${t.boilerLevel === 2 && maxTownLv < 3 ? ' [Town Lv 3]' : ''}` : 'Boiler Lv3 Superheater (Max)'}
           </button>
           ${boilerAdvice ? this.renderUnblockAdviceHtml(boilerAdvice, 'Unblock Boiler Upgrade') : ''}
-          <button class="btn" id="insp-up-tender" style="width:100%;" ${!tenderCost || !canAffordCost(this.state, tenderCost).ok ? 'disabled' : ''}>
+          <button class="btn" id="insp-up-tender" style="width:100%;margin-bottom:5px;" ${!tenderCost || !canAffordCost(this.state, tenderCost).ok ? 'disabled' : ''}>
             ${tenderCost ? `Upgrade Tender Lv2 (${this.formatCost(tenderCost)})` : 'Tender Lv2 (Max)'}
           </button>
           ${!boilerAdvice && tenderAdvice ? this.renderUnblockAdviceHtml(tenderAdvice, 'Unblock Tender Upgrade') : ''}
+          <button class="btn" id="insp-up-brakes" style="width:100%;" ${!brakesCost || !canAffordCost(this.state, brakesCost).ok ? 'disabled' : ''}>
+            ${brakesCost ? `Upgrade Steam Brakes Lv2 (${this.formatCost(brakesCost)})` : 'Steam Brakes Lv2 (Fast Stops)'}
+          </button>
+          ${!boilerAdvice && !tenderAdvice && brakesAdvice ? this.renderUnblockAdviceHtml(brakesAdvice, 'Unblock Brakes Upgrade') : ''}
         </div>
+
+        ${
+          confirmDecomm
+            ? `<div class="card" style="border-color:var(--accent-red);margin-top:6px;">
+                 <div style="font-weight:700;color:var(--accent-red);margin-bottom:4px;">Decommission ${t.name}?</div>
+                 <div class="muted" style="font-size:10px;margin-bottom:6px;">Salvage refund: ${this.formatCost(decommRefund)}</div>
+                 <div class="row" style="gap:4px;">
+                   <button class="btn btn-danger" id="insp-decomm-confirm" style="flex:1;">Confirm Scrap</button>
+                   <button class="btn" id="insp-decomm-cancel" style="flex:1;">Cancel</button>
+                 </div>
+               </div>`
+            : `<button class="btn btn-danger" id="insp-decomm" style="width:100%;margin-top:6px;">
+                 🗑 Decommission Trainset (+${this.formatCost(decommRefund)})
+               </button>`
+        }
       `;
 
       this.bindUnblockButtons(this.inspectorEl);
 
       this.inspectorEl.querySelector('#btn-close-insp')!.addEventListener('click', () => {
         this.selectedTrainId = null;
+        this.confirmDecommissionTrainId = null;
         this.renderInspector();
       });
       this.inspectorEl.querySelector('#insp-follow')!.addEventListener('click', () => this.cb.onFollowTrain(t.id));
@@ -2120,6 +2495,29 @@ export class GameHud {
         t.path = [];
         t.status = t.lineId ? 'running' : 'idle';
         if (t.lineId) this.cb.onFocusLine(t.lineId);
+        this.renderDrawer();
+      });
+      this.inspectorEl.querySelector('#insp-refuel')?.addEventListener('click', () => {
+        const res = emergencyRefuelTrain(this.state, t.id);
+        if (res.ok) {
+          this.cb.onPlaySound('whistle');
+          this.pushToast(`Refueled ${t.name} on site (-$${res.fee})`);
+          this.renderInspector();
+          this.renderDrawer();
+        } else if (res.reason) {
+          this.pushToast(res.reason);
+        }
+      });
+      this.inspectorEl.querySelector('#insp-buy-coal')?.addEventListener('click', () => {
+        const res = buyDirectSupplyCargo(this.state, 'coal', 10);
+        if (res.ok) {
+          this.cb.onPlaySound('cash');
+          this.pushToast(`Delivered +10 Coal to Millbrook (-$${res.totalCost})`);
+          this.renderInspector();
+          this.renderDrawer();
+        } else if (res.reason) {
+          this.pushToast(res.reason);
+        }
       });
       this.inspectorEl.querySelector('#insp-tow')?.addEventListener('click', () => {
         const res = emergencyTowTrain(this.state, t.id);
@@ -2127,7 +2525,97 @@ export class GameHud {
           this.cb.onPlaySound('whistle');
           this.pushToast(`Towed to ${res.depotName} (-$${res.fee})`);
           this.renderInspector();
+          this.renderDrawer();
         }
+      });
+      this.inspectorEl.querySelector('#insp-rename-btn')?.addEventListener('click', () => {
+        const input = this.inspectorEl.querySelector('#insp-train-name') as HTMLInputElement | null;
+        if (!input) return;
+        const res = renameTrain(this.state, t.id, input.value);
+        if (res.ok) {
+          this.pushToast(`Renamed trainset to ${t.name}`);
+          this.renderInspector();
+          this.renderDrawer();
+        } else if (res.reason) {
+          this.pushToast(res.reason);
+        }
+      });
+      this.inspectorEl.querySelectorAll('[data-livery]').forEach((el) => {
+        el.addEventListener('click', () => {
+          const color = (el as HTMLElement).dataset.livery ?? '';
+          const res = setTrainLivery(this.state, t.id, color);
+          if (res.ok) {
+            this.cb.onPlaySound('build');
+            this.pushToast(color ? `Applied new livery (-$${TRAIN_LIVERY_COST})` : 'Restored Factory Iron livery');
+            this.renderInspector();
+          } else if (res.reason) {
+            this.pushToast(res.reason);
+          }
+        });
+      });
+      this.inspectorEl.querySelector('#insp-polish-btn')?.addEventListener('click', () => {
+        const res = polishTrain(this.state, t.id);
+        if (res.ok) {
+          this.cb.onPlaySound('cash');
+          this.pushToast(`Polished ${t.name} brasswork (+6% speed)!`);
+          this.renderInspector();
+        } else if (res.reason) {
+          this.pushToast(res.reason);
+        }
+      });
+      this.inspectorEl.querySelector('#insp-repair-btn')?.addEventListener('click', () => {
+        const res = repairTrain(this.state, t.id);
+        if (res.ok) {
+          this.cb.onPlaySound('build');
+          this.pushToast(`Repaired ${t.name} to 100% condition (-$${res.cost})`);
+          this.renderInspector();
+        } else if (res.reason) {
+          this.pushToast(res.reason);
+        }
+      });
+      this.inspectorEl.querySelectorAll('[data-swap-wagon]').forEach((el) => {
+        el.addEventListener('change', () => {
+          const sel = el as HTMLSelectElement;
+          const idx = Number(sel.dataset.swapWagon);
+          const wt = sel.value as WagonType;
+          const res = replaceTrainWagon(this.state, t.id, idx, wt);
+          if (res.ok) {
+            this.cb.onPlaySound('build');
+            this.pushToast(`Swapped wagon #${idx + 1} to ${WAGON_SPECS[wt].label}`);
+          } else if (res.reason) {
+            this.pushToast(res.reason);
+          }
+          this.renderInspector();
+          this.renderDrawer();
+        });
+      });
+      this.inspectorEl.querySelectorAll('[data-rem-wagon]').forEach((el) => {
+        el.addEventListener('click', () => {
+          const idx = Number((el as HTMLElement).dataset.remWagon);
+          const res = removeWagonFromTrain(this.state, t.id, idx);
+          if (res.ok) {
+            this.cb.onPlaySound('cash');
+            this.pushToast(`Removed wagon (+$${res.refund?.cash ?? 0} salvage)`);
+            this.renderInspector();
+            this.renderDrawer();
+          } else if (res.reason) {
+            this.pushToast(res.reason);
+          }
+        });
+      });
+      this.inspectorEl.querySelectorAll('[data-insp-add-wagon]').forEach((el) => {
+        el.addEventListener('click', () => {
+          const wt = (el as HTMLElement).dataset.inspAddWagon as WagonType;
+          const res = addWagonToTrain(this.state, t.id, wt);
+          if (res.ok) {
+            this.cb.onPlaySound('build');
+            this.pushToast(`Coupled new ${WAGON_SPECS[wt].label} to ${t.name}`);
+            this.renderInspector();
+            this.renderDrawer();
+          } else if (res.reason) {
+            this.pushToast(res.reason);
+          }
+        });
       });
       this.inspectorEl.querySelector('#insp-up-boiler')?.addEventListener('click', () => {
         const res = upgradeTrain(this.state, t.id, 'boiler');
@@ -2141,6 +2629,35 @@ export class GameHud {
         if (res.ok) {
           this.cb.onPlaySound('build');
           this.renderInspector();
+        }
+      });
+      this.inspectorEl.querySelector('#insp-up-brakes')?.addEventListener('click', () => {
+        const res = upgradeTrain(this.state, t.id, 'brakes');
+        if (res.ok) {
+          this.cb.onPlaySound('build');
+          this.pushToast(`Installed Steam Brakes Lv2 on ${t.name}!`);
+          this.renderInspector();
+        }
+      });
+      this.inspectorEl.querySelector('#insp-decomm')?.addEventListener('click', () => {
+        this.confirmDecommissionTrainId = t.id;
+        this.renderInspector();
+      });
+      this.inspectorEl.querySelector('#insp-decomm-cancel')?.addEventListener('click', () => {
+        this.confirmDecommissionTrainId = null;
+        this.renderInspector();
+      });
+      this.inspectorEl.querySelector('#insp-decomm-confirm')?.addEventListener('click', () => {
+        const res = decommissionTrain(this.state, t.id);
+        if (res.ok) {
+          this.cb.onPlaySound('cash');
+          this.cb.onFollowTrain(null);
+          this.selectedTrainId = null;
+          this.confirmDecommissionTrainId = null;
+          this.pushToast(`Decommissioned ${res.name} (+$${res.refund?.cash ?? 0} salvage)`);
+          this.renderInspector();
+          this.renderDrawer();
+          this.renderHint();
         }
       });
       return;
@@ -2399,6 +2916,47 @@ export class GameHud {
               })()
             : '';
 
+        const workshopDiagHtml =
+          bld.type === 'smelter' || bld.type === 'rolling_mill' || bld.type === 'machine_works'
+            ? (() => {
+                const diag = diagnoseWorkshopProduction(this.state, bld);
+                const statusColor =
+                  diag.status === 'producing'
+                    ? 'var(--accent-green)'
+                    : diag.status === 'output_full'
+                      ? 'var(--accent-gold)'
+                      : 'var(--accent-red)';
+                const statusLabel =
+                  diag.status === 'producing'
+                    ? '✓ Producing'
+                    : diag.status === 'output_full'
+                      ? '⏸ Output Full'
+                      : diag.status === 'disconnected'
+                        ? '⚠ Disconnected'
+                        : '⚠ Missing Inputs';
+                const buyBtns = diag.missing
+                  .map((m) => {
+                    const qty = m.cargo === 'coal' || m.cargo === 'iron' ? 10 : 5;
+                    const cashCost = DIRECT_SUPPLY_PRICES[m.cargo] * qty;
+                    const label = m.cargo.charAt(0).toUpperCase() + m.cargo.slice(1);
+                    return `<button class="btn" data-diag-buy="${m.cargo}:${qty}" style="width:100%;margin-top:4px;" ${this.state.cash < cashCost ? 'disabled' : ''}>
+                              📦 Buy +${qty} ${label} for Hub ($${cashCost})
+                            </button>`;
+                  })
+                  .join('');
+                return `
+                  <div class="card" style="border-color:${statusColor};">
+                    <div class="row" style="margin-bottom:3px;">
+                      <strong style="color:${statusColor};">${statusLabel}</strong>
+                      <span class="muted" style="font-size:10px;">${diag.inIndustrialPool ? 'Millbrook Pool' : 'Remote Site'}</span>
+                    </div>
+                    <div class="muted" style="font-size:10px;margin-bottom:3px;">Recipe: ${diag.recipeText}</div>
+                    <div style="font-size:11px;margin-bottom:4px;">${diag.summary}</div>
+                    ${buyBtns}
+                  </div>`;
+              })()
+            : '';
+
         this.inspectorEl.innerHTML = `
           <div class="drawer-header">
             <span class="drawer-title">${bld.name}</span>
@@ -2408,6 +2966,7 @@ export class GameHud {
           <p class="muted" style="margin:6px 0;">${spec.description}</p>
           ${bld.type === 'town' ? `<button class="btn btn-primary" id="btn-enter-city-view" style="width:100%;margin-bottom:8px;">🏘 Enter City View (C)</button>` : ''}
           ${townReqHtml}
+          ${workshopDiagHtml}
           ${quickActionHtml}
           <div class="card">
             <div style="font-weight:700;margin-bottom:4px;">Storage (${bld.capacity} cap)</div>
@@ -2463,6 +3022,21 @@ export class GameHud {
         this.bindUnblockButtons(this.inspectorEl);
         this.inspectorEl.querySelectorAll('[data-order-supply]').forEach((el) => {
           el.addEventListener('click', () => this.cb.onBuyEmergencyMaterials());
+        });
+        this.inspectorEl.querySelectorAll('[data-diag-buy]').forEach((el) => {
+          el.addEventListener('click', () => {
+            const [cargo, qtyStr] = (el as HTMLElement).dataset.diagBuy!.split(':');
+            const qty = Number(qtyStr) || 5;
+            const res = buyDirectSupplyCargo(this.state, cargo as DirectSupplyCargo, qty);
+            if (res.ok) {
+              this.cb.onPlaySound('cash');
+              this.pushToast(`Delivered +${qty} ${cargo} to Millbrook (-$${res.totalCost})`);
+              this.renderInspector();
+              this.renderHint();
+            } else if (res.reason) {
+              this.pushToast(res.reason);
+            }
+          });
         });
         this.inspectorEl.querySelector('#btn-insp-buy-train')?.addEventListener('click', () => {
           this.composeDepotId = bld.id;
@@ -2758,6 +3332,21 @@ export class GameHud {
         this.bindUnblockButtons(this.inspectorEl);
         this.inspectorEl.querySelectorAll('[data-order-supply]').forEach((el) => {
           el.addEventListener('click', () => this.cb.onBuyEmergencyMaterials());
+        });
+        this.inspectorEl.querySelectorAll('[data-diag-buy]').forEach((el) => {
+          el.addEventListener('click', () => {
+            const [cargo, qtyStr] = (el as HTMLElement).dataset.diagBuy!.split(':');
+            const qty = Number(qtyStr) || 5;
+            const res = buyDirectSupplyCargo(this.state, cargo as DirectSupplyCargo, qty);
+            if (res.ok) {
+              this.cb.onPlaySound('cash');
+              this.pushToast(`Delivered +${qty} ${cargo} to Millbrook (-$${res.totalCost})`);
+              this.renderInspector();
+              this.renderHint();
+            } else if (res.reason) {
+              this.pushToast(res.reason);
+            }
+          });
         });
         this.inspectorEl.querySelector('#btn-snap-nearby')?.addEventListener('click', () => {
           if (snapPlan) {

@@ -1,10 +1,12 @@
 import {
+  DirectSupplyCargo,
   EMERGENCY_SUPPLY_COST,
   MARKET_CATALOG,
   canBuildTrain,
   canPlaceBuilding,
   computeTrainComposeCost,
   getAdjacentBuildings,
+  getCashImportQuote,
   getHighestTownLevel,
   getTownNextTierRequirements,
   getTownTierInfo,
@@ -29,6 +31,8 @@ export type ShortcutActionKind =
   | 'focus_hex'
   | 'build_at_plot'
   | 'order_supply'
+  | 'buy_missing_with_cash'
+  | 'buy_direct_cargo'
   | 'open_lines'
   | 'open_fleet'
   | 'lay_track'
@@ -45,6 +49,9 @@ export interface UnblockShortcut {
   hexKey?: string;
   townId?: string;
   buildingType?: BuildingType;
+  cost?: ResourceCost;
+  cargo?: DirectSupplyCargo;
+  qty?: number;
 }
 
 export interface UnblockAdvice {
@@ -54,30 +61,56 @@ export interface UnblockAdvice {
 
 export function findBestWorkshopPlot(state: GameState): string | undefined {
   const rw = state.buildings[state.railworksId];
+  const rwTile = rw ? state.tiles[rw.hexKey] : null;
+  const distToRw = (key: string): number => {
+    if (!rwTile) return 0;
+    const t = state.tiles[key];
+    return t ? hexDistance(rwTile.q, rwTile.r, t.q, t.r) : 99;
+  };
+
+  // Prefer plots right in the Millbrook hub & industrial district (near Millbrook, its stations, yards, and existing workshops)
   const anchorKeys: string[] = [];
   if (rw) {
     anchorKeys.push(rw.hexKey);
     for (const adj of getAdjacentBuildings(state, rw.hexKey)) {
-      if (adj.type === 'train_stop') anchorKeys.unshift(adj.hexKey);
+      if (adj.type === 'train_stop' || adj.type === 'storage_yard' || adj.type === 'smelter' || adj.type === 'rolling_mill') {
+        if (!anchorKeys.includes(adj.hexKey)) anchorKeys.push(adj.hexKey);
+      }
+    }
+    if (rwTile) {
+      for (const t of Object.values(state.tiles)) {
+        if (hexDistance(rwTile.q, rwTile.r, t.q, t.r) <= 2 && t.rails.length > 0 && !anchorKeys.includes(t.key)) {
+          anchorKeys.push(t.key);
+        }
+      }
     }
   }
-  for (const b of Object.values(state.buildings)) {
-    if (b.type === 'train_stop' && !anchorKeys.includes(b.hexKey)) {
-      anchorKeys.push(b.hexKey);
-    }
-  }
+  const extraStops = Object.values(state.buildings)
+    .filter((b) => b.type === 'train_stop' && !anchorKeys.includes(b.hexKey))
+    .sort((a, b) => distToRw(a.hexKey) - distToRw(b.hexKey));
+  for (const b of extraStops) anchorKeys.push(b.hexKey);
 
+  const candidates: Array<{ key: string; dist: number; noRes: number }> = [];
   for (const aKey of anchorKeys) {
     const aTile = state.tiles[aKey];
     if (!aTile) continue;
     for (const nb of hexNeighbors(aTile.q, aTile.r)) {
       const t = state.tiles[nb.key];
-      if (t && t.elevation >= 1 && !t.buildingId && t.rails.length === 0 && t.resource === 'none') {
-        return t.key;
-      }
+      if (!t || t.elevation < 1 || t.buildingId || t.rails.length > 0) continue;
+      if (candidates.some((c) => c.key === t.key)) continue;
+      candidates.push({
+        key: t.key,
+        dist: distToRw(t.key),
+        noRes: t.resource === 'none' ? 0 : 1,
+      });
     }
+    // If we found an open non-resource hex right inside Millbrook district (dist <= 2), return closest immediately
+    const local = candidates.filter((c) => c.dist <= 2 && c.noRes === 0).sort((a, b) => a.dist - b.dist);
+    if (local.length > 0) return local[0].key;
   }
-  return undefined;
+
+  candidates.sort((a, b) => a.dist - b.dist || a.noRes - b.noRes);
+  return candidates[0]?.key;
 }
 
 function findNearestUnbuiltResource(state: GameState, resource: 'coal' | 'iron' | 'forest'): string | undefined {
@@ -110,7 +143,7 @@ function findNearestShoreHex(state: GameState): string | undefined {
 }
 
 function pushUniqueShortcut(list: UnblockShortcut[], sc: UnblockShortcut): void {
-  if (list.length >= 3) return;
+  if (list.length >= 4) return;
   if (list.some((x) => x.id === sc.id)) return;
   list.push(sc);
 }
@@ -210,6 +243,25 @@ export function getCostUnblockAdvice(state: GameState, cost: ResourceCost): Unbl
   const stock = getNetworkStock(state);
   const maxTownLv = getHighestTownLevel(state);
   const shortcuts: UnblockShortcut[] = [];
+
+  const cashQuote = getCashImportQuote(state, cost);
+  if (cashQuote.totalUnits > 0 && state.cash >= cashQuote.totalCash + cost.cash) {
+    pushUniqueShortcut(shortcuts, {
+      id: 'buy_missing_cash',
+      label: `💰 Buy Missing with Cash ($${cashQuote.totalCash})`,
+      hint: `Instant delivery to Millbrook: ${cashQuote.label}`,
+      kind: 'buy_missing_with_cash',
+      cost,
+    });
+  } else if (cashQuote.totalUnits > 0 && state.cash >= cashQuote.totalCash) {
+    pushUniqueShortcut(shortcuts, {
+      id: 'buy_missing_cash',
+      label: `💰 Import Missing Supplies ($${cashQuote.totalCash})`,
+      hint: `Deliver ${cashQuote.label} directly to Millbrook using Cash`,
+      kind: 'buy_missing_with_cash',
+      cost,
+    });
+  }
 
   const addIngotsShortcut = () => {
     const smelter = Object.values(state.buildings).find((b) => b.type === 'smelter');

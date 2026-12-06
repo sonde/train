@@ -1,4 +1,11 @@
-import { evaluateTownIndustrialization, getAdjacentBuildings, getCargoCashValue, getHubStopBuilding } from './economy';
+import {
+  LOCO_COAL_RESERVE,
+  evaluateTownIndustrialization,
+  getAdjacentBuildings,
+  getCargoCashValue,
+  getHubStopBuilding,
+  getStationCargoProfile,
+} from './economy';
 import {
   hexDistance,
   hexNeighbors,
@@ -23,8 +30,10 @@ import {
 
 interface RouteNode {
   hexKey: string;
-  inPort: number;
-  elevIn: number;
+  entryPort: number;
+  exitPort: number;
+  elevEntry: number;
+  elevExit: number;
   g: number;
   f: number;
   parent: RouteNode | null;
@@ -49,8 +58,15 @@ export function findTrainPath(
   const open: RouteNode[] = [];
   const bestG = new Map<string, number>();
 
-  const seedPort = (outPort: number, elevOut: number, reverseBefore: boolean, basePenalty: number) => {
-    const nb = hexNeighbors(startTile.q, startTile.r)[outPort];
+  const expandOutPort = (
+    parent: RouteNode | null,
+    fromTile: typeof startTile,
+    outPort: number,
+    elevOut: number,
+    reverseBefore: boolean,
+    baseG: number
+  ) => {
+    const nb = hexNeighbors(fromTile.q, fromTile.r)[outPort];
     if (!nb) return;
     const nbTile = state.tiles[nb.key];
     if (!nbTile || nbTile.rails.length === 0) return;
@@ -64,35 +80,36 @@ export function findTrainPath(
       const exitPort = matchA ? r.portB : r.portA;
       const exitElev = matchA ? r.elevB : r.elevA;
       const len = railSegmentLength(entryPort, exitPort, elevOut, exitElev);
-      const step: PathStep = {
-        hexKey: nbTile.key,
-        inPort: entryPort,
-        outPort: exitPort,
-        elevIn: elevOut,
-        elevOut: exitElev,
-        length: len,
-        reverseBefore,
-      };
-      const key = `${nbTile.key}:${exitPort}:${exitElev}`;
-      const g = basePenalty + len;
-      if ((bestG.get(key) ?? Infinity) <= g) continue;
-      bestG.set(key, g);
+      const ng = baseG + len;
+      const stateKey = `${nbTile.key}:${exitPort}:${exitElev}`;
+      if ((bestG.get(stateKey) ?? Infinity) <= ng) continue;
+      bestG.set(stateKey, ng);
       open.push({
         hexKey: nbTile.key,
-        inPort: exitPort,
-        elevIn: exitElev,
-        g,
-        f: g + hexDistance(nbTile.q, nbTile.r, targetCoords.q, targetCoords.r) * 1.6,
-        parent: null,
-        step,
+        entryPort,
+        exitPort,
+        elevEntry: elevOut,
+        elevExit: exitElev,
+        g: ng,
+        f: ng + hexDistance(nbTile.q, nbTile.r, targetCoords.q, targetCoords.r) * 1.6,
+        parent,
+        step: {
+          hexKey: nbTile.key,
+          inPort: entryPort,
+          outPort: exitPort,
+          elevIn: elevOut,
+          elevOut: exitElev,
+          length: len,
+          reverseBefore: reverseBefore || undefined,
+        },
       });
     }
   };
 
   // Option A: Continue forward out of currentOutPort
-  seedPort(currentOutPort, currentElevOut, false, 0);
+  expandOutPort(null, startTile, currentOutPort, currentElevOut, false, 0);
 
-  // Option B: Reverse at startHex (terminus auto-reverse)
+  // Option B: Reverse at startHex (terminus / station auto-reverse)
   const startRail = startTile.rails.find(
     (r) =>
       (r.portA === currentOutPort && Math.abs(r.elevA - currentElevOut) < 0.01) ||
@@ -101,18 +118,17 @@ export function findTrainPath(
   if (startRail) {
     const revOutPort = startRail.portA === currentOutPort ? startRail.portB : startRail.portA;
     const revElev = startRail.portA === currentOutPort ? startRail.elevB : startRail.elevA;
-    seedPort(revOutPort, revElev, true, 3.5);
+    expandOutPort(null, startTile, revOutPort, revElev, true, 3.5);
   } else {
-    // Fallback if rail elev changed
     for (const r of startTile.rails) {
-      if (r.portA === currentOutPort) seedPort(r.portB, r.elevB, true, 3.5);
-      if (r.portB === currentOutPort) seedPort(r.portA, r.elevA, true, 3.5);
+      if (r.portA === currentOutPort) expandOutPort(null, startTile, r.portB, r.elevB, true, 3.5);
+      if (r.portB === currentOutPort) expandOutPort(null, startTile, r.portA, r.elevA, true, 3.5);
     }
   }
 
   let goal: RouteNode | null = null;
   let iters = 0;
-  while (open.length > 0 && iters < 2500) {
+  while (open.length > 0 && iters < 3000) {
     iters++;
     let bestIdx = 0;
     for (let i = 1; i < open.length; i++) {
@@ -130,41 +146,27 @@ export function findTrainPath(
     const curTile = state.tiles[cur.hexKey];
     if (!curTile) continue;
 
-    // Step forward out of cur.inPort (which actually stores exitPort from curTile!)
-    const nb = hexNeighbors(curTile.q, curTile.r)[cur.inPort];
-    if (nb) {
-      const nbTile = state.tiles[nb.key];
-      if (nbTile && nbTile.rails.length > 0) {
-        const entryPort = oppositePort(cur.inPort);
-        for (const r of nbTile.rails) {
-          const matchA = r.portA === entryPort && Math.abs(r.elevA - cur.elevIn) < 0.01;
-          const matchB = r.portB === entryPort && Math.abs(r.elevB - cur.elevIn) < 0.01;
-          if (!matchA && !matchB) continue;
+    // 1. Continue forward out of cur.exitPort
+    expandOutPort(cur, curTile, cur.exitPort, cur.elevExit, false, cur.g);
 
-          const exitPort = matchA ? r.portB : r.portA;
-          const exitElev = matchA ? r.elevB : r.elevA;
-          const len = railSegmentLength(entryPort, exitPort, cur.elevIn, exitElev);
-          const ng = cur.g + len;
-          const stateKey = `${nbTile.key}:${exitPort}:${exitElev}`;
-          if ((bestG.get(stateKey) ?? Infinity) <= ng) continue;
-          bestG.set(stateKey, ng);
-          open.push({
-            hexKey: nbTile.key,
-            inPort: exitPort,
-            elevIn: exitElev,
-            g: ng,
-            f: ng + hexDistance(nbTile.q, nbTile.r, targetCoords.q, targetCoords.r) * 1.6,
-            parent: cur,
-            step: {
-              hexKey: nbTile.key,
-              inPort: entryPort,
-              outPort: exitPort,
-              elevIn: cur.elevIn,
-              elevOut: exitElev,
-              length: len,
-            },
-          });
-        }
+    // 2. Allow mid-route reversing at any Dead-End Turntable or Station/Depot/Railworks
+    if (cur.step && !cur.step.reverseBefore) {
+      const curBld = curTile.buildingId ? state.buildings[curTile.buildingId] : null;
+      const isStation = Boolean(
+        curBld && (curBld.type === 'train_stop' || curBld.type === 'depot' || curBld.type === 'railworks')
+      );
+      const fwdNb = hexNeighbors(curTile.q, curTile.r)[cur.exitPort];
+      const fwdTile = fwdNb ? state.tiles[fwdNb.key] : null;
+      const opp = oppositePort(cur.exitPort);
+      const hasForwardTrack = Boolean(
+        fwdTile?.rails.some(
+          (nr) =>
+            (nr.portA === opp && Math.abs(nr.elevA - cur.elevExit) < 0.01) ||
+            (nr.portB === opp && Math.abs(nr.elevB - cur.elevExit) < 0.01)
+        )
+      );
+      if (isStation || !hasForwardTrack) {
+        expandOutPort(cur, curTile, cur.entryPort, cur.elevEntry, true, cur.g + 3.5);
       }
     }
   }
@@ -292,6 +294,29 @@ export function updateMilestoneProgress(state: GameState): void {
   }
 }
 
+export const EMERGENCY_REFUEL_COST = 25;
+
+export function emergencyRefuelTrain(
+  state: GameState,
+  trainId: string
+): { ok: boolean; fee?: number; reason?: string } {
+  const train = state.trains[trainId];
+  if (!train) return { ok: false, reason: 'Train not found' };
+  if (state.cash < EMERGENCY_REFUEL_COST) {
+    return { ok: false, reason: `Need $${EMERGENCY_REFUEL_COST} for emergency coal tender` };
+  }
+  state.cash -= EMERGENCY_REFUEL_COST;
+  train.coal = train.maxCoal;
+  train.water = train.maxWater;
+  train.speed = 0;
+  train.status = train.lineId ? 'running' : 'idle';
+  emitEvent(state, 'refuel', `${train.name} refueled on site (-$${EMERGENCY_REFUEL_COST})`, {
+    hexKey: train.lastHexKey,
+    trainId: train.id,
+  });
+  return { ok: true, fee: EMERGENCY_REFUEL_COST };
+}
+
 function refuelTrainAtHex(state: GameState, train: TrainState, hexKeyStr: string): void {
   const tile = state.tiles[hexKeyStr];
   if (!tile) return;
@@ -307,7 +332,12 @@ function refuelTrainAtHex(state: GameState, train: TrainState, hexKeyStr: string
   for (const src of sources) {
     const isHub = src.id === state.railworksId;
     const canGiveCoal =
-      src.type === 'railworks' || isHub || src.type === 'coaling_tower' || src.type === 'depot' || src.type === 'coal_mine';
+      src.type === 'railworks' ||
+      isHub ||
+      src.type === 'coaling_tower' ||
+      src.type === 'depot' ||
+      src.type === 'coal_mine' ||
+      src.type === 'storage_yard';
     const canGiveWater =
       src.type === 'railworks' || isHub || src.type === 'water_tower' || src.type === 'depot' || src.type === 'water_pump';
 
@@ -327,13 +357,15 @@ function refuelTrainAtHex(state: GameState, train: TrainState, hexKeyStr: string
   }
 }
 
-function processStopCargo(state: GameState, train: TrainState, stop: LineStop): boolean {
+function processStopCargo(state: GameState, train: TrainState, stop: LineStop, line?: TrainLine | null): boolean {
   const bld = state.buildings[stop.buildingId];
   if (!bld) return false;
 
   const adj = getAdjacentBuildings(state, stop.hexKey);
   const stopTile = state.tiles[stop.hexKey];
   let transferred = false;
+  const unloadedHere = new Set<CargoType>();
+  const isAtMillbrookHub = bld.id === state.railworksId || bld.type === 'railworks' || adj.some((a) => a.id === state.railworksId);
 
   // Refuel first
   refuelTrainAtHex(state, train, stop.hexKey);
@@ -344,22 +376,55 @@ function processStopCargo(state: GameState, train: TrainState, stop: LineStop): 
       if (!w.cargo || w.amount <= 0.01) continue;
       if (stop.cargoFilter !== 'any' && w.cargo !== stop.cargoFilter) continue;
 
-      // Deliver to Railworks
+      // Deliver to Railworks directly
       if (bld.type === 'railworks' && w.cargo !== 'water') {
-        const space = Math.max(0, bld.capacity - bld.storage[w.cargo]);
+        const cargoKey = w.cargo;
+        const space = Math.max(0, bld.capacity - bld.storage[cargoKey]);
         const drop = Math.min(w.amount, space);
         if (drop > 0.01) {
-          bld.storage[w.cargo] += drop;
+          bld.storage[cargoKey] += drop;
           w.amount -= drop;
+          unloadedHere.add(cargoKey);
           if (w.amount < 0.01) {
             w.amount = 0;
             w.cargo = null;
           }
-          state.stats.deliveredToRailworks[w.cargo ?? 'coal'] += drop;
+          state.stats.deliveredToRailworks[cargoKey] += drop;
           state.stats.totalDeliveredAll += drop;
           transferred = true;
         }
         continue;
+      }
+
+      // At Millbrook Hub, deliver non-water cargo to Millbrook town FIRST (workshops pull automatically from it)
+      if (isAtMillbrookHub && w.cargo && w.cargo !== 'water' && w.amount > 0.01) {
+        const hubTown = adj.find((a) => a.id === state.railworksId && a.type === 'town');
+        if (hubTown) {
+          const cargoKey = w.cargo;
+          const townTile = state.tiles[hubTown.hexKey];
+          const drop = w.amount;
+          const cashEarned = Math.round(drop * getCargoCashValue(cargoKey, townTile?.elevation ?? 1));
+          w.amount = 0;
+          w.cargo = null;
+          unloadedHere.add(cargoKey);
+          const growthWeight =
+            cargoKey === 'parts' ? 4.5 : cargoKey === 'plates' ? 3.5 : cargoKey === 'ingots' ? 2.5 : 1.0;
+          hubTown.totalDelivered += drop * growthWeight;
+          hubTown.storage[cargoKey] = Math.min(hubTown.capacity, hubTown.storage[cargoKey] + drop);
+          state.cash += cashEarned;
+          state.stats.deliveredToTowns[cargoKey] += drop;
+          state.stats.deliveredToRailworks[cargoKey] += drop;
+          state.stats.totalCashEarned += cashEarned;
+          state.stats.totalDeliveredAll += drop;
+          transferred = true;
+          emitEvent(state, 'cash', `+$${cashEarned} (${Math.round(drop)} ${cargoKey} to ${hubTown.name})`, {
+            hexKey: hubTown.hexKey,
+            trainId: train.id,
+            amount: cashEarned,
+          });
+          evaluateTownIndustrialization(state, hubTown);
+          continue;
+        }
       }
 
       // Deliver Coal directly to Coaling Tower (or adjacent Coaling Tower)
@@ -372,6 +437,7 @@ function processStopCargo(state: GameState, train: TrainState, stop: LineStop): 
           if (drop > 0.01) {
             ct.storage.coal += drop;
             w.amount -= drop;
+            unloadedHere.add('coal');
             if (w.amount < 0.01) {
               w.amount = 0;
               w.cargo = null;
@@ -392,6 +458,7 @@ function processStopCargo(state: GameState, train: TrainState, stop: LineStop): 
           if (drop > 0.01) {
             wt.storage.water += drop;
             w.amount -= drop;
+            unloadedHere.add('water');
             if (w.amount < 0.01) {
               w.amount = 0;
               w.cargo = null;
@@ -417,6 +484,7 @@ function processStopCargo(state: GameState, train: TrainState, stop: LineStop): 
           if (drop > 0.01) {
             sm.storage[cargoKey] += drop;
             w.amount -= drop;
+            unloadedHere.add(cargoKey);
             if (w.amount < 0.01) {
               w.amount = 0;
               w.cargo = null;
@@ -438,6 +506,7 @@ function processStopCargo(state: GameState, train: TrainState, stop: LineStop): 
           if (drop > 0.01) {
             rm.storage[cargoKey] += drop;
             w.amount -= drop;
+            unloadedHere.add(cargoKey);
             if (w.amount < 0.01) {
               w.amount = 0;
               w.cargo = null;
@@ -459,6 +528,7 @@ function processStopCargo(state: GameState, train: TrainState, stop: LineStop): 
           if (drop > 0.01) {
             mw.storage[cargoKey] += drop;
             w.amount -= drop;
+            unloadedHere.add(cargoKey);
             if (w.amount < 0.01) {
               w.amount = 0;
               w.cargo = null;
@@ -481,6 +551,7 @@ function processStopCargo(state: GameState, train: TrainState, stop: LineStop): 
           const cashEarned = Math.round(drop * getCargoCashValue(cargoKey, townTile?.elevation ?? 1));
           w.amount = 0;
           w.cargo = null;
+          unloadedHere.add(cargoKey);
           const growthWeight =
             cargoKey === 'parts' ? 4.5 : cargoKey === 'plates' ? 3.5 : cargoKey === 'ingots' ? 2.5 : 1.0;
           town.totalDelivered += drop * growthWeight;
@@ -513,6 +584,7 @@ function processStopCargo(state: GameState, train: TrainState, stop: LineStop): 
           if (drop > 0.01) {
             sy.storage[cargoKey] += drop;
             w.amount -= drop;
+            unloadedHere.add(cargoKey);
             if (w.amount < 0.01) {
               w.amount = 0;
               w.cargo = null;
@@ -542,15 +614,39 @@ function processStopCargo(state: GameState, train: TrainState, stop: LineStop): 
         a.type === 'smelter' ||
         a.type === 'rolling_mill' ||
         a.type === 'machine_works' ||
-        a.type === 'storage_yard'
+        a.type === 'storage_yard' ||
+        a.type === 'railworks' ||
+        a.id === state.railworksId
       ) {
         loadSources.push(a);
       }
     }
-    if (bld.type === 'railworks') {
+    if ((bld.type === 'railworks' || bld.id === state.railworksId) && !loadSources.some((s) => s.id === bld.id)) {
       loadSources.push(bld);
-    } else if (bld.type === 'train_stop') {
+    } else if (bld.type === 'train_stop' && !loadSources.some((s) => s.id === bld.id)) {
       loadSources.push(bld);
+    }
+
+    // Determine downstream input needs when loading with 'any' from a Hub/Yard so we haul workshop inputs cleanly
+    let otherDemands: Set<CargoType> | null = null;
+    const priorityOrder: CargoType[] = ['ingots', 'plates', 'coal', 'iron', 'timber', 'parts', 'water'];
+    if (stop.cargoFilter === 'any' && line && line.stops.length >= 2) {
+      const demandSet = new Set<CargoType>();
+      for (const otherStop of line.stops) {
+        if (otherStop.buildingId === stop.buildingId && otherStop.hexKey === stop.hexKey) continue;
+        const prof = getStationCargoProfile(state, otherStop.hexKey);
+        if (prof.role === 'hub') continue;
+        if (otherStop.action === 'unload' || otherStop.action === 'both') {
+          if (otherStop.cargoFilter !== 'any') {
+            demandSet.add(otherStop.cargoFilter);
+          } else {
+            for (const inp of prof.inputs) demandSet.add(inp);
+          }
+        }
+      }
+      if (demandSet.size > 0) {
+        otherDemands = demandSet;
+      }
     }
 
     for (const w of train.wagons) {
@@ -560,18 +656,37 @@ function processStopCargo(state: GameState, train: TrainState, stop: LineStop): 
 
       for (const src of loadSources) {
         if (w.capacity - w.amount <= 0.01) break;
-        const candidates: CargoType[] = w.cargo
-          ? [w.cargo]
-          : allowed.filter((c) => stop.cargoFilter === 'any' || stop.cargoFilter === c);
+        const isHubOrYardSource = src.type === 'railworks' || src.id === state.railworksId || src.type === 'storage_yard';
 
-        for (const cargo of candidates) {
+        let rawCandidates: CargoType[];
+        if (w.cargo) {
+          rawCandidates = [w.cargo];
+        } else {
+          rawCandidates = allowed.filter((c) => stop.cargoFilter === 'any' || stop.cargoFilter === c);
+          if (stop.cargoFilter === 'any' && isHubOrYardSource && otherDemands) {
+            rawCandidates = rawCandidates
+              .filter((c) => otherDemands!.has(c))
+              .sort((a, b) => priorityOrder.indexOf(a) - priorityOrder.indexOf(b));
+          }
+        }
+
+        for (const cargo of rawCandidates) {
           if (stop.cargoFilter !== 'any' && stop.cargoFilter !== cargo) continue;
           if (!allowed.includes(cargo)) continue;
+          if (unloadedHere.has(cargo)) continue;
+          if (stop.cargoFilter === 'any' && isHubOrYardSource && otherDemands && !otherDemands.has(cargo)) continue;
           if (src.type === 'smelter' && cargo !== 'ingots') continue;
           if (src.type === 'rolling_mill' && cargo !== 'plates') continue;
           if (src.type === 'machine_works' && cargo !== 'parts') continue;
-          // Don't drain Railworks below a tiny reserve unless explicitly requested
-          const available = src.storage[cargo];
+
+          // Keep a coal reserve on Millbrook Railworks so locomotives don't get starved of fuel
+          const reserve =
+            src.id === state.railworksId && cargo === 'coal'
+              ? stop.cargoFilter === 'coal'
+                ? 6
+                : LOCO_COAL_RESERVE
+              : 0;
+          const available = Math.max(0, (src.storage[cargo] ?? 0) - reserve);
           if (available <= 0.2) continue;
           const take = Math.min(w.capacity - w.amount, available);
           if (take > 0.05) {
@@ -677,18 +792,22 @@ export function tickTrains(state: GameState, dt: number, signalIndex: SignalInde
       train.waitTimer -= dt;
       const currentStop = line.stops[train.currentStopIndex];
       if (train.status === 'loading' && currentStop) {
-        processStopCargo(state, train, currentStop);
+        processStopCargo(state, train, currentStop, line);
       }
       if (train.waitTimer <= 0) {
         if (train.status === 'loading') {
           train.currentStopIndex = (train.currentStopIndex + 1) % line.stops.length;
         }
         const nextStop = line.stops[train.currentStopIndex];
+        const curStepElev =
+          train.status === 'reversing'
+            ? getParkedStep(state, train).elevOut
+            : getCurrentStep(state, train).elevOut;
         const path = findTrainPath(
           state,
           train.lastHexKey,
           train.lastOutPort,
-          getCurrentStep(state, train).elevOut,
+          curStepElev,
           nextStop.hexKey
         );
         if (path === null) {
@@ -697,7 +816,7 @@ export function tickTrains(state: GameState, dt: number, signalIndex: SignalInde
           train.path = [];
         } else if (path.length === 0) {
           train.status = 'loading';
-          train.waitTimer = 1.4;
+          train.waitTimer = (train.brakeLevel ?? 1) >= 2 ? 0.85 : 1.4;
         } else {
           train.path = path;
           train.pathIndex = 0;
@@ -727,8 +846,8 @@ export function tickTrains(state: GameState, dt: number, signalIndex: SignalInde
       }
       if (path.length === 0) {
         train.status = 'loading';
-        train.waitTimer = 1.4;
-        processStopCargo(state, train, targetStop);
+        train.waitTimer = (train.brakeLevel ?? 1) >= 2 ? 0.85 : 1.4;
+        processStopCargo(state, train, targetStop, line);
         continue;
       }
       train.path = path;
@@ -804,10 +923,15 @@ export function tickTrains(state: GameState, dt: number, signalIndex: SignalInde
     const upSlope = Math.max(0, sample.slope);
     const gradeLoad = (totalMass * upSlope * 2.4) / tractivePower;
     const overloadPenalty = Math.max(0, totalMass - tractivePower) * 0.012;
-    const targetSpeed = (train.maxSpeed * railSpeedMult) / (1 + gradeLoad + overloadPenalty);
+    const condMult = 0.78 + 0.22 * ((train.condition ?? 100) / 100);
+    const polishMult = train.polished ? 1.06 : 1.0;
+    const accelRate = (train.brakeLevel ?? 1) >= 2 ? 5.2 : 3.5;
+    const targetSpeed = ((train.maxSpeed * railSpeedMult) / (1 + gradeLoad + overloadPenalty)) * condMult * polishMult;
 
-    train.speed += (targetSpeed - train.speed) * Math.min(1, dt * 3.5);
+    train.speed += (targetSpeed - train.speed) * Math.min(1, dt * accelRate);
     train.effort = Math.min(1.6, Math.max(0.2, 0.28 + upSlope * 2.0 + (totalMass / tractivePower) * 0.35));
+    train.condition = Math.max(20, (train.condition ?? 100) - 0.14 * train.effort * dt);
+    if (train.condition < 55) train.polished = false;
 
     // Burn Coal & Water
     train.coal = Math.max(0, train.coal - spec.coalBurnRate * train.effort * dt);
@@ -875,10 +999,10 @@ export function tickTrains(state: GameState, dt: number, signalIndex: SignalInde
         // Arrived at target stop!
         train.segProgress = 0.5;
         train.status = 'loading';
-        train.waitTimer = 1.4;
+        train.waitTimer = (train.brakeLevel ?? 1) >= 2 ? 0.85 : 1.4;
         const stop = line.stops[train.currentStopIndex];
         if (stop) {
-          processStopCargo(state, train, stop);
+          processStopCargo(state, train, stop, line);
         }
         break;
       } else {

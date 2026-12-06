@@ -2,13 +2,17 @@ import { describe, expect, it } from 'vitest';
 import {
   EMERGENCY_SUPPLY_AMOUNT,
   EMERGENCY_SUPPLY_COST,
+  LOCO_COAL_RESERVE,
   addStopToExistingLine,
+  addWagonToTrain,
   buildFirstStationBeside,
   buildTrainAtDepot,
   buyEmergencyMaterials,
   canPlaceBuilding,
   computeTrainComposeCost,
   createTrainLine,
+  decommissionTrain,
+  diagnoseWorkshopProduction,
   evaluateTownIndustrialization,
   findAdjacentTrackForStop,
   findBestNewStationHexBeside,
@@ -18,15 +22,26 @@ import {
   getHighestTownLevel,
   getRecommendedStopRoute,
   getTownNextTierRequirements,
+  getTrainRepairCost,
   getTrainUpgradeCost,
   isAdjacentToWater,
+  moveLineStop,
+  optimizeLineStopOrder,
   placeBuilding,
+  polishTrain,
+  removeWagonFromTrain,
+  renameTrain,
+  repairTrain,
+  replaceTrainWagon,
+  setTrainLivery,
   tickBuildingsProduction,
   tickVillageSpawning,
   upgradeBuilding,
   upgradeTrain,
 } from '../economy';
+import { SimulationRunner } from '../simulation';
 import { commitTrackPlan, demolishHex, getNetworkStock, getRailworksConnectedHexes, planTrackPath } from '../trackBuilder';
+import { emergencyRefuelTrain } from '../trains';
 import { createNewGame } from '../worldGen';
 import { createStarterNetworkState } from './testHelpers';
 
@@ -364,5 +379,135 @@ describe('economy', () => {
     millbrook.storage.parts += 40;
     const t3Pacific = buildTrainAtDepot(state, st.id, 'pacific_462', ['boxcar'], null, 'No. 3 Pacific');
     expect(t3Pacific.ok).toBe(true);
+  });
+
+  it('shares Millbrook workshop inputs while preserving Coal reserve, diagnoses shortages, and runs remote Rolling Mill Auto In/Out loops', () => {
+    const state = createNewGame(4207);
+    const runner = new SimulationRunner();
+    const millbrook = state.buildings[state.railworksId]!;
+    state.cash = 5000;
+    millbrook.level = 2;
+    millbrook.storage.iron = 80;
+    millbrook.storage.timber = 80;
+    millbrook.storage.coal = 18;
+    millbrook.storage.ingots = 24;
+
+    const hubStop = buildFirstStationBeside(state, millbrook.hexKey).building!;
+
+    // Smelter placed adjacent to Millbrook shares Millbrook stock AND leaves LOCO_COAL_RESERVE untouched
+    const smelter = placeBuilding(state, 'smelter', '-1,0').building!;
+    expect(diagnoseWorkshopProduction(state, smelter).status).toBe('producing');
+    tickBuildingsProduction(state, 15);
+    expect(millbrook.storage.coal).toBeGreaterThanOrEqual(LOCO_COAL_RESERVE);
+
+    // Remote Rolling Mill 3 hexes east (-2,-1? no, east at 3,-1 beside station 2,-1)
+    expect(commitTrackPlan(state, planTrackPath(state, hubStop.hexKey, '2,-1')).ok).toBe(true);
+    for (const k of ['3,-1', '2,-1']) {
+      state.tiles[k].elevation = 1;
+      state.tiles[k].resource = 'none';
+    }
+    const remStop = placeBuilding(state, 'train_stop', '2,-1').building!;
+    expect(remStop.type).toBe('train_stop');
+    const remMill = placeBuilding(state, 'rolling_mill', '3,-1').building!;
+
+    // Before train delivery, diagnoseWorkshopProduction flags missing inputs at remote mill
+    const remDiagBefore = diagnoseWorkshopProduction(state, remMill);
+    expect(remDiagBefore.status).toBe('missing_inputs');
+    expect(remDiagBefore.missing.some((m) => m.cargo === 'ingots')).toBe(true);
+
+    // Adding Millbrook Station + Remote Rolling Mill defaults Mill to Auto (both/any) & promotes Millbrook to Auto (both/any)
+    const line = createTrainLine(state, 'Mill Loop');
+    expect(addStopToExistingLine(state, line.id, hubStop.id).action).toBe('unload');
+    const addMill = addStopToExistingLine(state, line.id, remMill.id);
+    expect(addMill.ok).toBe(true);
+    expect(addMill.action).toBe('both');
+    expect(addMill.cargoFilter).toBe('any');
+    expect(line.stops[0].action).toBe('both');
+
+    // Run a shuttle train with Flatbed + Hopper: should haul Ingots & Coal to remote Rolling Mill, roll Plates, and deliver Plates back!
+    millbrook.storage.coal = 40;
+    millbrook.storage.ingots = 20;
+    millbrook.storage.plates = 10;
+    millbrook.storage.parts = 10;
+    const train = buildTrainAtDepot(state, hubStop.id, 'penydarren_1804', ['flatbed', 'hopper'], line.id).train!;
+
+    const platesDeliveredBefore = state.stats.deliveredToRailworks.plates ?? 0;
+    for (let i = 0; i < 400; i++) {
+      runner.step(state, 0.1);
+    }
+    expect(state.stats.platesProduced).toBeGreaterThan(0);
+    expect(state.stats.deliveredToRailworks.plates).toBeGreaterThan(platesDeliveredBefore);
+
+    // Test station shifting & auto-ordering
+    for (const k of ['-1,-1', '-2,-1']) {
+      state.tiles[k].elevation = 1;
+      state.tiles[k].buildingId = null;
+      state.tiles[k].resource = 'none';
+    }
+    expect(commitTrackPlan(state, planTrackPath(state, '0,-1', '-2,-1')).ok).toBe(true);
+    const farStop = placeBuilding(state, 'train_stop', '-2,-1').building!;
+    addStopToExistingLine(state, line.id, farStop.id);
+    expect(line.stops).toHaveLength(3);
+    const targetBldId = line.stops[2].buildingId;
+    train.currentStopIndex = 2;
+    expect(moveLineStop(state, line.id, 2, 1)).toBe(true);
+    expect(line.stops[1].buildingId).toBe(targetBldId);
+    expect(train.currentStopIndex).toBe(1);
+    expect(optimizeLineStopOrder(state, line.id)).toBe(true);
+    expect(line.stops[0].buildingId).toBe(hubStop.id);
+  });
+
+  it('supports on-spot emergency Coal refuel and complete per-trainset workshop customization, repair, wagons & decommission', () => {
+    const state = createStarterNetworkState(4207);
+    const runner = new SimulationRunner();
+    const rw = state.buildings[state.railworksId]!;
+    state.cash = 5000;
+    rw.level = 2;
+    const starterTown = Object.values(state.buildings).find((b) => b.type === 'town');
+    if (starterTown) starterTown.level = 2;
+    rw.storage.iron = 100;
+    rw.storage.timber = 100;
+    rw.storage.plates = 40;
+    rw.storage.parts = 40;
+
+    const train = Object.values(state.trains)[0]!;
+    train.coal = 0.02;
+    for (let i = 0; i < 10; i++) runner.step(state, 0.1);
+    expect(train.status).toBe('stalled_coal');
+
+    const refuel = emergencyRefuelTrain(state, train.id);
+    expect(refuel.ok).toBe(true);
+    expect(train.status).toBe('running');
+    expect(train.coal).toBe(train.maxCoal);
+
+    // Rename, Livery paint, Polish, Condition wear & Repair
+    expect(renameTrain(state, train.id, 'Midland Express').ok).toBe(true);
+    expect(train.name).toBe('Midland Express');
+    expect(setTrainLivery(state, train.id, '#8f2222').ok).toBe(true);
+    expect(train.liveryColor).toBe('#8f2222');
+    expect(polishTrain(state, train.id).ok).toBe(true);
+    expect(train.polished).toBe(true);
+    train.condition = 50;
+    expect(getTrainRepairCost(train)).toBeGreaterThan(0);
+    expect(repairTrain(state, train.id).ok).toBe(true);
+    expect(train.condition).toBe(100);
+
+    // Add, Swap, Remove wagons + Steam Brakes upgrade
+    const origCount = train.wagons.length;
+    expect(addWagonToTrain(state, train.id, 'boxcar').ok).toBe(true);
+    expect(train.wagons).toHaveLength(origCount + 1);
+    expect(replaceTrainWagon(state, train.id, train.wagons.length - 1, 'tanker').ok).toBe(true);
+    expect(train.wagons[train.wagons.length - 1].type).toBe('tanker');
+    expect(removeWagonFromTrain(state, train.id, train.wagons.length - 1).ok).toBe(true);
+    expect(train.wagons).toHaveLength(origCount);
+    expect(upgradeTrain(state, train.id, 'brakes').ok).toBe(true);
+    expect(train.brakeLevel).toBe(2);
+
+    // Decommission trainset refunds salvage cash + deletes train
+    const cashBeforeScrap = state.cash;
+    const scrap = decommissionTrain(state, train.id);
+    expect(scrap.ok).toBe(true);
+    expect(state.cash).toBeGreaterThan(cashBeforeScrap);
+    expect(state.trains[train.id]).toBeUndefined();
   });
 });

@@ -982,12 +982,51 @@ export class TrainRenderer {
     };
   }
 
+  private applyLiveryAndFinish(
+    root: THREE.Group,
+    liveryColor: string | undefined,
+    polished: boolean,
+    condition: number
+  ): void {
+    if (!liveryColor && !polished && condition >= 45) return;
+    const liveryThree = liveryColor ? new THREE.Color(liveryColor) : null;
+    root.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (!mesh.isMesh || !mesh.material) return;
+      const mat = mesh.material as THREE.MeshStandardMaterial;
+      if (!mat.isMeshStandardMaterial) return;
+      // Preserve glowing firebox/headlamp, wood decks, bright rim/brass accents
+      if (mat.emissive && mat.emissiveIntensity > 0.2) return;
+      if (mat.map) return;
+
+      const hsl = { h: 0, s: 0, l: 0 };
+      mat.color.getHSL(hsl);
+      const isDarkBodyOrTrim = hsl.l < 0.45 && hsl.s < 0.38;
+      if (liveryThree && isDarkBodyOrTrim && mat.metalness < 0.72) {
+        mat.color.lerp(liveryThree, 0.78);
+      }
+
+      if (polished) {
+        mat.roughness = Math.max(0.14, mat.roughness * 0.62);
+        mat.metalness = Math.min(0.92, mat.metalness + 0.18);
+      } else if (condition < 45) {
+        mat.roughness = Math.min(0.95, mat.roughness + 0.22);
+        mat.metalness = Math.max(0.05, mat.metalness * 0.65);
+        mat.color.lerp(new THREE.Color('#2a2420'), 0.22);
+      }
+    });
+  }
+
   private buildTrainVisual(state: GameState, train: TrainState): TrainVisual {
     const lineColor = (train.lineId && state.lines[train.lineId]?.color) || '#69727a';
+    const livery = train.liveryColor ?? '';
+    const polished = Boolean(train.polished);
+    const condBucket = (train.condition ?? 100) < 45 ? 0 : 1;
     const cars: CarVisual[] = [];
 
     // 1. Loco
     const loco3D = this.buildLoco3D(train);
+    this.applyLiveryAndFinish(loco3D.group3D, train.liveryColor, polished, train.condition ?? 100);
     const loco2D = this.buildCar2D('loco', lineColor);
     const locoRoot = new THREE.Group();
     locoRoot.add(loco3D.group3D, loco2D.group2D);
@@ -1009,6 +1048,7 @@ export class TrainRenderer {
     // 2. Tender for road locomotives (4-4-0, 2-8-0, 4-6-2)
     if (LOCO_SPECS[train.locoType].hasTender) {
       const t3 = this.buildTender3D(train.locoType);
+      this.applyLiveryAndFinish(t3.group3D, train.liveryColor, polished, train.condition ?? 100);
       const t2 = this.buildCar2D('tender', lineColor);
       const tRoot = new THREE.Group();
       tRoot.add(t3.group3D, t2.group2D);
@@ -1039,7 +1079,7 @@ export class TrainRenderer {
       });
     }
 
-    const sig = `${train.locoType}:${train.wagons.map((w) => w.type).join(',')}:${lineColor}`;
+    const sig = `${train.locoType}:${train.wagons.map((w) => w.type).join(',')}:${lineColor}:${livery}:${polished ? 1 : 0}:${condBucket}`;
     return { cars, signature: sig };
   }
 
@@ -1063,7 +1103,8 @@ export class TrainRenderer {
 
     for (const train of Object.values(state.trains)) {
       const lineColor = (train.lineId && state.lines[train.lineId]?.color) || '#69727a';
-      const sig = `${train.locoType}:${train.wagons.map((w) => w.type).join(',')}:${lineColor}`;
+      const condBucket = (train.condition ?? 100) < 45 ? 0 : 1;
+      const sig = `${train.locoType}:${train.wagons.map((w) => w.type).join(',')}:${lineColor}:${train.liveryColor ?? ''}:${train.polished ? 1 : 0}:${condBucket}`;
       let vis = this.visuals.get(train.id);
 
       if (!vis || vis.signature !== sig) {

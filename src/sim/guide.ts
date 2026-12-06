@@ -1,4 +1,4 @@
-import { findAdjacentTrackForStop, getAdjacentBuildings, getHighestTownLevel } from './economy';
+import { diagnoseWorkshopProduction, findAdjacentTrackForStop, getAdjacentBuildings, getHighestTownLevel } from './economy';
 import { hexDistance, hexNeighbors } from './hex';
 import { getNetworkStock, getRailworksConnectedHexes } from './trackBuilder';
 import { diagnoseLineConnectivity } from './trains';
@@ -55,6 +55,10 @@ export const STEP_REWARDS: Record<string, { cash: number; iron?: number; timber?
   ch2_iron_line: { cash: 60, timber: 10, label: 'Iron Freight Contract' },
   ch2_timber_stop: { cash: 55, iron: 6, label: 'Forest Siding Grant' },
   ch2_lumber_line: { cash: 65, label: 'Timber Supply Contract' },
+  ch3_found_smelter: { cash: 60, label: 'Foundry Charter Grant' },
+  ch3_rolling_mill: { cash: 75, label: 'Rolling Mill Charter' },
+  ch3_machine_works: { cash: 90, label: 'Machine Works Charter' },
+  ch3_second_train: { cash: 85, label: 'Second Locomotive Grant' },
 };
 
 function findNearestDepositHex(state: GameState, resource: 'iron' | 'forest' | 'coal'): string | undefined {
@@ -356,35 +360,60 @@ export function evaluateGuide(state: GameState): GuideSnapshot {
     (rw ? findOpenLandBeside(state, rw.hexKey) : undefined);
   const netStock = getNetworkStock(state);
 
+  const ingotsMade = Math.max(state.stats.ingotsProduced ?? 0, netStock.ingots);
+  const platesMade = Math.max(state.stats.platesProduced ?? 0, netStock.plates);
+  const partsMade = Math.max(state.stats.partsProduced ?? 0, netStock.parts);
+
+  const smelterDone = smelters.length >= 1 && ingotsMade >= 4;
+  const rollingMillDone = rollingMills.length >= 1 && platesMade >= 4;
+  const machineWorksDone = machineWorks.length >= 1 && partsMade >= 4;
+
+  const smelterDiag = smelters[0] && !smelterDone ? diagnoseWorkshopProduction(state, smelters[0]) : null;
+  const rollingDiag = rollingMills[0] && !rollingMillDone ? diagnoseWorkshopProduction(state, rollingMills[0]) : null;
+  const worksDiag = machineWorks[0] && !machineWorksDone ? diagnoseWorkshopProduction(state, machineWorks[0]) : null;
+
   const ch3Steps: GuideStep[] = [
     {
       id: 'ch3_found_smelter',
-      label: 'Build Ingot Smelter & smelt 4 Steel Ingots',
-      done: smelters.length >= 1 && ((state.stats.ingotsProduced ?? 0) >= 4 || netStock.ingots >= 4),
+      label: smelterDiag
+        ? `Smelt 4 Steel Ingots (${Math.floor(ingotsMade)}/4 · ${smelterDiag.status === 'producing' ? 'Smelting…' : smelterDiag.summary})`
+        : 'Build Ingot Smelter & smelt 4 Steel Ingots',
+      done: smelterDone,
       focusHexKey: smelters[0]?.hexKey ?? smelterSiteHint ?? millbrook?.hexKey,
       actionKind: smelters.length === 0 ? 'build_smelter' : 'focus',
       actionLabel: smelters.length === 0 ? 'Build Smelter' : 'Check Smelter',
     },
     {
       id: 'ch3_rolling_mill',
-      label: 'Build Steel Rolling Mill & roll 4 Steel Plates',
-      done: rollingMills.length >= 1 && ((state.stats.platesProduced ?? 0) >= 4 || netStock.plates >= 4),
+      label: rollingDiag
+        ? `Roll 4 Steel Plates (${Math.floor(platesMade)}/4 · ${rollingDiag.status === 'producing' ? 'Rolling…' : rollingDiag.summary})`
+        : 'Build Steel Rolling Mill & roll 4 Steel Plates',
+      done: rollingMillDone,
       focusHexKey: rollingMills[0]?.hexKey ?? smelterSiteHint ?? millbrook?.hexKey,
       actionKind: rollingMills.length === 0 ? 'build_rolling_mill' : 'focus',
       actionLabel: rollingMills.length === 0 ? 'Rolling Mill' : 'Check Mill',
     },
     {
       id: 'ch3_machine_works',
-      label: 'Build Machine Works & machine 4 Parts',
-      done: machineWorks.length >= 1 && ((state.stats.partsProduced ?? 0) >= 4 || netStock.parts >= 4),
+      label: worksDiag
+        ? `Machine 4 Parts (${Math.floor(partsMade)}/4 · ${worksDiag.status === 'producing' ? 'Machining…' : worksDiag.summary})`
+        : 'Build Machine Works & machine 4 Parts',
+      done: machineWorksDone,
       focusHexKey: machineWorks[0]?.hexKey ?? smelterSiteHint ?? millbrook?.hexKey,
       actionKind: machineWorks.length === 0 ? 'build_machine_works' : 'focus',
       actionLabel: machineWorks.length === 0 ? 'Machine Works' : 'Check Works',
     },
     {
       id: 'ch3_second_train',
-      label: 'Manufacture a 2nd Train from Plates & Machined Parts',
+      label: 'Commission a 2nd Train from Plates & Machined Parts',
       done: allTrains.length >= 2,
+      actionKind: 'fleet',
+      actionLabel: 'Fleet Works',
+    },
+    {
+      id: 'ch3_third_train',
+      label: 'Commission a 3rd Train (e.g. 1829 Rocket) for full Coal, Iron & Timber fleet',
+      done: allTrains.length >= 3,
       actionKind: 'fleet',
       actionLabel: 'Fleet Works',
     },
