@@ -54,6 +54,9 @@ export function migrateGameState(state: GameState): GameState {
   if (typeof state.currentEraIndex !== 'number') {
     state.currentEraIndex = 0;
   }
+  if (typeof state.eraUnlockedAtTime !== 'number') {
+    state.eraUnlockedAtTime = undefined;
+  }
   if (typeof state.highestDateUtcMs !== 'number') {
     state.highestDateUtcMs = Date.UTC(1804, 1, 21);
   }

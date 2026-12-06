@@ -54,6 +54,7 @@ import {
   getTownNextTierRequirements,
   getTownTierInfo,
   getTrainDecommissionRefund,
+  getTrainLocoUpgradeQuote,
   getTrainRepairCost,
   getTrainUpgradeCost,
   getYardCapacity,
@@ -79,12 +80,20 @@ import {
   uncoupleWagonToYard,
   upgradeBuilding,
   upgradeTrain,
+  upgradeTrainLocomotive,
 } from '../sim/economy';
 import { renderBuildingIcon, renderDockIcon } from './dockIcons';
 import { renderConsistStripSvg, renderLocoSvg, renderWagonSvg } from './trainVisualSvg';
 import { ConductorCue, ConductorMood, evaluateConductorCue } from '../sim/conductor';
 import { GuideStep, evaluateGuide } from '../sim/guide';
-import { evaluateEraProgress, getBestUnlockedLoco, getGameDate, isLocoUnlockedByHistory } from '../sim/history';
+import {
+  evaluateEraProgress,
+  getBestUnlockedLoco,
+  getGameDate,
+  getLocoEraIndex,
+  getUnlockedLocos,
+  isLocoUnlockedByHistory,
+} from '../sim/history';
 import { hexNeighbors } from '../sim/hex';
 import { hasSavedGame } from '../sim/persistence';
 import { OfflineCatchUpSummary } from '../sim/simulation';
@@ -197,6 +206,10 @@ export class GameHud {
   private workshopTab: 'stock' | 'quick' | 'overhaul' = 'stock';
   private composerTrainId: string | null = null;
   private overhaulTrainId: string | null = null;
+  private selectedStopLoco: LocoType | null = null;
+  private upgradeTargetLoco: LocoType | null = null;
+  private storyStageChapter = 0;
+  private celebratingChapterIndex: number | null = null;
   private compareOpen = false;
   private compareLoco: LocoType = 'rocket_1829';
   private compareWagons: WagonType[] = ['hopper', 'hopper', 'flatbed'];
@@ -230,6 +243,8 @@ export class GameHud {
     this.cb = cb;
     this.composeDepotId = state.railworksId;
     this.composeLineId = Object.keys(state.lines)[0] ?? '';
+    const initGuide = evaluateGuide(state);
+    this.storyStageChapter = initGuide.allComplete ? initGuide.chapters.length : initGuide.activeChapterIndex;
 
     this.topBarEl = document.createElement('div');
     this.topBarEl.className = 'top-bar';
@@ -406,7 +421,9 @@ export class GameHud {
   public showRolloutBanner(
     target: TrainState | { title: string; dateLabel: string; locoType: LocoType; blurb: string; isOpeningIntro?: boolean } | null,
     onFollowCloseUp?: () => void,
-    onDismiss?: () => void
+    onDismiss?: () => void,
+    onCommissionLoco?: (locoType: LocoType) => void,
+    onUpgradeExisting?: (locoType: LocoType) => void
   ): void {
     if (!target) {
       this.rolloutBannerEl.style.display = 'none';
@@ -419,29 +436,73 @@ export class GameHud {
     const title = isRealTrain ? `Engine Works Rollout · ${spec.label}` : target.title;
     const dateBadge = isRealTrain ? `${spec.year}` : target.dateLabel;
     const blurb = isRealTrain ? spec.historicalBlurb : target.blurb;
+    const bonusNote =
+      !isRealTrain && !target.isOpeningIntro
+        ? locoType === 'rocket_1829'
+          ? ' · ★ Unlocks Victorian Passenger Coaches!'
+          : locoType === 'freight_280'
+            ? ' · ★ Unlocks High-Speed Steel Rails!'
+            : spec.hasTender
+              ? ' · ★ Tender-Equipped Engine'
+              : ''
+        : '';
     const subline = isRealTrain
       ? `<strong>${target.name}</strong> · Max Speed ${spec.baseMaxSpeed.toFixed(2)} u/s · Tractive Power ${spec.tractivePower} · ${target.wagons.length} wagons`
-      : `<strong>${spec.label}</strong> · Max Speed ${spec.baseMaxSpeed.toFixed(2)} u/s · Tractive Power ${spec.tractivePower}`;
+      : `<strong>${spec.label}</strong> · Speed ${spec.baseMaxSpeed.toFixed(2)} u/s · Power ${spec.tractivePower}${bonusNote}`;
+    const hasOlderTrainToUpgrade =
+      !isRealTrain &&
+      !target.isOpeningIntro &&
+      Object.values(this.state.trains).some((t) => getLocoEraIndex(t.locoType) < getLocoEraIndex(locoType));
 
     this.rolloutBannerEl.style.display = 'block';
     this.rolloutBannerEl.innerHTML = `
-      <div class="row" style="margin-bottom:4px;">
-        <strong style="color:var(--accent-gold);font-size:14px;">🏛 ${title}</strong>
-        <span class="muted">${dateBadge}</span>
+      <div style="display:flex;align-items:center;gap:10px;margin-bottom:6px;">
+        ${
+          !isRealTrain
+            ? `<div style="padding:4px 6px;border-radius:6px;border:1px solid var(--border-brass);background:rgba(20,16,12,0.45);flex-shrink:0;">
+                 ${renderLocoSvg(locoType, undefined, false)}
+               </div>`
+            : ''
+        }
+        <div style="flex:1;min-width:0;">
+          <div class="row" style="margin-bottom:3px;">
+            <strong style="color:var(--accent-gold);font-size:14px;">🏛 ${title}</strong>
+            <span class="muted">${dateBadge}</span>
+          </div>
+          <div style="font-size:12px;margin-bottom:3px;">${blurb}</div>
+          <div class="muted" style="font-size:11px;">${subline}</div>
+          ${
+            !isRealTrain && !target.isOpeningIntro
+              ? `<div style="font-size:10px;color:var(--accent-green);margin-top:2px;">✓ Unveiling Charter Grant received (+$120 · +10 Ore · +10 Wood · +8 Coal)</div>`
+              : ''
+          }
+        </div>
       </div>
-      <div style="font-size:12px;margin-bottom:5px;">${blurb}</div>
-      <div class="muted" style="font-size:11px;margin-bottom:8px;">${subline}</div>
-      <div class="row" style="gap:6px;">
+      <div class="row" style="gap:6px;flex-wrap:wrap;">
         ${
           isRealTrain
             ? `<button class="btn btn-primary" id="btn-rollout-closeup" style="flex:1;">👁 Railfan Close-Up Follow</button>
                <button class="btn" id="btn-rollout-dismiss">Resume View (Esc)</button>`
-            : `<button class="btn btn-primary" id="btn-rollout-dismiss" style="flex:1;">${target.isOpeningIntro ? 'Begin Chartered Railway →' : 'Continue to Railway →'}</button>`
+            : target.isOpeningIntro
+              ? `<button class="btn btn-primary" id="btn-rollout-dismiss" style="flex:1;">Begin Chartered Railway →</button>`
+              : `<button class="btn btn-primary" id="btn-rollout-commission" style="flex:1 1 42%;">🚂 Build ${spec.label} in Workshop</button>
+                 ${
+                   hasOlderTrainToUpgrade
+                     ? `<button class="btn" id="btn-rollout-upgrade" style="flex:1 1 32%;">🔄 Trade-In Upgrade Existing</button>`
+                     : ''
+                 }
+                 <button class="btn" id="btn-rollout-dismiss">Admire &amp; Continue →</button>`
         }
       </div>
     `;
     this.rolloutBannerEl.querySelector('#btn-rollout-closeup')?.addEventListener('click', () => {
       onFollowCloseUp?.();
+    });
+    this.rolloutBannerEl.querySelector('#btn-rollout-commission')?.addEventListener('click', () => {
+      onCommissionLoco?.(locoType);
+    });
+    this.rolloutBannerEl.querySelector('#btn-rollout-upgrade')?.addEventListener('click', () => {
+      onUpgradeExisting?.(locoType);
     });
     this.rolloutBannerEl.querySelector('#btn-rollout-dismiss')?.addEventListener('click', () => {
       onDismiss?.();
@@ -456,6 +517,11 @@ export class GameHud {
     this.selectedTrainId = null;
     this.composerTrainId = null;
     this.overhaulTrainId = null;
+    this.selectedStopLoco = null;
+    this.upgradeTargetLoco = null;
+    const initGuide = evaluateGuide(state);
+    this.storyStageChapter = initGuide.allComplete ? initGuide.chapters.length : initGuide.activeChapterIndex;
+    this.celebratingChapterIndex = null;
     this.addingStopToLineId = null;
     this.definingLineForTrainId = null;
     this.activeCityTownId = null;
@@ -465,6 +531,41 @@ export class GameHud {
 
   selectComposeLoco(loco: LocoType): void {
     this.composeLoco = loco;
+    this.selectedStopLoco = loco;
+  }
+
+  public openWorkshopForLoco(locoType: LocoType): void {
+    this.composeLoco = locoType;
+    this.selectedStopLoco = locoType;
+    const townCount = Object.values(this.state.buildings).filter((b) => b.type === 'town').length;
+    if ((locoType === 'rocket_1829' || locoType === 'pacific_462' || locoType === 'american_440') && townCount >= 2) {
+      this.composeWagons = ['coach', 'coach'];
+    } else {
+      this.composeWagons = ['hopper', 'hopper'];
+    }
+    this.workshopTab = 'quick';
+    this.activeDrawer = 'workshop';
+    this.renderHint();
+    this.renderDrawer();
+    this.renderDock();
+    this.renderInspector();
+  }
+
+  public openUpgradeForLoco(locoType: LocoType): void {
+    const targetEra = getLocoEraIndex(locoType);
+    const oldestUpgradeable = Object.values(this.state.trains)
+      .filter((t) => getLocoEraIndex(t.locoType) < targetEra)
+      .sort((a, b) => getLocoEraIndex(a.locoType) - getLocoEraIndex(b.locoType))[0];
+    if (oldestUpgradeable) {
+      this.overhaulTrainId = oldestUpgradeable.id;
+    }
+    this.upgradeTargetLoco = locoType;
+    this.workshopTab = 'overhaul';
+    this.activeDrawer = 'workshop';
+    this.renderHint();
+    this.renderDrawer();
+    this.renderDock();
+    this.renderInspector();
   }
 
   setCityView(townId: string | null): void {
@@ -1257,6 +1358,7 @@ export class GameHud {
   public getConductorMapTarget(): { hexKey?: string; trainId?: string; label: string; mood: ConductorMood } | null {
     if (this.introFlowActive || !this.showMapPointer) return null;
     const cue = evaluateConductorCue(this.state);
+    if (this.celebratingChapterIndex !== null && !cue.isAlert) return null;
     if (!cue.focusHexKey && !cue.trainId) return null;
     const isUrgentActive = cue.isAlert && this.dismissedAlertId !== cue.id;
     if (!this.showHint && !isUrgentActive) return null;
@@ -1277,12 +1379,20 @@ export class GameHud {
 
     const cue = evaluateConductorCue(this.state);
     const snap = cue.guideSnapshot;
+    const stageKey = snap.allComplete ? snap.chapters.length : snap.activeChapterIndex;
+    if (stageKey > this.storyStageChapter && this.celebratingChapterIndex === null) {
+      this.celebratingChapterIndex = this.storyStageChapter;
+    } else if (stageKey < this.storyStageChapter) {
+      this.storyStageChapter = stageKey;
+      this.celebratingChapterIndex = null;
+    }
+
     const ch = snap.activeChapter;
     const firstTodoIdx = ch.steps.findIndex((s) => !s.done);
     const isMinimizedAlert = !this.showHint && cue.isAlert && this.dismissedAlertId !== cue.id;
     const mode = this.showHint ? 'full' : isMinimizedAlert ? 'alert' : 'pill';
 
-    const guideKey = `${mode}:${this.showMapPointer ? 1 : 0}:${cue.id}:${snap.activeChapterIndex}:${snap.allComplete}:${ch.steps
+    const guideKey = `${mode}:${this.showMapPointer ? 1 : 0}:${cue.id}:${snap.activeChapterIndex}:${this.celebratingChapterIndex ?? 'none'}:${snap.allComplete}:${ch.steps
       .map((s) => `${s.id}:${s.done ? 1 : 0}:${s.label}:${s.focusHexKey ?? ''}`)
       .join('|')}`;
     if (this.hintEl.dataset.guideKey === guideKey && this.hintEl.dataset.init) return;
@@ -1355,6 +1465,52 @@ export class GameHud {
         return `<span title="Chapter ${c.index + 1}: ${c.title}" style="flex:1;height:4px;border-radius:99px;background:${bg};"></span>`;
       })
       .join('');
+
+    if (this.celebratingChapterIndex !== null && !cue.isAlert) {
+      const doneCh = snap.chapters[this.celebratingChapterIndex] ?? snap.chapters[0];
+      const nextPreview = snap.allComplete
+        ? 'All charter chapters are complete! Expand into the Metropolis & Golden Express eras at your leisure.'
+        : `Up Next: Chapter ${snap.activeChapter.index + 1} — ${snap.activeChapter.title}`;
+      const interludeNotes: Record<number, string> = {
+        0: 'Splendid! Your first iron horse is steaming back and forth with coal. Take a moment to watch the line earn coin before expanding!',
+        1: 'Bravo! Ore and timber are pouring into Millbrook as industry awakens. Enjoy seeing your railway hum before the next chapter.',
+        2: 'Marvelous dispatch work! Multiple locomotives now share the network — admire your booming town or press on when ready.',
+        3: 'Magnificent! Heavy industry and express routes span the valley. Continue whenever you wish to pursue Grand Express mastery!',
+      };
+      const storyMsg =
+        interludeNotes[doneCh.index] ??
+        'Your railway keeps strict timetable order! Admire your progress before charting the next stage.';
+      this.hintEl.innerHTML = `
+        <div class="conductor-header conductor-celebrate">
+          <div class="conductor-avatar">${this.renderConductorPortraitSvg('celebrate', false)}</div>
+          <div class="conductor-speech">
+            <div class="row" style="gap:4px;">
+              <span class="conductor-tag">STAGE COMPLETE</span>
+              <button class="btn" id="btn-dismiss-hint" style="padding:1px 7px;font-size:10px;">Hide</button>
+            </div>
+            <div class="conductor-headline">Chapter ${doneCh.index + 1} Complete · ${doneCh.title}!</div>
+            <div class="conductor-msg">${storyMsg}</div>
+            <div class="muted" style="font-size:10px;margin-top:4px;">${nextPreview}</div>
+            <button class="btn btn-primary" id="btn-conductor-next-stage" style="width:100%;margin-top:6px;padding:4px 8px;font-size:11px;">
+              ${snap.allComplete ? 'Continue Free Play →' : `Begin Chapter ${snap.activeChapter.index + 1} →`}
+            </button>
+          </div>
+        </div>
+        <div style="display:flex;gap:4px;margin:2px 0;">${chapterDots}</div>
+      `;
+      this.hintEl.querySelector('#btn-dismiss-hint')!.addEventListener('click', () => {
+        this.showHint = false;
+        this.renderHint();
+        (this.topBarEl.querySelector('#btn-guide') as HTMLElement | null)?.classList.toggle('active', false);
+      });
+      this.hintEl.querySelector('#btn-conductor-next-stage')!.addEventListener('click', () => {
+        this.storyStageChapter = stageKey;
+        this.celebratingChapterIndex = null;
+        this.renderHint();
+        this.renderDock();
+      });
+      return;
+    }
 
     const cardTone =
       cue.mood === 'urgent'
@@ -1564,7 +1720,9 @@ export class GameHud {
     const steelLocked = !this.state.unlocked.steelRails;
     const bankUnlocked = isBankMarketUnlocked(this.state);
     const guideSnap = evaluateGuide(this.state);
-    const activeStep = !guideSnap.allComplete ? guideSnap.activeChapter.steps.find((s) => !s.done) : undefined;
+    const interludeActive = this.celebratingChapterIndex !== null;
+    const activeStep =
+      !guideSnap.allComplete && !interludeActive ? guideSnap.activeChapter.steps.find((s) => !s.done) : undefined;
     const hlTool = activeStep?.highlightTool;
     const hlBuild = activeStep?.highlightBuildType;
 
@@ -2058,7 +2216,87 @@ export class GameHud {
     this.cb.onFocusLine(created.lineId);
   }
 
-  private launchDeliveryTrainForStop(stopBld: Building, existingLineId?: string): void {
+  private renderLocoUpgradeCardHtml(train: TrainState, selectId: string, btnId: string): string {
+    const unlockedNewer = getUnlockedLocos(this.state).filter(
+      (lt) => getLocoEraIndex(lt) > getLocoEraIndex(train.locoType)
+    );
+    if (unlockedNewer.length === 0) return '';
+    const chosenTarget =
+      this.upgradeTargetLoco && unlockedNewer.includes(this.upgradeTargetLoco)
+        ? this.upgradeTargetLoco
+        : unlockedNewer[unlockedNewer.length - 1];
+    const quote = getTrainLocoUpgradeQuote(this.state, train.id, chosenTarget);
+    const curSpec = LOCO_SPECS[train.locoType];
+    const newSpec = LOCO_SPECS[chosenTarget];
+    const afford = canAffordCost(this.state, quote.netCost);
+    const hasSurplusRefund =
+      quote.netRefund.cash > 0 ||
+      quote.netRefund.iron > 0 ||
+      quote.netRefund.timber > 0 ||
+      (quote.netRefund.coal ?? 0) > 0;
+    const tradeInPct = Math.round(quote.tradeInRate * 100);
+    const depNote =
+      quote.eraLag > 0 ? `−${quote.eraLag * 12}% stage depreciation` : 'Current-era value';
+
+    return `
+      <div class="card" style="border-color:var(--accent-gold);margin-top:6px;">
+        <div class="row" style="margin-bottom:4px;">
+          <strong style="color:var(--accent-gold);">🔄 Upgrade Locomotive (Trade-In)</strong>
+          <span class="muted" style="font-size:10px;">${tradeInPct}% value</span>
+        </div>
+        <div class="muted" style="font-size:10px;margin-bottom:5px;">
+          Trade in <strong>${curSpec.label}</strong> (${depNote}; pays only the difference). Keeps all ${train.wagons.length} wagons &amp; active route!
+        </div>
+        <select id="${selectId}" style="width:100%;margin-bottom:5px;">
+          ${[...unlockedNewer]
+            .reverse()
+            .map((lt) => {
+              const sp = LOCO_SPECS[lt];
+              return `<option value="${lt}" ${lt === chosenTarget ? 'selected' : ''}>${sp.label} (${sp.year}) · ${sp.baseMaxSpeed.toFixed(2)} u/s · Power ${sp.tractivePower}</option>`;
+            })
+            .join('')}
+        </select>
+        <div class="muted" style="font-size:10px;margin-bottom:5px;">
+          Trade-in credit: <strong>${this.formatCost(quote.tradeInValue)}</strong> · New cost: ${this.formatCost(quote.newLocoCost)}
+        </div>
+        <button class="btn btn-primary" id="${btnId}" style="width:100%;" ${!afford.ok ? 'disabled' : ''}>
+          ${afford.ok ? `🔄 Trade-In &amp; Upgrade → ${newSpec.label} (Pay ${this.formatCost(quote.netCost)}${hasSurplusRefund ? `, +${this.formatCost(quote.netRefund)}` : ''})` : `${afford.reason ?? 'Short on supplies'} (Need ${this.formatCost(quote.netCost)})`}
+        </button>
+      </div>
+    `;
+  }
+
+  private bindLocoUpgradeCard(container: HTMLElement, train: TrainState, selectId: string, btnId: string): void {
+    container.querySelector(`#${selectId}`)?.addEventListener('change', (ev) => {
+      this.upgradeTargetLoco = (ev.currentTarget as HTMLSelectElement).value as LocoType;
+      this.renderInspector();
+      this.renderDrawer();
+    });
+    container.querySelector(`#${btnId}`)?.addEventListener('click', () => {
+      const sel = container.querySelector(`#${selectId}`) as HTMLSelectElement | null;
+      const unlockedNewer = getUnlockedLocos(this.state).filter(
+        (lt) => getLocoEraIndex(lt) > getLocoEraIndex(train.locoType)
+      );
+      const targetLoco = (sel?.value as LocoType | undefined) ?? unlockedNewer[unlockedNewer.length - 1];
+      if (!targetLoco) return;
+      const res = upgradeTrainLocomotive(this.state, train.id, targetLoco);
+      if (res.ok) {
+        this.upgradeTargetLoco = null;
+        this.cb.onPlaySound('whistle');
+        this.pushToast(
+          `Upgraded ${train.name} (Trade-in ${Math.round((res.tradeInRate ?? 0) * 100)}%, paid ${this.formatCost(res.netCost ?? { cash: 0, iron: 0, timber: 0 })})!`
+        );
+        this.renderHint();
+        this.renderDrawer();
+        this.renderDock();
+        this.renderInspector();
+      } else if (res.reason) {
+        this.pushToast(res.reason);
+      }
+    });
+  }
+
+  private launchDeliveryTrainForStop(stopBld: Building, existingLineId?: string, locoOverride?: LocoType): void {
     const rec = getRecommendedStopRoute(this.state, stopBld);
     let lineId = existingLineId;
     if (!lineId) {
@@ -2074,7 +2312,7 @@ export class GameHud {
       return;
     }
 
-    const bestLoco: LocoType = getBestUnlockedLoco(this.state);
+    const bestLoco: LocoType = locoOverride ?? getBestUnlockedLoco(this.state);
     const cost = computeTrainComposeCost(bestLoco, rec.wagons);
     const res = buildTrainAtDepot(this.state, depotId, bestLoco, [...rec.wagons], lineId);
     if (res.ok && res.train) {
@@ -2953,7 +3191,7 @@ export class GameHud {
         <div class="row" style="gap:4px;">
           <button class="btn" id="btn-fleet-follow" style="flex:1;" ${activeTrain.parkedInYard ? 'disabled' : ''}>Follow</button>
           <button class="btn" id="btn-fleet-closeup" style="flex:1;" ${activeTrain.parkedInYard ? 'disabled' : ''}>👁 Close-Up</button>
-          <button class="btn" id="btn-fleet-overhaul" style="flex:1;">🔧 Overhaul (W)</button>
+          <button class="btn" id="btn-fleet-overhaul" style="flex:1;">${getUnlockedLocos(this.state).some((lt) => getLocoEraIndex(lt) > getLocoEraIndex(activeTrain.locoType)) ? '🔄 Upgrade / Overhaul (W)' : '🔧 Overhaul (W)'}</button>
         </div>
       </div>
 
@@ -3440,7 +3678,7 @@ export class GameHud {
         const tenderCost = getTrainUpgradeCost('tender', ot.tenderLevel);
         const brakesCost = getTrainUpgradeCost('brakes', ot.brakeLevel ?? 1);
         const repairCost = getTrainRepairCost(ot);
-        const decommRefund = getTrainDecommissionRefund(ot);
+        const decommRefund = getTrainDecommissionRefund(ot, this.state);
         const liveryHtml = TRAIN_LIVERIES.map((liv) => {
           const active = (ot.liveryColor ?? '') === liv.color;
           const bg = liv.color || '#485058';
@@ -3454,6 +3692,7 @@ export class GameHud {
             </select>
           </div>
           ${renderLocoSvg(ot.locoType, ot.liveryColor, false)}
+          ${this.renderLocoUpgradeCardHtml(ot, 'ws-upgrade-loco', 'btn-ws-tradein-loco')}
           <div class="card" style="margin-top:6px;">
             <div style="font-weight:700;margin-bottom:5px;">Mechanical Upgrades</div>
             <button class="btn" id="ws-up-boiler" style="width:100%;margin-bottom:4px;" ${!boilerCost || !canAffordCost(this.state, boilerCost).ok || (ot.boilerLevel === 2 && maxTownLv < 3) ? 'disabled' : ''}>
@@ -3700,6 +3939,7 @@ export class GameHud {
     });
     const ot = this.overhaulTrainId ? this.state.trains[this.overhaulTrainId] : undefined;
     if (ot) {
+      this.bindLocoUpgradeCard(this.drawerEl, ot, 'ws-upgrade-loco', 'btn-ws-tradein-loco');
       this.drawerEl.querySelector('#ws-up-boiler')?.addEventListener('click', () => {
         const res = upgradeTrain(this.state, ot.id, 'boiler');
         if (res.ok) {
@@ -3850,6 +4090,7 @@ export class GameHud {
           }
           <button class="btn" id="insp-open-workshop" style="flex:1 1 46%;font-size:11px;">🔧 Overhaul (W)</button>
         </div>
+        ${this.renderLocoUpgradeCardHtml(t, 'insp-upgrade-loco', 'btn-insp-tradein-loco')}
 
         ${
           assignedLine && !lineFlow.ok
@@ -3911,6 +4152,7 @@ export class GameHud {
       `;
 
       this.bindUnblockButtons(this.inspectorEl);
+      this.bindLocoUpgradeCard(this.inspectorEl, t, 'insp-upgrade-loco', 'btn-insp-tradein-loco');
 
       this.inspectorEl.querySelector('#btn-close-insp')!.addEventListener('click', () => {
         this.selectedTrainId = null;
@@ -4056,30 +4298,63 @@ export class GameHud {
         const renderConnectedStopActions = (stopBld: Building, labelPrefix: string): string => {
           stopForDispatch = stopBld;
           const rec = getRecommendedStopRoute(this.state, stopBld);
+          const unlockedLocos = getUnlockedLocos(this.state);
           const bestLoco: LocoType = getBestUnlockedLoco(this.state);
-          const trainCost = computeTrainComposeCost(bestLoco, rec.wagons);
+          const chosenLoco: LocoType =
+            this.selectedStopLoco && unlockedLocos.includes(this.selectedStopLoco) ? this.selectedStopLoco : bestLoco;
+          const chosenLocoLabel = LOCO_SPECS[chosenLoco].label;
+          const eraSnap = evaluateEraProgress(this.state);
+          const trainCost = computeTrainComposeCost(chosenLoco, rec.wagons);
           const depotId = this.findDispatchDepotId() ?? stopBld.id;
-          const trainCheck = canBuildTrain(this.state, depotId, bestLoco, rec.wagons);
+          const trainCheck = canBuildTrain(this.state, depotId, chosenLoco, rec.wagons);
           const matchingLines = allLines.filter((l) => l.stops.some((s) => s.buildingId === stopBld.id));
           const otherLines = allLines.filter((l) => !l.stops.some((s) => s.buildingId === stopBld.id));
+          const unveilCalloutHtml =
+            eraSnap.readyForUnveiling && eraSnap.nextEra
+              ? `<div class="card" style="border-color:var(--accent-gold);margin-bottom:6px;padding:6px;background:rgba(218,165,58,0.12);">
+                   <div style="font-size:11px;font-weight:700;color:var(--accent-gold);margin-bottom:4px;">
+                     🎺 ${LOCO_SPECS[eraSnap.nextEra.unveilsLoco].label} Ready to Unveil (${eraSnap.nextEra.dateLabel})!
+                   </div>
+                   <button class="btn btn-primary" id="btn-stop-trigger-unveiling" style="width:100%;">
+                     🎺 Hold Grand Unveiling Before Buying
+                   </button>
+                 </div>`
+              : '';
+          const locoPickerHtml =
+            unlockedLocos.length > 1
+              ? `<div class="row" style="gap:4px;margin-bottom:5px;">
+                   <span class="muted" style="font-size:10px;">Engine:</span>
+                   <select id="sel-stop-loco" style="flex:1;">
+                     ${[...unlockedLocos]
+                       .reverse()
+                       .map((lt) => {
+                         const sp = LOCO_SPECS[lt];
+                         return `<option value="${lt}" ${lt === chosenLoco ? 'selected' : ''}>${sp.label} (${sp.year}) · ${sp.baseMaxSpeed.toFixed(2)} u/s</option>`;
+                       })
+                       .join('')}
+                   </select>
+                 </div>`
+              : '';
 
           if (matchingLines.length === 0) {
             return `
               <div class="card" style="border-color:var(--accent-green);">
+                ${unveilCalloutHtml}
                 <div class="muted" style="margin-bottom:6px;">${labelPrefix}Connected to Railworks! Ready for service.</div>
+                ${locoPickerHtml}
                 ${
                   idleTrains.length > 0
                     ? `<button class="btn btn-primary" id="btn-create-line-assign-idle" data-train-id="${idleTrains[0].id}" style="width:100%;margin-bottom:5px;">
                          🚂 Create Route &amp; Start ${idleTrains[0].name} (Free)
                        </button>
                        <button class="btn" id="btn-launch-stop-train" style="width:100%;margin-bottom:5px;" ${!trainCheck.ok ? 'disabled' : ''}>
-                         ${trainCheck.ok ? `+ Manufacture Train & Send (${this.formatCost(trainCost)})` : trainCheck.reason}
+                         ${trainCheck.ok ? `+ Send ${chosenLocoLabel} (${this.formatCost(trainCost)})` : trainCheck.reason}
                        </button>`
                     : `<button class="btn btn-primary" id="btn-launch-stop-train" style="width:100%;margin-bottom:5px;" ${!trainCheck.ok ? 'disabled' : ''}>
-                         ${trainCheck.ok ? `🚂 Create Route & Send Train (${this.formatCost(trainCost)})` : trainCheck.reason}
+                         ${trainCheck.ok ? `🚂 Create Route &amp; Send ${chosenLocoLabel} (${this.formatCost(trainCost)})` : trainCheck.reason}
                        </button>`
                 }
-                ${!trainCheck.ok ? this.renderUnblockAdviceHtml(getTrainBuildAdvice(this.state, depotId, bestLoco, rec.wagons), 'How to Launch Train') : ''}
+                ${!trainCheck.ok ? this.renderUnblockAdviceHtml(getTrainBuildAdvice(this.state, depotId, chosenLoco, rec.wagons), 'How to Launch Train') : ''}
                 <button class="btn" id="btn-quick-line" style="width:100%;">+ Create Route Only</button>
                 ${
                   otherLines.length > 0
@@ -4119,8 +4394,10 @@ export class GameHud {
           }
           return `
             <div class="card" style="border-color:var(--accent-green);">
+              ${unveilCalloutHtml}
               <div style="font-weight:700;margin-bottom:3px;color:var(--accent-green);">✓ Served by ${matchingLines.map((l) => l.name).join(', ')}</div>
               <div class="muted" style="margin-bottom:6px;">Active trains on route: <strong>${trainsOnLines.length}</strong></div>
+              ${locoPickerHtml}
               ${
                 idleTrains.length > 0
                   ? `<button class="btn btn-primary" id="btn-assign-idle-train" data-train-id="${idleTrains[0].id}" data-line-id="${primaryLine.id}" style="width:100%;margin-bottom:5px;">
@@ -4129,9 +4406,9 @@ export class GameHud {
                   : ''
               }
               <button class="btn ${idleTrains.length === 0 ? 'btn-primary' : ''}" id="btn-send-another-train" data-line-id="${primaryLine.id}" style="width:100%;margin-bottom:5px;" ${!trainCheck.ok ? 'disabled' : ''}>
-                ${trainCheck.ok ? `🚂 ${trainsOnLines.length === 0 ? 'Manufacture & Send Train' : 'Manufacture Extra Train'} (${this.formatCost(trainCost)})` : trainCheck.reason}
+                ${trainCheck.ok ? `🚂 ${trainsOnLines.length === 0 ? 'Send' : 'Add'} ${chosenLocoLabel} (${this.formatCost(trainCost)})` : trainCheck.reason}
               </button>
-              ${!trainCheck.ok && trainsOnLines.length === 0 ? this.renderUnblockAdviceHtml(getTrainBuildAdvice(this.state, depotId, bestLoco, rec.wagons), 'How to Launch Train') : ''}
+              ${!trainCheck.ok && trainsOnLines.length === 0 ? this.renderUnblockAdviceHtml(getTrainBuildAdvice(this.state, depotId, chosenLoco, rec.wagons), 'How to Launch Train') : ''}
               <div class="row" style="gap:4px;">
                 <button class="btn" id="btn-open-lines" style="flex:1;">Edit Lines (L)</button>
                 ${otherLines.length > 0 ? `<button class="btn" id="btn-add-stop-toggle" style="flex:1;" data-line-id="${otherLines[0].id}">+ Add to ${otherLines[0].name}</button>` : ''}
@@ -4180,7 +4457,7 @@ export class GameHud {
                        <select id="sel-depot-line" style="flex:1;">
                          ${allLines.map((l) => `<option value="${l.id}">${l.name}</option>`).join('')}
                        </select>
-                       <button class="btn btn-primary" id="btn-depot-quick-launch">🚂 Launch</button>
+                       <button class="btn btn-primary" id="btn-depot-quick-launch">🚂 Launch ${LOCO_SPECS[getBestUnlockedLoco(this.state)].label}</button>
                      </div>
                    </div>`
                 : ''
@@ -4572,12 +4849,23 @@ export class GameHud {
           this.renderInspector();
           this.cb.onFocusLine(created.lineId);
         });
+        this.inspectorEl.querySelector('#btn-stop-trigger-unveiling')?.addEventListener('click', () => {
+          this.cb.onTriggerEraUnveiling();
+        });
+        this.inspectorEl.querySelector('#sel-stop-loco')?.addEventListener('change', (ev) => {
+          this.selectedStopLoco = (ev.currentTarget as HTMLSelectElement).value as LocoType;
+          this.renderInspector();
+        });
         this.inspectorEl.querySelector('#btn-launch-stop-train')?.addEventListener('click', () => {
-          if (stopForDispatch) this.launchDeliveryTrainForStop(stopForDispatch);
+          const sel = this.inspectorEl.querySelector('#sel-stop-loco') as HTMLSelectElement | null;
+          const loco = (sel?.value as LocoType | undefined) ?? this.selectedStopLoco ?? getBestUnlockedLoco(this.state);
+          if (stopForDispatch) this.launchDeliveryTrainForStop(stopForDispatch, undefined, loco);
         });
         this.inspectorEl.querySelector('#btn-send-another-train')?.addEventListener('click', (ev) => {
           const lineId = (ev.currentTarget as HTMLElement).dataset.lineId;
-          if (stopForDispatch && lineId) this.launchDeliveryTrainForStop(stopForDispatch, lineId);
+          const sel = this.inspectorEl.querySelector('#sel-stop-loco') as HTMLSelectElement | null;
+          const loco = (sel?.value as LocoType | undefined) ?? this.selectedStopLoco ?? getBestUnlockedLoco(this.state);
+          if (stopForDispatch && lineId) this.launchDeliveryTrainForStop(stopForDispatch, lineId, loco);
         });
         this.inspectorEl.querySelector('#btn-assign-idle-train')?.addEventListener('click', (ev) => {
           const el = ev.currentTarget as HTMLElement;

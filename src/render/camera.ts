@@ -382,9 +382,9 @@ export class CameraController {
     let fov = THREE.MathUtils.lerp(pose.fov, 45, this.cityBlend);
 
     if (this.showcaseBlend > 0.001) {
-      dist = THREE.MathUtils.lerp(dist, 1.32, this.showcaseBlend);
-      pitchDeg = THREE.MathUtils.lerp(pitchDeg, 15, this.showcaseBlend);
-      fov = THREE.MathUtils.lerp(fov, 37, this.showcaseBlend);
+      dist = THREE.MathUtils.lerp(dist, 2.25, this.showcaseBlend);
+      pitchDeg = THREE.MathUtils.lerp(pitchDeg, 20, this.showcaseBlend);
+      fov = THREE.MathUtils.lerp(fov, 41, this.showcaseBlend);
     }
     const pitch = THREE.MathUtils.degToRad(pitchDeg);
 

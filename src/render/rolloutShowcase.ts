@@ -8,7 +8,7 @@ import {
   getWarmWindowTexture,
   getWoodPlankTexture,
 } from './textures';
-import { LocoType, TrainState } from '../sim/types';
+import { LOCO_SPECS, LocoType, TrainState } from '../sim/types';
 
 export interface StandaloneShowcaseModel {
   root: THREE.Group;
@@ -45,6 +45,7 @@ export class RolloutShowcase {
 
   private active = false;
   private standaloneMode = false;
+  private hasTender = false;
   private standaloneModel: StandaloneShowcaseModel | null = null;
   private trainId = '';
   private elapsed = 0;
@@ -90,27 +91,36 @@ export class RolloutShowcase {
       roughness: 0.3,
     });
 
-    // Temporary demo railway track bed for standalone historical unveilings (before player builds stations)
-    const ballast = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.018, 1.35), ballastMat);
-    ballast.position.set(0, 0.004, -0.1);
+    // Extended demo railway track bed for standalone historical unveilings (clears hall + tender)
+    const ballast = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.018, 1.76), ballastMat);
+    ballast.position.set(0, 0.004, 0.04);
     ballast.receiveShadow = true;
     this.standaloneTrackGroup.add(ballast);
-    for (let z = -0.68; z <= 0.52; z += 0.1) {
+    for (let z = -0.78; z <= 0.86; z += 0.1) {
       const sl = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.022, 0.055), oakMat);
       sl.position.set(0, 0.012, z);
       this.standaloneTrackGroup.add(sl);
     }
     for (const rx of [-0.072, 0.072]) {
-      const rail = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.024, 1.32), ironMat);
-      rail.position.set(rx, 0.024, -0.1);
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.024, 1.72), ironMat);
+      rail.position.set(rx, 0.024, 0.04);
       this.standaloneTrackGroup.add(rail);
+    }
+    const stopMat = new THREE.MeshStandardMaterial({ color: '#a8332b', roughness: 0.65 });
+    const bufferPost = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.045, 0.03), stopMat);
+    bufferPost.position.set(0, 0.06, 0.89);
+    this.standaloneTrackGroup.add(bufferPost);
+    for (const bx of [-0.08, 0.08]) {
+      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.06, 0.06), ironMat);
+      leg.position.set(bx, 0.036, 0.88);
+      this.standaloneTrackGroup.add(leg);
     }
     this.hallRoot.add(this.standaloneTrackGroup);
     this.hallRoot.add(this.showcaseModelSlot);
 
-    // Hall spans along local Z from z = -0.72 to z = +0.02 (doors open toward +Z!)
-    const centerZ = -0.35;
-    const hallLen = 0.72;
+    // Roomy Engine Hall spanning local Z from z = -0.82 to z = +0.02 (doors open toward +Z!)
+    const centerZ = -0.40;
+    const hallLen = 0.84;
     const wallH = 0.34;
     const wallTopY = 0.37;
 
@@ -127,13 +137,13 @@ export class RolloutShowcase {
       wall.receiveShadow = true;
       this.hallRoot.add(wall);
 
-      for (const wz of [-0.56, -0.35, -0.14]) {
+      for (const wz of [-0.66, -0.42, -0.18]) {
         const pilaster = new THREE.Mesh(new THREE.BoxGeometry(0.095, wallH + 0.02, 0.045), stoneMat);
         pilaster.position.set(side * 0.24, wallH * 0.5 + 0.03, wz);
         this.hallRoot.add(pilaster);
       }
 
-      for (const wz of [-0.46, -0.25]) {
+      for (const wz of [-0.54, -0.30]) {
         const win = new THREE.Mesh(new THREE.PlaneGeometry(0.09, 0.14), winMat);
         win.position.set(side * 0.283, 0.22, wz);
         win.rotation.y = side > 0 ? Math.PI / 2 : -Math.PI / 2;
@@ -143,7 +153,7 @@ export class RolloutShowcase {
 
     // Back brick wall
     const backWall = new THREE.Mesh(new THREE.BoxGeometry(0.56, wallH + 0.03, 0.06), brickMat);
-    backWall.position.set(0, wallH * 0.5 + 0.03, -0.71);
+    backWall.position.set(0, wallH * 0.5 + 0.03, -0.82);
     backWall.castShadow = true;
     this.hallRoot.add(backWall);
 
@@ -184,7 +194,7 @@ export class RolloutShowcase {
     gableShape.lineTo(0, ridgeH - 0.006);
     gableShape.closePath();
     const gableGeo = new THREE.ExtrudeGeometry(gableShape, { depth: 0.035, bevelEnabled: false });
-    for (const gz of [-0.71, -0.015]) {
+    for (const gz of [-0.82, -0.015]) {
       const gable = new THREE.Mesh(gableGeo, brickMat);
       gable.position.set(0, wallTopY - 0.005, gz);
       this.hallRoot.add(gable);
@@ -279,18 +289,19 @@ export class RolloutShowcase {
   }
 
   startStandalone(
-    _locoType: LocoType,
+    locoType: LocoType,
     model: StandaloneShowcaseModel,
     anchorPos: { x: number; y: number; z: number; tx: number; ty: number; tz: number }
   ): { yaw: number; targetX: number; targetY: number; targetZ: number } {
     this.stop();
     this.active = true;
     this.standaloneMode = true;
+    this.hasTender = LOCO_SPECS[locoType].hasTender;
     this.trainId = 'standalone_unveiling';
     this.standaloneModel = model;
     this.standaloneTrackGroup.visible = true;
     this.showcaseModelSlot.clear();
-    model.root.position.set(0, 0.024, -0.44);
+    model.root.position.set(0, 0.024, this.hasTender ? -0.30 : -0.40);
     this.showcaseModelSlot.add(model.root);
     return this.setupAnchor(anchorPos, -1);
   }
@@ -298,6 +309,7 @@ export class RolloutShowcase {
   stop(): void {
     this.active = false;
     this.standaloneMode = false;
+    this.hasTender = false;
     this.trainId = '';
     this.standaloneModel = null;
     this.standaloneTrackGroup.visible = false;
@@ -308,19 +320,18 @@ export class RolloutShowcase {
   update(dt: number): RolloutUpdateResult | null {
     if (!this.active) return null;
     this.elapsed += dt;
-    if (this.elapsed >= this.duration) {
+    if (!this.standaloneMode && this.elapsed >= this.duration) {
       const finishedTrainId = this.trainId;
-      const wasStandalone = this.standaloneMode;
       this.stop();
       return {
         active: false,
         finished: true,
-        isStandalone: wasStandalone,
+        isStandalone: false,
         trainId: finishedTrainId,
         offsetAlongTrack: 0,
         extraWheelAngle: 0,
         targetX: this.anchorX,
-        targetY: this.anchorY + 0.15,
+        targetY: this.anchorY + 0.14,
         targetZ: this.anchorZ,
         cameraYaw: this.baseYaw,
       };
@@ -333,11 +344,12 @@ export class RolloutShowcase {
     this.leftDoorPivot.rotation.y = -openAngle;
     this.rightDoorPivot.rotation.y = openAngle;
 
-    // 2. Roll locomotive completely out past hall portal onto open track (0.65s..4.85s)
-    const rollT = Math.max(0, Math.min(1, (this.elapsed - 0.65) / 4.2));
+    // 2. Roll locomotive completely out past hall portal onto open track (0.65s..4.55s)
+    const rollDur = this.standaloneMode ? 3.9 : 4.2;
+    const rollT = Math.max(0, Math.min(1, (this.elapsed - 0.65) / rollDur));
     const rollSmooth = rollT * rollT * (3 - 2 * rollT);
-    const startOffset = -0.45;
-    const endOffset = this.standaloneMode ? 0.22 : 0.14;
+    const startOffset = this.standaloneMode ? (this.hasTender ? -0.30 : -0.40) : -0.45;
+    const endOffset = this.standaloneMode ? (this.hasTender ? 0.56 : 0.36) : 0.14;
     const offset = startOffset + (endOffset - startOffset) * rollSmooth;
     const extraWheelAngle = rollSmooth * 22;
 
@@ -347,14 +359,29 @@ export class RolloutShowcase {
       this.standaloneModel.stackWorldPos(this.tempStackPos);
     }
 
-    const focusOffset = offset * 0.78;
+    const focusOffset = this.standaloneMode
+      ? this.hasTender
+        ? offset - 0.14
+        : offset - 0.03
+      : offset * 0.78;
     const curX = this.anchorX + this.fwdX * focusOffset;
-    const curY = this.anchorY + 0.15 + this.fwdY * focusOffset;
+    const curY = this.anchorY + 0.14 + this.fwdY * focusOffset;
     const curZ = this.anchorZ + this.fwdZ * focusOffset;
-    const cameraYaw = this.baseYaw - this.openSideSign * rollSmooth * 0.34;
+    const cameraYaw = this.baseYaw - this.openSideSign * rollSmooth * 0.26;
 
-    const steamSource: LocoExhaustSource | undefined =
-      rollT > 0.04 && rollT < 0.98
+    const heldAtRest = this.standaloneMode && rollT >= 0.99;
+    const steamSource: LocoExhaustSource | undefined = heldAtRest
+      ? this.standaloneModel
+        ? {
+            trainId: this.trainId,
+            x: this.tempStackPos.x,
+            y: this.tempStackPos.y,
+            z: this.tempStackPos.z,
+            speed: 0.25,
+            effort: 0.2,
+          }
+        : undefined
+      : rollT > 0.04 && rollT < 0.99
         ? this.standaloneMode && this.standaloneModel
           ? {
               trainId: this.trainId,

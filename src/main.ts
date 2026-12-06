@@ -17,7 +17,7 @@ import {
   getAdjacentBuildings,
   placeBuilding,
 } from './sim/economy';
-import { elevationToY, hexNeighbors, hexToWorld } from './sim/hex';
+import { elevationToY, hexDistance, hexNeighbors, hexToWorld } from './sim/hex';
 import { claimCompletedChapterRewards, claimCompletedStepRewards } from './sim/guide';
 import { HISTORICAL_ERAS, performEraUnveiling } from './sim/history';
 import { loadGame, saveGame } from './sim/persistence';
@@ -73,52 +73,59 @@ sceneMgr.scene.add(
 
 let openingIntroRunning = false;
 
-function computeOpenCameraSide(hexKey: string, tx: number, tz: number): 1 | -1 {
-  const tile = state.tiles[hexKey];
-  const bld = tile?.buildingId ? state.buildings[tile.buildingId] : null;
-  if (!bld || !tile || tile.rails.length === 0) return -1;
-  const r = tile.rails[0];
-  const thetaA = (r.portA * Math.PI) / 3;
-  const thetaB = (r.portB * Math.PI) / 3;
-  const vx = Math.cos(thetaB) - Math.cos(thetaA);
-  const vz = Math.sin(thetaB) - Math.sin(thetaA);
-  const rotY = -Math.atan2(vz, vx);
-  const bldSideWorldX = Math.sin(rotY);
-  const bldSideWorldZ = Math.cos(rotY);
-  const buildingOnLocalPosZ = bld.type === 'train_stop' || bld.type === 'water_tower';
-  const signDir = buildingOnLocalPosZ ? 1 : -1;
-  const obstX = bldSideWorldX * signDir;
-  const obstZ = bldSideWorldZ * signDir;
-
-  const fwdAngle = Math.atan2(tx, tz);
-  const plusDot = Math.sin(fwdAngle + 0.72) * obstX + Math.cos(fwdAngle + 0.72) * obstZ;
-  const minusDot = Math.sin(fwdAngle - 0.72) * obstX + Math.cos(fwdAngle - 0.72) * obstZ;
-  return plusDot < minusDot ? 1 : -1;
-}
-
 function findShowcaseAnchorBesideTown(): { x: number; y: number; z: number; tx: number; ty: number; tz: number } {
   const town =
     state.buildings[state.railworksId] ??
     Object.values(state.buildings).find((b) => b.type === 'town');
-  if (town && state.tiles[town.hexKey]) {
-    const tTile = state.tiles[town.hexKey];
-    const openPref = state.tiles['0,-1'];
-    const bestHex =
-      openPref && openPref.elevation >= 1 && !openPref.buildingId
-        ? openPref
-        : hexNeighbors(tTile.q, tTile.r)
-            .map((nb) => state.tiles[nb.key])
-            .find((t) => t && t.elevation >= 1 && !t.buildingId) ?? tTile;
-    const w = hexToWorld(bestHex.q, bestHex.r);
-    return {
-      x: w.x,
-      y: elevationToY(bestHex.elevation),
-      z: w.z,
-      tx: 1,
-      ty: 0,
-      tz: 0.2,
-    };
+  const tTile = town ? state.tiles[town.hexKey] : undefined;
+  const tq = tTile?.q ?? 0;
+  const tr = tTile?.r ?? 0;
+
+  const openTiles = Object.values(state.tiles)
+    .filter((t) => t.elevation >= 1 && !t.buildingId && t.rails.length === 0)
+    .sort((a, b) => {
+      const resDiff = (a.resource ? 1 : 0) - (b.resource ? 1 : 0);
+      if (resDiff !== 0) return resDiff;
+      return hexDistance(tq, tr, a.q, a.r) - hexDistance(tq, tr, b.q, b.r);
+    });
+
+  // Prefer a clear, rail-free meadow hex facing a clear, flat rail-free neighbor
+  for (const allowDiffElev of [false, true]) {
+    for (const candidate of openTiles) {
+      const wA = hexToWorld(candidate.q, candidate.r);
+      const nb = hexNeighbors(candidate.q, candidate.r)
+        .map((n) => state.tiles[n.key])
+        .find(
+          (nt) =>
+            nt &&
+            nt.elevation >= 1 &&
+            !nt.buildingId &&
+            nt.rails.length === 0 &&
+            (allowDiffElev || nt.elevation === candidate.elevation)
+        );
+      if (nb) {
+        const wB = hexToWorld(nb.q, nb.r);
+        const dx = wB.x - wA.x;
+        const dz = wB.z - wA.z;
+        const len = Math.hypot(dx, dz) || 1;
+        return {
+          x: wA.x,
+          y: elevationToY(candidate.elevation),
+          z: wA.z,
+          tx: dx / len,
+          ty: 0,
+          tz: dz / len,
+        };
+      }
+    }
   }
+
+  if (openTiles.length > 0) {
+    const first = openTiles[0];
+    const w = hexToWorld(first.q, first.r);
+    return { x: w.x, y: elevationToY(first.elevation), z: w.z, tx: 1, ty: 0, tz: 0.2 };
+  }
+
   return { x: 0, y: 0.45, z: -1.4, tx: 1, ty: 0, tz: 0.2 };
 }
 
@@ -149,7 +156,19 @@ function startStandaloneUnveiling(opts: {
   const model = trainRenderer.createShowcaseModel(opts.locoType);
   const anchor = findShowcaseAnchorBesideTown();
   const camPose = rolloutShowcase.startStandalone(opts.locoType, model, anchor);
-  hud.showRolloutBanner(opts, undefined, () => finishStandaloneUnveiling());
+  hud.showRolloutBanner(
+    opts,
+    undefined,
+    () => finishStandaloneUnveiling(),
+    (locoType) => {
+      finishStandaloneUnveiling();
+      hud.openWorkshopForLoco(locoType);
+    },
+    (locoType) => {
+      finishStandaloneUnveiling();
+      hud.openUpgradeForLoco(locoType);
+    }
+  );
   sceneMgr.cameraCtrl.startShowcase(camPose.targetX, camPose.targetY, camPose.targetZ, camPose.yaw);
   sound.unlock();
   sound.playWhistle();
@@ -158,24 +177,23 @@ function startStandaloneUnveiling(opts: {
 function startTrainRollout(trainId: string): void {
   const train = state.trains[trainId];
   if (!train) return;
-  const cars = getTrainCarTransforms(state, train);
-  const front = cars[0];
-  if (!front) return;
+  rolloutShowcase.stop();
+  sceneMgr.cameraCtrl.endShowcase();
   const assignedLineId = train.lineId;
-  const openSide = computeOpenCameraSide(train.lastHexKey, front.tx, front.tz);
-  const camPose = rolloutShowcase.startForTrain(train, front, openSide);
   if (hud.activeCityTownId) hud.setCityView(null);
+  if (hud.activeDrawer === 'fleet' || hud.activeDrawer === 'workshop' || hud.activeDrawer === 'lines') {
+    hud.toggleDrawer('none');
+  }
+  focusHexInSafeArea(train.lastHexKey, true);
   hud.showRolloutBanner(
     train,
     () => {
-      rolloutShowcase.stop();
       hud.showRolloutBanner(null);
       sceneMgr.cameraCtrl.followTrainCloseUp(train.id);
     },
     () => {
-      rolloutShowcase.stop();
       hud.showRolloutBanner(null);
-      sceneMgr.cameraCtrl.endShowcase();
+      sceneMgr.cameraCtrl.followTrainId = null;
       if (assignedLineId) {
         const l = state.lines[assignedLineId];
         if (l && l.stops.length > 0) {
@@ -184,10 +202,6 @@ function startTrainRollout(trainId: string): void {
       }
     }
   );
-  sceneMgr.cameraCtrl.startShowcase(camPose.targetX, camPose.targetY, camPose.targetZ, camPose.yaw);
-  if (hud.activeDrawer === 'fleet' || hud.activeDrawer === 'workshop' || hud.activeDrawer === 'lines') {
-    hud.toggleDrawer('none');
-  }
 }
 
 function isReshapableRailHex(hexKey: string | null): boolean {
@@ -1096,8 +1110,10 @@ function frame(now: number): void {
   const dt = Math.min(0.05, (now - lastTime) / 1000);
   lastTime = now;
 
-  // Step Simulation
-  sim.step(state, dt);
+  // Step Simulation (freeze train traffic during Engine Hall unveiling showcase)
+  if (!rolloutShowcase.isActive()) {
+    sim.step(state, dt);
+  }
 
   // React to dynamic village spawns & guide chapter completions
   for (const ev of state.events) {
@@ -1205,7 +1221,7 @@ function frame(now: number): void {
   if (rolloutRes?.extraSteamSource) {
     exhausts.push(rolloutRes.extraSteamSource);
   }
-  steamParticles.update(dt, morphT, exhausts, state.speedMultiplier);
+  steamParticles.update(dt, morphT, exhausts, rolloutShowcase.isActive() ? 1 : state.speedMultiplier);
 
   // Sound chug
   let topSpeed = 0;

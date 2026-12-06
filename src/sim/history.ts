@@ -97,6 +97,8 @@ export const HISTORICAL_ERAS: HistoricalEra[] = [
 
 export const HISTORICAL_MILESTONES = HISTORICAL_ERAS;
 
+export const ERA_UNVEILING_COOLDOWN_SEC = 18;
+
 export interface EraCheckItem {
   label: string;
   met: boolean;
@@ -171,16 +173,18 @@ export function evaluateEraProgress(state: GameState): EraProgressSnapshot {
       { label: 'Build 2 mines/camps', met: extractors >= 2, current: Math.min(2, extractors), target: 2 }
     );
   } else if (idx === 1) {
-    const trainCount = allTrains.length;
+    const hasLocomotion = allTrains.some((t) => t.locoType === 'locomotion_1825') ? 1 : 0;
     checks.push(
       { label: 'Grow Millbrook to Lv 2', met: maxTownLv >= 2, current: maxTownLv >= 2 ? 1 : 0, target: 1 },
       { label: 'Deliver 55 total cargo', met: delivered >= 55, current: Math.min(55, delivered), target: 55 },
-      { label: 'Operate 2 locomotives', met: trainCount >= 2, current: Math.min(2, trainCount), target: 2 }
+      { label: 'Commission Locomotion No. 1', met: hasLocomotion >= 1, current: hasLocomotion, target: 1 }
     );
   } else if (idx === 2) {
+    const hasRocket = allTrains.some((t) => t.locoType === 'rocket_1829') ? 1 : 0;
     checks.push(
       { label: 'Serve 2 Towns by rail', met: townsServed >= 2, current: Math.min(2, townsServed), target: 2 },
-      { label: 'Deliver 140 total cargo', met: delivered >= 140, current: Math.min(140, delivered), target: 140 }
+      { label: 'Deliver 140 total cargo', met: delivered >= 140, current: Math.min(140, delivered), target: 140 },
+      { label: 'Commission Stephenson’s Rocket', met: hasRocket >= 1, current: hasRocket, target: 1 }
     );
   } else if (idx === 3) {
     const trainCount = allTrains.length;
@@ -208,7 +212,12 @@ export function evaluateEraProgress(state: GameState): EraProgressSnapshot {
     ratioSum += Math.min(1, c.current / Math.max(1, c.target));
   }
   const progress = checks.length > 0 ? Math.min(1, Math.max(0, ratioSum / checks.length)) : 1;
-  const readyForUnveiling = checks.every((c) => c.met);
+  const allChecksMet = checks.every((c) => c.met);
+  const inUnveilingCooldown =
+    typeof state.eraUnlockedAtTime === 'number' &&
+    state.time >= state.eraUnlockedAtTime &&
+    state.time - state.eraUnlockedAtTime < ERA_UNVEILING_COOLDOWN_SEC;
+  const readyForUnveiling = allChecksMet && !inUnveilingCooldown;
 
   return {
     currentEra,
@@ -255,6 +264,25 @@ export function syncHistoricalProgress(state: GameState): void {
   }
 }
 
+export function getLocoEraIndex(locoType: LocoType): number {
+  const idx = HISTORICAL_ERAS.findIndex((e) => e.unveilsLoco === locoType);
+  return idx >= 0 ? idx : 0;
+}
+
+export function getUnlockedLocos(state: GameState): LocoType[] {
+  const idx = Math.max(0, Math.min(HISTORICAL_ERAS.length - 1, state.currentEraIndex ?? 0));
+  const locos: LocoType[] = [];
+  for (const era of HISTORICAL_ERAS) {
+    if (era.index <= idx && !locos.includes(era.unveilsLoco)) {
+      locos.push(era.unveilsLoco);
+    }
+  }
+  if (state.unlocked?.freight280 && !locos.includes('freight_280')) {
+    locos.push('freight_280');
+  }
+  return locos;
+}
+
 export function getBestUnlockedLoco(state: GameState): LocoType {
   const idx = Math.max(0, Math.min(HISTORICAL_ERAS.length - 1, state.currentEraIndex ?? 0));
   return HISTORICAL_ERAS[idx].unveilsLoco;
@@ -270,6 +298,7 @@ export function performEraUnveiling(state: GameState): { ok: boolean; era?: Hist
   }
   const next = snap.nextEra;
   state.currentEraIndex = next.index;
+  state.eraUnlockedAtTime = state.time;
   state.highestDateUtcMs = Math.max(state.highestDateUtcMs ?? EPOCH_UTC_MS, next.releaseUtcMs);
   if (!Array.isArray(state.unlockedHistoryMilestones)) {
     state.unlockedHistoryMilestones = [];

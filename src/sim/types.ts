@@ -245,6 +245,7 @@ export interface GameState {
   loanInterestTimer: number;
   unlockedHistoryMilestones: string[];
   currentEraIndex: number;
+  eraUnlockedAtTime?: number;
   highestDateUtcMs: number;
   platesStorageLevel?: number;
   partsStorageLevel?: number;

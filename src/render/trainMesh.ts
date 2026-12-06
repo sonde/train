@@ -100,6 +100,115 @@ export class TrainRenderer {
     return { wheel: wg };
   }
 
+  private addBrassHeadlamp(parent: THREE.Group, y: number, z: number, scale = 1): void {
+    const hg = new THREE.Group();
+    hg.position.set(0, y, z);
+    hg.scale.setScalar(scale);
+    const ironMat = new THREE.MeshStandardMaterial({ color: '#2b3036', roughness: 0.52, metalness: 0.5 });
+    const brassMat = new THREE.MeshStandardMaterial({ color: '#e5b852', metalness: 0.85, roughness: 0.22 });
+    const lensMat = new THREE.MeshStandardMaterial({
+      color: '#fff4c4',
+      emissive: '#ffd56a',
+      emissiveIntensity: 1.25,
+      roughness: 0.15,
+    });
+    const bracket = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.012, 0.028), ironMat);
+    bracket.position.set(0, -0.012, 0);
+    const casing = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.034, 0.032), brassMat);
+    const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 0.015, 0.014, 10), brassMat);
+    cap.position.set(0, 0.022, 0);
+    const bezel = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.013, 0.008, 12), brassMat);
+    bezel.rotation.x = Math.PI / 2;
+    bezel.position.set(0, 0, 0.017);
+    const lens = new THREE.Mesh(new THREE.CylinderGeometry(0.0105, 0.0105, 0.006, 12), lensMat);
+    lens.rotation.x = Math.PI / 2;
+    lens.position.set(0, 0, 0.019);
+    hg.add(bracket, casing, cap, bezel, lens);
+    parent.add(hg);
+  }
+
+  private addBufferBeamDetails(parent: THREE.Group, y: number, z: number, spacing = 0.056, forwardDir = 1): void {
+    const ironMat = new THREE.MeshStandardMaterial({ color: '#2b3036', roughness: 0.45, metalness: 0.6 });
+    const steelMat = new THREE.MeshStandardMaterial({ color: '#cfd8e0', metalness: 0.85, roughness: 0.22 });
+    for (const bx of [-spacing, spacing]) {
+      const sleeve = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.011, 0.022, 8), ironMat);
+      sleeve.rotation.x = Math.PI / 2;
+      sleeve.position.set(bx, y, z + forwardDir * 0.012);
+      const disc = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.006, 10), steelMat);
+      disc.rotation.x = Math.PI / 2;
+      disc.position.set(bx, y, z + forwardDir * 0.024);
+      parent.add(sleeve, disc);
+    }
+    const hook = new THREE.Mesh(new THREE.TorusGeometry(0.01, 0.0032, 6, 10), ironMat);
+    hook.position.set(0, y - 0.004, z + forwardDir * 0.018);
+    parent.add(hook);
+  }
+
+  private addBoilerHandrails(parent: THREE.Group, radius: number, y: number, zStart: number, zEnd: number): void {
+    const brassMat = new THREE.MeshStandardMaterial({ color: '#e5b852', metalness: 0.85, roughness: 0.22 });
+    const copperMat = new THREE.MeshStandardMaterial({ color: '#cf7d46', metalness: 0.78, roughness: 0.26 });
+    const length = Math.abs(zEnd - zStart);
+    const midZ = (zStart + zEnd) * 0.5;
+    for (const side of [-1, 1]) {
+      const rail = new THREE.Mesh(new THREE.CylinderGeometry(0.0032, 0.0032, length, 6), brassMat);
+      rail.rotation.x = Math.PI / 2;
+      rail.position.set(side * (radius + 0.011), y + 0.018, midZ);
+      parent.add(rail);
+      for (const sz of [zStart + 0.02, midZ, zEnd - 0.02]) {
+        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.0028, 0.0028, 0.014, 6), brassMat);
+        post.rotation.z = Math.PI / 2;
+        post.position.set(side * (radius + 0.005), y + 0.018, sz);
+        parent.add(post);
+      }
+      const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.0038, 0.0038, length * 0.85, 6), copperMat);
+      pipe.rotation.x = Math.PI / 2;
+      pipe.position.set(side * (radius + 0.006), y - 0.036, midZ - 0.01);
+      parent.add(pipe);
+    }
+  }
+
+  private addSmokeboxDoor(parent: THREE.Group, radius: number, y: number, z: number): void {
+    const doorMat = new THREE.MeshStandardMaterial({ color: '#272b30', roughness: 0.45, metalness: 0.52 });
+    const brassMat = new THREE.MeshStandardMaterial({ color: '#e5b852', metalness: 0.85, roughness: 0.22 });
+    const door = new THREE.Mesh(new THREE.CylinderGeometry(radius * 0.76, radius * 0.82, 0.014, 16), doorMat);
+    door.rotation.x = Math.PI / 2;
+    door.position.set(0, y, z + 0.005);
+    const dartRing = new THREE.Mesh(new THREE.TorusGeometry(0.012, 0.0028, 6, 12), brassMat);
+    dartRing.position.set(0, y, z + 0.013);
+    const dartBar = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.005, 0.006), brassMat);
+    dartBar.rotation.z = 0.45;
+    dartBar.position.set(0, y, z + 0.014);
+    for (const hy of [-0.022, 0.022]) {
+      const hinge = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.006, 0.006), doorMat);
+      hinge.position.set(-0.024, y + hy, z + 0.012);
+      parent.add(hinge);
+    }
+    parent.add(door, dartRing, dartBar);
+  }
+
+  private addCoalMound(parent: THREE.Group, x: number, y: number, z: number, w: number, h: number, l: number): void {
+    const coalMat = new THREE.MeshStandardMaterial({ color: '#1d2024', roughness: 0.92, metalness: 0.12 });
+    const sheenCoalMat = new THREE.MeshStandardMaterial({ color: '#2a2e34', roughness: 0.78, metalness: 0.22 });
+    const base = new THREE.Mesh(new THREE.BoxGeometry(w, h * 0.55, l), coalMat);
+    base.position.set(x, y, z);
+    parent.add(base);
+    const offsets: Array<[number, number, number, number]> = [
+      [-w * 0.24, h * 0.26, -l * 0.22, w * 0.24],
+      [w * 0.22, h * 0.24, -l * 0.18, w * 0.22],
+      [0, h * 0.42, 0, w * 0.28],
+      [-w * 0.18, h * 0.28, l * 0.22, w * 0.23],
+      [w * 0.24, h * 0.25, l * 0.2, w * 0.21],
+      [0, h * 0.22, -l * 0.34, w * 0.2],
+    ];
+    offsets.forEach(([ox, oy, oz, r], idx) => {
+      const lump = new THREE.Mesh(new THREE.DodecahedronGeometry(r, 0), idx % 2 === 0 ? coalMat : sheenCoalMat);
+      lump.scale.set(1.15, 0.75, 1.1);
+      lump.position.set(x + ox, y + oy, z + oz);
+      lump.rotation.set(idx * 0.7, idx * 1.1, idx * 0.5);
+      parent.add(lump);
+    });
+  }
+
   private buildPenydarren3D(): {
     group3D: THREE.Group;
     wheels: THREE.Object3D[];
@@ -243,6 +352,23 @@ export class TrainRenderer {
     stand.position.set(0, 0.11, -0.145);
     g.add(stand);
 
+    // Front & rear oak beam buffers, copper feed pipe, pressure dial, and brass builder's plates
+    this.addBufferBeamDetails(g, 0.056, 0.184, 0.054, 1);
+    this.addBufferBeamDetails(g, 0.056, -0.184, 0.054, -1);
+    const feedPipe = new THREE.Mesh(new THREE.CylinderGeometry(0.0045, 0.0045, 0.22, 6), copperMat);
+    feedPipe.rotation.x = Math.PI / 2;
+    feedPipe.position.set(-0.073, 0.102, 0.02);
+    g.add(feedPipe);
+    const gauge = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.008, 12), brassMat);
+    gauge.rotation.x = Math.PI / 2;
+    gauge.position.set(0.018, 0.158, -0.142);
+    g.add(gauge);
+    for (const side of [-1, 1]) {
+      const plate = new THREE.Mesh(new THREE.BoxGeometry(0.004, 0.018, 0.068), brassMat);
+      plate.position.set(side * 0.081, 0.068, 0.015);
+      g.add(plate);
+    }
+
     // 4 spoked tramroad wheels (4ft 4in plateway pioneers)
     for (const wz of [-0.092, 0.092]) {
       const { wheel } = this.createSpokedWheelSet(wz, 0.044, '#3a3f46', '#cdd5dc', 8, true);
@@ -288,6 +414,7 @@ export class TrainRenderer {
     const frontBeam = new THREE.Mesh(new THREE.BoxGeometry(0.184, 0.034, 0.024), beamMat);
     frontBeam.position.set(0, 0.064, 0.222);
     g.add(frontBeam);
+    this.addBufferBeamDetails(g, 0.064, 0.224, 0.058, 1);
 
     // Horizontal boiler barrel
     const boiler = new THREE.Mesh(new THREE.CylinderGeometry(0.066, 0.066, 0.34, 16), boilerMat);
@@ -295,6 +422,14 @@ export class TrainRenderer {
     boiler.position.set(0, 0.145, 0.02);
     boiler.castShadow = true;
     g.add(boiler);
+    this.addSmokeboxDoor(g, 0.066, 0.145, 0.19);
+    this.addBrassHeadlamp(g, 0.215, 0.205, 0.88);
+    this.addBoilerHandrails(g, 0.066, 0.145, -0.12, 0.16);
+    for (const side of [-1, 1]) {
+      const plate = new THREE.Mesh(new THREE.BoxGeometry(0.004, 0.02, 0.085), brassMat);
+      plate.position.set(side * 0.069, 0.145, 0.0);
+      g.add(plate);
+    }
 
     for (const bz of [-0.11, -0.02, 0.07, 0.15]) {
       const band = new THREE.Mesh(new THREE.TorusGeometry(0.068, 0.0045, 6, 16), brassMat);
@@ -411,6 +546,7 @@ export class TrainRenderer {
     const frontBeam = new THREE.Mesh(new THREE.BoxGeometry(0.175, 0.032, 0.022), canaryMat);
     frontBeam.position.set(0, 0.062, 0.195);
     g.add(frontBeam);
+    this.addBufferBeamDetails(g, 0.062, 0.196, 0.054, 1);
 
     // Canary-yellow multi-tube boiler barrel
     const boiler = new THREE.Mesh(new THREE.CylinderGeometry(0.063, 0.063, 0.23, 16), canaryMat);
@@ -418,6 +554,12 @@ export class TrainRenderer {
     boiler.position.set(0, 0.145, 0.045);
     boiler.castShadow = true;
     g.add(boiler);
+    this.addBoilerHandrails(g, 0.063, 0.145, -0.05, 0.15);
+    for (const side of [-1, 1]) {
+      const nameplate = new THREE.Mesh(new THREE.BoxGeometry(0.004, 0.022, 0.09), brassMat);
+      nameplate.position.set(side * 0.066, 0.145, 0.05);
+      g.add(nameplate);
+    }
 
     for (const bz of [-0.055, 0.02, 0.095, 0.145]) {
       const band = new THREE.Mesh(new THREE.TorusGeometry(0.065, 0.0045, 6, 16), blackTrimMat);
@@ -430,6 +572,8 @@ export class TrainRenderer {
     smokebox.rotation.x = Math.PI / 2;
     smokebox.position.set(0, 0.145, 0.165);
     g.add(smokebox);
+    this.addSmokeboxDoor(g, 0.064, 0.145, 0.192);
+    this.addBrassHeadlamp(g, 0.214, 0.19, 0.85);
 
     const whiteChimney = new THREE.Mesh(new THREE.CylinderGeometry(0.021, 0.024, 0.195, 12), whiteChimMat);
     whiteChimney.position.set(0, 0.275, 0.165);
@@ -570,16 +714,11 @@ export class TrainRenderer {
     chassis.castShadow = true;
     g.add(chassis);
 
-    // Painted Victorian buffer beam + front buffers
+    // Painted Victorian buffer beam + front spring buffers & coupling hook
     const bufferBeam = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.036, 0.022), bufferBeamMat);
     bufferBeam.position.set(0, 0.062, len * 0.5 + 0.008);
     g.add(bufferBeam);
-    for (const bx of [-0.058, 0.058]) {
-      const buf = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.025, 8), brassMat);
-      buf.rotation.x = Math.PI / 2;
-      buf.position.set(bx, 0.062, len * 0.5 + 0.022);
-      g.add(buf);
-    }
+    this.addBufferBeamDetails(g, 0.062, len * 0.5 + 0.01, 0.058, 1);
 
     // Boiler
     const boilerR = isHeavy || isPacific ? 0.072 : 0.066;
@@ -588,6 +727,7 @@ export class TrainRenderer {
     boiler.position.set(0, 0.14, 0.05);
     boiler.castShadow = true;
     g.add(boiler);
+    this.addBoilerHandrails(g, boilerR, 0.14, 0.05 - len * 0.28, 0.05 + len * 0.28);
 
     // Gleaming brass boiler bands
     for (const bz of [-0.04, 0.04, 0.11]) {
@@ -596,11 +736,12 @@ export class TrainRenderer {
       g.add(band);
     }
 
-    // Smokebox + chimney (tall flared diamond stack on 1870s 4-4-0!)
+    // Smokebox + riveted door + chimney (tall flared diamond stack on 1870s 4-4-0!)
     const smokebox = new THREE.Mesh(new THREE.CylinderGeometry(boilerR + 0.003, boilerR + 0.003, 0.095, 14), smokeboxMat);
     smokebox.rotation.x = Math.PI / 2;
     smokebox.position.set(0, 0.14, len * 0.37);
     g.add(smokebox);
+    this.addSmokeboxDoor(g, boilerR + 0.002, 0.14, len * 0.37 + 0.047);
 
     const stack = new THREE.Mesh(
       new THREE.CylinderGeometry(isAmerican ? 0.038 : 0.025, 0.019, isAmerican ? 0.13 : 0.11, 10),
@@ -641,10 +782,17 @@ export class TrainRenderer {
     cabRoof.position.set(0, 0.235, -len * 0.34);
     g.add(cabRoof);
 
+    const whistle = new THREE.Mesh(new THREE.CylinderGeometry(0.005, 0.006, 0.032, 8), brassMat);
+    whistle.position.set(0.028, 0.256, -len * 0.28);
+    g.add(whistle);
+    for (const side of [-1, 1]) {
+      const builderPlate = new THREE.Mesh(new THREE.BoxGeometry(0.004, 0.022, 0.068), brassMat);
+      builderPlate.position.set(side * 0.091, 0.148, -len * 0.34);
+      g.add(builderPlate);
+    }
+
     // Front brass headlamp on all 1800s engines
-    const lamp = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.036, 0.032), fireboxMat);
-    lamp.position.set(0, 0.22, len * 0.43);
-    g.add(lamp);
+    this.addBrassHeadlamp(g, 0.228, len * 0.43, 1.0);
 
     // Tank Engine side water tanks vs Cowcatchers on Road Engines
     if (!isHeavy && !isAmerican && !isPacific) {
@@ -728,12 +876,11 @@ export class TrainRenderer {
         g.add(hoop);
       }
 
-      const coke = new THREE.Mesh(
-        new THREE.BoxGeometry(0.115, 0.04, 0.075),
-        new THREE.MeshStandardMaterial({ color: '#23272c', roughness: 0.9 })
-      );
-      coke.position.set(0, 0.13, 0.072);
-      g.add(coke);
+      this.addCoalMound(g, 0, 0.128, 0.072, 0.115, 0.038, 0.075);
+      const tap = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.006, 0.022, 8), new THREE.MeshStandardMaterial({ color: '#e5b852', metalness: 0.85, roughness: 0.22 }));
+      tap.position.set(0, 0.205, -0.025);
+      g.add(tap);
+      this.addBufferBeamDetails(g, 0.06, -0.125, 0.052, -1);
 
       for (const wz of [-0.072, 0.072]) {
         const { wheel } = this.createSpokedWheelSet(wz, 0.034, '#ebc334', '#d4dce3', 8, false);
@@ -758,12 +905,11 @@ export class TrainRenderer {
       cistern.castShadow = true;
       g.add(cistern);
 
-      const coke = new THREE.Mesh(
-        new THREE.BoxGeometry(0.125, 0.045, 0.095),
-        new THREE.MeshStandardMaterial({ color: '#202428', roughness: 0.92 })
-      );
-      coke.position.set(0, 0.095, 0.068);
-      g.add(coke);
+      this.addCoalMound(g, 0, 0.092, 0.068, 0.122, 0.04, 0.092);
+      const valve = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.02, 8), new THREE.MeshStandardMaterial({ color: '#e5b852', metalness: 0.85, roughness: 0.22 }));
+      valve.position.set(0, 0.165, -0.045);
+      g.add(valve);
+      this.addBufferBeamDetails(g, 0.06, -0.13, 0.054, -1);
 
       for (const wz of [-0.075, 0.075]) {
         const { wheel } = this.createSpokedWheelSet(wz, 0.034, '#3a3f46', '#d4dce3', 8, false);
@@ -785,12 +931,15 @@ export class TrainRenderer {
     trim.position.set(0, 0.162, 0);
     g.add(trim);
 
-    const coal = new THREE.Mesh(
-      new THREE.BoxGeometry(0.13, 0.045, 0.18),
-      new THREE.MeshStandardMaterial({ color: '#1a1c1f', roughness: 0.9 })
-    );
-    coal.position.set(0, 0.172, 0.02);
-    g.add(coal);
+    this.addCoalMound(g, 0, 0.168, 0.02, 0.13, 0.042, 0.18);
+    const rearBeam = new THREE.Mesh(new THREE.BoxGeometry(0.168, 0.028, 0.018), new THREE.MeshStandardMaterial({ color: '#b23b31', roughness: 0.6 }));
+    rearBeam.position.set(0, 0.058, -0.146);
+    g.add(rearBeam);
+    this.addBufferBeamDetails(g, 0.058, -0.148, 0.054, -1);
+    const brakeWheel = new THREE.Mesh(new THREE.TorusGeometry(0.014, 0.003, 6, 10), new THREE.MeshStandardMaterial({ color: '#2b3036', metalness: 0.6 }));
+    brakeWheel.rotation.x = Math.PI / 2;
+    brakeWheel.position.set(0.045, 0.172, 0.115);
+    g.add(brakeWheel);
 
     for (const wz of [-0.085, 0.085]) {
       const { wheel } = this.createSpokedWheelSet(wz, 0.032, tint, '#d4dce3', 8, false);

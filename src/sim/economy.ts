@@ -1,5 +1,5 @@
 import { hexDistance, hexNeighbors, oppositePort } from './hex';
-import { isLocoUnlockedByHistory } from './history';
+import { getLocoEraIndex, isLocoUnlockedByHistory } from './history';
 import {
   canAffordCost,
   getIndustrialPoolBuildings,
@@ -816,6 +816,198 @@ export function getTrainUpgradeCost(
   return null;
 }
 
+export function getLocoTradeInRate(state: GameState, locoType: LocoType, condition = 100): number {
+  const eraLag = Math.max(0, (state.currentEraIndex ?? 0) - getLocoEraIndex(locoType));
+  const eraRate = Math.max(0.2, 0.72 - eraLag * 0.12);
+  const condFactor = 0.85 + 0.15 * (Math.max(0, Math.min(100, condition)) / 100);
+  return Math.max(0.18, Math.round(eraRate * condFactor * 100) / 100);
+}
+
+export function getLocoTradeInValue(
+  state: GameState,
+  train: TrainState
+): { value: ResourceCost; rate: number; eraLag: number } {
+  const eraLag = Math.max(0, (state.currentEraIndex ?? 0) - getLocoEraIndex(train.locoType));
+  const rate = getLocoTradeInRate(state, train.locoType, train.condition ?? 100);
+  const base = LOCO_SPECS[train.locoType].cost;
+  const upgradeCash =
+    (train.boilerLevel - 1) * 18 + (train.tenderLevel - 1) * 14 + ((train.brakeLevel ?? 1) - 1) * 12;
+  const value: ResourceCost = {
+    cash: Math.floor((base.cash + upgradeCash) * rate),
+    iron: Math.floor(base.iron * rate),
+    timber: Math.floor(base.timber * rate),
+    coal: Math.floor((base.coal ?? 0) * rate),
+  };
+  return { value, rate, eraLag };
+}
+
+export interface TrainLocoUpgradeQuote {
+  ok: boolean;
+  reason?: string;
+  currentLoco: LocoType;
+  targetLoco: LocoType;
+  tradeInValue: ResourceCost;
+  tradeInRate: number;
+  eraLag: number;
+  newLocoCost: ResourceCost;
+  netCost: ResourceCost;
+  netRefund: ResourceCost;
+}
+
+export function getTrainLocoUpgradeQuote(
+  state: GameState,
+  trainId: string,
+  targetLoco: LocoType
+): TrainLocoUpgradeQuote {
+  const train = state.trains[trainId];
+  const zeroCost: ResourceCost = { cash: 0, iron: 0, timber: 0, coal: 0 };
+  if (!train) {
+    return {
+      ok: false,
+      reason: 'Train not found',
+      currentLoco: targetLoco,
+      targetLoco,
+      tradeInValue: zeroCost,
+      tradeInRate: 0,
+      eraLag: 0,
+      newLocoCost: zeroCost,
+      netCost: zeroCost,
+      netRefund: zeroCost,
+    };
+  }
+  const tradeIn = getLocoTradeInValue(state, train);
+  const newLocoCost: ResourceCost = {
+    cash: LOCO_SPECS[targetLoco].cost.cash,
+    iron: LOCO_SPECS[targetLoco].cost.iron,
+    timber: LOCO_SPECS[targetLoco].cost.timber,
+    coal: LOCO_SPECS[targetLoco].cost.coal ?? 0,
+  };
+  const netCost: ResourceCost = {
+    cash: Math.max(0, newLocoCost.cash - tradeIn.value.cash),
+    iron: Math.max(0, newLocoCost.iron - tradeIn.value.iron),
+    timber: Math.max(0, newLocoCost.timber - tradeIn.value.timber),
+    coal: Math.max(0, (newLocoCost.coal ?? 0) - (tradeIn.value.coal ?? 0)),
+  };
+  const netRefund: ResourceCost = {
+    cash: Math.max(0, tradeIn.value.cash - newLocoCost.cash),
+    iron: Math.max(0, tradeIn.value.iron - newLocoCost.iron),
+    timber: Math.max(0, tradeIn.value.timber - newLocoCost.timber),
+    coal: Math.max(0, (tradeIn.value.coal ?? 0) - (newLocoCost.coal ?? 0)),
+  };
+
+  if (train.locoType === targetLoco) {
+    return {
+      ok: false,
+      reason: 'Train already uses this locomotive',
+      currentLoco: train.locoType,
+      targetLoco,
+      tradeInValue: tradeIn.value,
+      tradeInRate: tradeIn.rate,
+      eraLag: tradeIn.eraLag,
+      newLocoCost,
+      netCost,
+      netRefund,
+    };
+  }
+  const unlock = isLocoUnlockedByHistory(state, targetLoco, getHighestTownLevel(state));
+  if (!unlock.ok) {
+    return {
+      ok: false,
+      reason: unlock.reason ?? 'Locomotive locked',
+      currentLoco: train.locoType,
+      targetLoco,
+      tradeInValue: tradeIn.value,
+      tradeInRate: tradeIn.rate,
+      eraLag: tradeIn.eraLag,
+      newLocoCost,
+      netCost,
+      netRefund,
+    };
+  }
+  return {
+    ok: true,
+    currentLoco: train.locoType,
+    targetLoco,
+    tradeInValue: tradeIn.value,
+    tradeInRate: tradeIn.rate,
+    eraLag: tradeIn.eraLag,
+    newLocoCost,
+    netCost,
+    netRefund,
+  };
+}
+
+export function upgradeTrainLocomotive(
+  state: GameState,
+  trainId: string,
+  targetLoco: LocoType
+): {
+  ok: boolean;
+  reason?: string;
+  netCost?: ResourceCost;
+  tradeInValue?: ResourceCost;
+  tradeInRate?: number;
+} {
+  const train = state.trains[trainId];
+  if (!train) return { ok: false, reason: 'Train not found' };
+  const quote = getTrainLocoUpgradeQuote(state, trainId, targetLoco);
+  if (!quote.ok) return { ok: false, reason: quote.reason };
+
+  const resGuard = checkChapter1ReserveForOptionalSpend(state, quote.netCost);
+  if (!resGuard.ok) return resGuard;
+  const afford = canAffordCost(state, quote.netCost);
+  if (!afford.ok) return afford;
+
+  spendCost(state, quote.netCost);
+  if (
+    quote.netRefund.cash > 0 ||
+    quote.netRefund.iron > 0 ||
+    quote.netRefund.timber > 0 ||
+    (quote.netRefund.coal ?? 0) > 0
+  ) {
+    refundMaterialsToRailworks(state, quote.netRefund);
+  }
+
+  const oldName = train.name;
+  const newSpec = LOCO_SPECS[targetLoco];
+  const defaultPrefixMatch = train.name.match(/^(No\.\s*\d+\s+)/);
+  if (defaultPrefixMatch) {
+    train.name = `${defaultPrefixMatch[1]}${newSpec.label}`;
+  }
+  train.locoType = targetLoco;
+  train.boilerLevel = 1;
+  train.tenderLevel = 1;
+  train.brakeLevel = 1;
+  train.maxSpeed = newSpec.baseMaxSpeed;
+  train.maxCoal = newSpec.baseCoal;
+  train.coal = newSpec.baseCoal;
+  train.maxWater = newSpec.baseWater;
+  train.water = newSpec.baseWater;
+  train.condition = 100;
+  train.trail = [];
+  if (train.status === 'stalled_coal' || train.status === 'stalled_water') {
+    train.status = train.lineId ? 'running' : 'idle';
+  }
+
+  state.events.push({
+    id: state.nextId++,
+    type: 'cash',
+    trainId: train.id,
+    text: `Upgraded ${oldName} → ${newSpec.label} (Trade-in ${Math.round(quote.tradeInRate * 100)}%)`,
+    amount: quote.netCost.cash > 0 ? -quote.netCost.cash : undefined,
+    time: state.time,
+  });
+  if (state.events.length > 40) {
+    state.events.splice(0, state.events.length - 40);
+  }
+  return {
+    ok: true,
+    netCost: quote.netCost,
+    tradeInValue: quote.tradeInValue,
+    tradeInRate: quote.tradeInRate,
+  };
+}
+
 export function upgradeTrain(
   state: GameState,
   trainId: string,
@@ -969,7 +1161,27 @@ export function replaceTrainWagon(
   return { ok: true };
 }
 
-export function getTrainDecommissionRefund(train: TrainState): ResourceCost {
+export function getTrainDecommissionRefund(train: TrainState, state?: GameState): ResourceCost {
+  if (state) {
+    const tradeIn = getLocoTradeInValue(state, train).value;
+    let wCash = 0;
+    let wIron = 0;
+    let wTimber = 0;
+    let wCoal = 0;
+    for (const w of train.wagons) {
+      const wc = WAGON_SPECS[w.type].cost;
+      wCash += Math.floor(wc.cash * 0.6);
+      wIron += Math.floor(wc.iron * 0.6);
+      wTimber += Math.floor(wc.timber * 0.6);
+      wCoal += Math.floor((wc.coal ?? 0) * 0.6);
+    }
+    return {
+      cash: tradeIn.cash + wCash,
+      iron: tradeIn.iron + wIron,
+      timber: tradeIn.timber + wTimber,
+      coal: (tradeIn.coal ?? 0) + wCoal,
+    };
+  }
   const total = computeTrainComposeCost(
     train.locoType,
     train.wagons.map((w) => w.type)
@@ -989,7 +1201,7 @@ export function decommissionTrain(
   const train = state.trains[trainId];
   if (!train) return { ok: false, reason: 'Train not found' };
   const name = train.name;
-  const refund = getTrainDecommissionRefund(train);
+  const refund = getTrainDecommissionRefund(train, state);
   refundMaterialsToRailworks(state, refund);
   delete state.trains[trainId];
   state.events.push({

@@ -4,13 +4,19 @@ import {
   buildFirstStationBeside,
   buildTrainAtDepot,
   createTrainLine,
+  getLocoTradeInRate,
+  getTrainLocoUpgradeQuote,
   isBuildingStorageFull,
   placeBuilding,
+  renameTrain,
+  upgradeTrainLocomotive,
 } from '../economy';
 import {
   EPOCH_UTC_MS,
+  ERA_UNVEILING_COOLDOWN_SEC,
   evaluateEraProgress,
   getGameDate,
+  getUnlockedLocos,
   isLocoUnlockedByHistory,
   performEraUnveiling,
 } from '../history';
@@ -171,5 +177,101 @@ describe('Progress Calendar, Grand Unveiling & Offline Catch-Up', () => {
       }
     }
     expect(sawReverse).toBe(true);
+  });
+
+  it('prevents back-to-back Grand Unveilings until Locomotion No. 1 is commissioned and pacing cooldown elapses', () => {
+    const state = createNewGame(4207);
+    const mill = state.buildings[state.railworksId]!;
+    state.cash = 4000;
+    mill.level = 2;
+    mill.storage.iron = 150;
+    mill.storage.timber = 150;
+    mill.storage.coal = 150;
+
+    const st = buildFirstStationBeside(state, mill.hexKey).building!;
+    const line = createTrainLine(state, 'Main Line');
+    line.stops.push({ buildingId: st.id, hexKey: st.hexKey, action: 'both', cargoFilter: 'any', waitMode: 'brief' });
+
+    // Build two Pen-y-darrens & overshoot cargo BEFORE unveiling Era 1
+    buildTrainAtDepot(state, st.id, 'penydarren_1804', ['hopper'], line.id);
+    buildTrainAtDepot(state, st.id, 'penydarren_1804', ['hopper'], line.id);
+    placeBuilding(state, 'coal_mine', '4,-2');
+    placeBuilding(state, 'iron_mine', '-3,-2');
+    state.stats.totalDeliveredAll = 75;
+    state.time = 100;
+
+    expect(evaluateEraProgress(state).readyForUnveiling).toBe(true);
+    expect(performEraUnveiling(state).ok).toBe(true);
+    expect(state.currentEraIndex).toBe(1);
+    expect(getUnlockedLocos(state)).toEqual(['penydarren_1804', 'locomotion_1825']);
+
+    // Era 2 (1829 Rocket) MUST NOT be immediately ready back-to-back
+    expect(evaluateEraProgress(state).readyForUnveiling).toBe(false);
+
+    // Even after building Locomotion No. 1 immediately, cooldown keeps unveiling paced
+    buildTrainAtDepot(state, st.id, 'locomotion_1825', ['hopper'], line.id);
+    expect(evaluateEraProgress(state).readyForUnveiling).toBe(false);
+
+    // Once pacing cooldown elapses, Era 2 (1829 Rocket) becomes ready
+    state.time += ERA_UNVEILING_COOLDOWN_SEC + 1;
+    const ready2 = evaluateEraProgress(state);
+    expect(ready2.readyForUnveiling).toBe(true);
+    expect(performEraUnveiling(state).ok).toBe(true);
+    expect(state.currentEraIndex).toBe(2);
+    expect(getUnlockedLocos(state)).toEqual(['penydarren_1804', 'locomotion_1825', 'rocket_1829']);
+  });
+
+  it('depreciates old locomotive trade-in value across stages and upgrades by paying only the difference', () => {
+    const state = createNewGame(4207);
+    const mill = state.buildings[state.railworksId]!;
+    state.cash = 3000;
+    mill.storage.iron = 150;
+    mill.storage.timber = 150;
+    mill.storage.coal = 150;
+
+    expect(getLocoTradeInRate(state, 'penydarren_1804', 100)).toBe(0.72);
+    state.currentEraIndex = 1;
+    expect(getLocoTradeInRate(state, 'penydarren_1804', 100)).toBe(0.6);
+    state.currentEraIndex = 2;
+    expect(getLocoTradeInRate(state, 'penydarren_1804', 100)).toBe(0.48);
+    state.currentEraIndex = 5;
+    expect(getLocoTradeInRate(state, 'penydarren_1804', 100)).toBe(0.2);
+
+    // Set up a running Pen-y-darren in Era 1 and trade it in for Locomotion No. 1
+    state.currentEraIndex = 1;
+    const st = buildFirstStationBeside(state, mill.hexKey).building!;
+    const line = createTrainLine(state, 'Trade-In Line');
+    line.stops.push({ buildingId: st.id, hexKey: st.hexKey, action: 'both', cargoFilter: 'any', waitMode: 'brief' });
+
+    const train = buildTrainAtDepot(state, st.id, 'penydarren_1804', ['hopper', 'flatbed'], line.id).train!;
+    train.wagons[0].cargo = 'coal';
+    train.wagons[0].amount = 6;
+    train.condition = 80;
+    const cashBefore = state.cash;
+    const ironBefore = mill.storage.iron;
+
+    const quote = getTrainLocoUpgradeQuote(state, train.id, 'locomotion_1825');
+    expect(quote.ok).toBe(true);
+    expect(quote.netCost.cash).toBeLessThan(LOCO_SPECS.locomotion_1825.cost.cash);
+
+    const upRes = upgradeTrainLocomotive(state, train.id, 'locomotion_1825');
+    expect(upRes.ok).toBe(true);
+    expect(train.locoType).toBe('locomotion_1825');
+    expect(train.maxSpeed).toBe(LOCO_SPECS.locomotion_1825.baseMaxSpeed);
+    expect(train.condition).toBe(100);
+    expect(train.lineId).toBe(line.id);
+    expect(train.wagons.length).toBe(2);
+    expect(train.wagons[0].cargo).toBe('coal');
+    expect(train.wagons[0].amount).toBe(6);
+    expect(train.name).toContain('Locomotion No. 1');
+    expect(state.cash).toBe(cashBefore - quote.netCost.cash);
+    expect(mill.storage.iron).toBe(ironBefore - quote.netCost.iron);
+
+    // Custom player train names are preserved on upgrade
+    state.currentEraIndex = 2;
+    renameTrain(state, train.id, 'Old Faithful');
+    expect(upgradeTrainLocomotive(state, train.id, 'rocket_1829').ok).toBe(true);
+    expect(train.name).toBe('Old Faithful');
+    expect(train.locoType).toBe('rocket_1829');
   });
 });
