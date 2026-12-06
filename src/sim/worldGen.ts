@@ -432,6 +432,7 @@ export function createNewGame(seed = 4207): GameState {
     unlockedHistoryMilestones: ['era_1804'],
     currentEraIndex: 0,
     highestDateUtcMs: Date.UTC(1804, 1, 21),
+    yardWagons: [],
     introCompleted: false,
     lastSavedAtMs: 0,
     nextId,

@@ -61,6 +61,16 @@ export function migrateGameState(state: GameState): GameState {
   if (typeof state.lastSavedAtMs !== 'number') {
     state.lastSavedAtMs = 0;
   }
+  if (!Array.isArray(state.yardWagons)) {
+    state.yardWagons = [];
+  }
+  if (state.trains) {
+    for (const train of Object.values(state.trains)) {
+      if (typeof train.parkedInYard !== 'boolean') {
+        train.parkedInYard = false;
+      }
+    }
+  }
   return state;
 }
 

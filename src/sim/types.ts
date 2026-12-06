@@ -116,7 +116,8 @@ export type TrainStatus =
   | 'stalled_coal'
   | 'stalled_water'
   | 'no_route'
-  | 'idle';
+  | 'idle'
+  | 'parked';
 
 export interface TrainState {
   id: string;
@@ -148,6 +149,8 @@ export interface TrainState {
   condition?: number;
   polished?: boolean;
   brakeLevel?: 1 | 2;
+  parkedInYard?: boolean;
+  yardBuildingId?: string;
 }
 
 export interface Milestone {
@@ -237,6 +240,7 @@ export interface GameState {
   highestDateUtcMs: number;
   platesStorageLevel?: number;
   partsStorageLevel?: number;
+  yardWagons?: WagonType[];
   introCompleted: boolean;
   lastSavedAtMs: number;
   nextId: number;
@@ -503,11 +507,11 @@ export const BUILDING_SPECS: Record<
     description: 'Refuels passing engines with Water. Refill highland towers with Water Tankers!',
   },
   depot: {
-    label: 'Engine Depot',
+    label: 'Engine Yard & Stalls',
     cost: { cash: 140, iron: 8, timber: 8 },
     trackMounted: true,
     baseCapacity: 100,
-    description: 'Builds & spawns new trains, performs upgrades, and receives towed engines.',
+    description: 'Parks idle locomotives & spare wagons off the mainline, expands Stall capacity (upgradeable to Roundhouse), and launches Workshop builds.',
   },
   storage_yard: {
     label: 'Storage Yard',

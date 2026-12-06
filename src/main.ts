@@ -36,7 +36,7 @@ import {
   upgradeTrackToSteel,
 } from './sim/trackBuilder';
 import { getTrainCarTransforms } from './sim/trains';
-import { BUILDING_SPECS, Building, BuildingType, GameState, LocoType, RAIL_COSTS, STEEL_UPGRADE_COST } from './sim/types';
+import { BUILDING_SPECS, Building, BuildingType, CargoType, GameState, LocoType, RAIL_COSTS, STEEL_UPGRADE_COST, WAGON_SPECS } from './sim/types';
 import { UndoStack } from './sim/undo';
 import { createNewGame } from './sim/worldGen';
 import './style.css';
@@ -185,7 +185,7 @@ function startTrainRollout(trainId: string): void {
     }
   );
   sceneMgr.cameraCtrl.startShowcase(camPose.targetX, camPose.targetY, camPose.targetZ, camPose.yaw);
-  if (hud.activeDrawer === 'fleet' || hud.activeDrawer === 'lines') {
+  if (hud.activeDrawer === 'fleet' || hud.activeDrawer === 'workshop' || hud.activeDrawer === 'lines') {
     hud.toggleDrawer('none');
   }
 }
@@ -392,7 +392,7 @@ const hud = new GameHud(hudRoot, state, {
   onCloseUpTrain: (trainId) => {
     rolloutShowcase.stop();
     hud.showRolloutBanner(null);
-    if (hud.activeDrawer === 'fleet' || hud.activeDrawer === 'lines') {
+    if (hud.activeDrawer === 'fleet' || hud.activeDrawer === 'workshop' || hud.activeDrawer === 'lines') {
       hud.toggleDrawer('none');
     }
     sceneMgr.cameraCtrl.followTrainCloseUp(trainId);
@@ -696,9 +696,24 @@ function handleAddStopToLine(bldId: string): void {
     label: `Add stop ${res.stopBuilding.name} to ${line.name}`,
     prevLinesJson,
   });
+  // When defining a line from a specific train, align open/auto filters with what that train's wagons can haul
+  if (hud.definingLineForTrainId) {
+    const defTrain = state.trains[hud.definingLineForTrainId];
+    const addedStop = line.stops[line.stops.length - 1];
+    if (defTrain && addedStop && defTrain.wagons.length > 0) {
+      const allowed = new Set<CargoType>();
+      for (const w of defTrain.wagons) {
+        for (const c of WAGON_SPECS[w.type].allowedCargo) allowed.add(c);
+      }
+      if (addedStop.cargoFilter !== 'any' && !allowed.has(addedStop.cargoFilter)) {
+        addedStop.cargoFilter = 'any';
+      }
+    }
+  }
   sound.playRailClack();
   hud.pushToast(`Added ${res.stopBuilding.name} (${res.action} ${res.cargoFilter}) to ${line.name}`);
   hud.renderDrawer();
+  hud.renderLineDefineBanner();
 }
 
 canvas.addEventListener('pointermove', (e) => {
@@ -955,7 +970,7 @@ window.addEventListener('pointerup', (e) => {
       const hitHex = selectClickHexKey;
       const tile = state.tiles[hitHex];
       const trainAtHex = Object.values(state.trains).find(
-        (t) => t.lastHexKey === hitHex || t.trail.some((tr) => tr.hexKey === hitHex)
+        (t) => !t.parkedInYard && (t.lastHexKey === hitHex || t.trail.some((tr) => tr.hexKey === hitHex))
       );
       if (trainAtHex && (!tile?.buildingId || selectClickShift)) {
         hud.selectTrain(trainAtHex.id);
@@ -989,6 +1004,7 @@ window.addEventListener('keydown', (e) => {
     hud.renderDock();
   } else if (e.key.toLowerCase() === 'l') hud.toggleDrawer('lines');
   else if (e.key.toLowerCase() === 't') hud.toggleDrawer('fleet');
+  else if (e.key.toLowerCase() === 'w') hud.toggleDrawer('workshop');
   else if (e.key.toLowerCase() === 'b') hud.toggleDrawer('bank');
   else if (e.key.toLowerCase() === 'c') {
     if (hud.activeCityTownId) {
@@ -1030,6 +1046,8 @@ window.addEventListener('keydown', (e) => {
     }
     cancelTrackDrag();
     hud.addingStopToLineId = null;
+    hud.definingLineForTrainId = null;
+    hud.renderLineDefineBanner();
     hud.setTool('select');
   }
 });

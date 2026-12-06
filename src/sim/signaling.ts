@@ -134,6 +134,7 @@ export function computeBlockOccupancy(state: GameState, index: SignalIndex): Blo
   const blockTrains = new Map<string, Array<{ trainId: string; dir: number; idx: number; progress: number }>>();
 
   for (const train of Object.values(state.trains)) {
+    if (train.parkedInYard) continue;
     const bId = index.hexToBlock.get(train.lastHexKey);
     const headBlock = bId ? index.blocks.get(bId) : undefined;
     if (bId && headBlock) {

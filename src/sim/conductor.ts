@@ -211,7 +211,7 @@ export function evaluateConductorCue(state: GameState): ConductorCue {
   const buildings = Object.values(state.buildings);
 
   // Priority 1: Stalled train (NO COAL / NO WATER)
-  const stalled = trains.find((t) => t.status === 'stalled_coal' || t.status === 'stalled_water');
+  const stalled = trains.find((t) => !t.parkedInYard && (t.status === 'stalled_coal' || t.status === 'stalled_water'));
   if (stalled) {
     const outOfCoal = stalled.status === 'stalled_coal';
     return {
@@ -234,7 +234,7 @@ export function evaluateConductorCue(state: GameState): ConductorCue {
 
   // Priority 2: Disconnected line with an assigned train
   for (const line of lines) {
-    const hasTrain = trains.some((t) => t.lineId === line.id);
+    const hasTrain = trains.some((t) => !t.parkedInYard && t.lineId === line.id);
     if (!hasTrain) continue;
     const diag = diagnoseLineConnectivity(state, line);
     if (!diag.ok) {
@@ -258,7 +258,7 @@ export function evaluateConductorCue(state: GameState): ConductorCue {
 
   // Priority 2.5: Clogged / un-unloadable cargo or single-hopper mine starvation on an active line
   for (const line of lines) {
-    const hasTrain = trains.some((t) => t.lineId === line.id);
+    const hasTrain = trains.some((t) => !t.parkedInYard && t.lineId === line.id);
     if (!hasTrain) continue;
     const flow = diagnoseLineCargoFlow(state, line);
     if (!flow.ok) {

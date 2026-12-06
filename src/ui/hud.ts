@@ -8,6 +8,11 @@ import {
   getTrainBuildAdvice,
 } from '../sim/advisor';
 import {
+  ConsistConfig,
+  compareConsists,
+  evaluateConsistPerformance,
+} from '../sim/consistEval';
+import {
   BANK_INTEREST_INTERVAL,
   BANK_INTEREST_RATE,
   DIRECT_SUPPLY_PRICES,
@@ -24,15 +29,19 @@ import {
   addWagonToTrain,
   buildTrainAtDepot,
   buyAndBuildTrainWithCash,
+  buyAndManufactureLocomotiveToYardWithCash,
+  buyAndManufactureWagonToYardWithCash,
   buyDirectSupplyCargo,
   buyMarketGoods,
   buyMissingResourcesWithCash,
   canBuildTrain,
   canPlaceBuilding,
   computeTrainComposeCost,
+  coupleWagonFromYard,
   createTrainLine,
   decommissionTrain,
   diagnoseWorkshopProduction,
+  dispatchTrainFromYard,
   findAdjacentTrackForStop,
   findBestNewStationHexBeside,
   getAdjacentBuildings,
@@ -52,24 +61,32 @@ import {
   getTrainDecommissionRefund,
   getTrainRepairCost,
   getTrainUpgradeCost,
+  getYardCapacity,
   isAdjacentToWater,
   isBankMarketUnlocked,
+  manufactureLocomotiveToYard,
+  manufactureWagonToYard,
   moveLineStop,
   optimizeLineStopOrder,
+  parkTrainInYard,
   polishTrain,
   removeWagonFromTrain,
   renameTrain,
+  reorderTrainWagon,
   repayBankLoan,
   repairTrain,
   replaceTrainWagon,
+  scrapYardWagon,
   sellDirectSupplyCargo,
   sellSurplusStockForCash,
   setTrainLivery,
   takeBankLoan,
+  uncoupleWagonToYard,
   upgradeBuilding,
   upgradeStockStorage,
   upgradeTrain,
 } from '../sim/economy';
+import { renderConsistStripSvg, renderLocoSvg, renderWagonSvg } from './trainVisualSvg';
 import { ConductorCue, ConductorMood, evaluateConductorCue } from '../sim/conductor';
 import { GuideStep } from '../sim/guide';
 import { evaluateEraProgress, getGameDate, isLocoUnlockedByHistory } from '../sim/history';
@@ -113,7 +130,7 @@ import {
 import { UndoAction } from '../sim/undo';
 
 export type ToolMode = 'select' | 'track' | 'steel' | 'demolish' | 'build';
-export type DrawerMode = 'none' | 'lines' | 'fleet' | 'bank';
+export type DrawerMode = 'none' | 'lines' | 'fleet' | 'workshop' | 'bank';
 
 export interface HudCallbacks {
   onZoomChange: (zoomT: number) => void;
@@ -174,6 +191,7 @@ export class GameHud {
   public selectedTrainId: string | null = null;
   public blockedBuildType: BuildingType | null = null;
   public addingStopToLineId: string | null = null;
+  public definingLineForTrainId: string | null = null;
   public activeCityTownId: string | null = null;
   private showHint = true;
   private showMapPointer = true;
@@ -183,7 +201,13 @@ export class GameHud {
   private confirmDecommissionTrainId: string | null = null;
   private lastSelectedTrainStalled: boolean | null = null;
   private dragStopInfo: { lineId: string; fromIndex: number } | null = null;
-  private fleetTab: 'build' | 'active' = 'build';
+  private workshopTab: 'stock' | 'quick' | 'overhaul' = 'stock';
+  private composerTrainId: string | null = null;
+  private overhaulTrainId: string | null = null;
+  private compareOpen = false;
+  private compareLoco: LocoType = 'rocket_1829';
+  private compareWagons: WagonType[] = ['hopper', 'hopper', 'flatbed'];
+  private compareLineId = '';
   private lastDrawerLiveSig = '';
 
   // Train composer state
@@ -201,6 +225,7 @@ export class GameHud {
   private inspectorEl: HTMLElement;
   private tooltipEl: HTMLElement;
   private rolloutBannerEl: HTMLElement;
+  private lineDefineBannerEl: HTMLElement;
   private modalOverlayEl: HTMLElement;
   private toastStackEl: HTMLElement;
 
@@ -242,6 +267,10 @@ export class GameHud {
     this.rolloutBannerEl.className = 'rollout-banner panel hud-interactive';
     this.rolloutBannerEl.style.display = 'none';
 
+    this.lineDefineBannerEl = document.createElement('div');
+    this.lineDefineBannerEl.className = 'line-define-banner panel hud-interactive';
+    this.lineDefineBannerEl.style.display = 'none';
+
     this.modalOverlayEl = document.createElement('div');
     this.modalOverlayEl.className = 'broadsheet-overlay hud-interactive';
     this.modalOverlayEl.style.display = 'none';
@@ -257,6 +286,7 @@ export class GameHud {
       this.inspectorEl,
       this.dockEl,
       this.rolloutBannerEl,
+      this.lineDefineBannerEl,
       this.modalOverlayEl,
       this.tooltipEl,
       this.toastStackEl
@@ -431,7 +461,10 @@ export class GameHud {
     this.composeLineId = Object.keys(state.lines)[0] ?? '';
     this.selectedHexKey = null;
     this.selectedTrainId = null;
+    this.composerTrainId = null;
+    this.overhaulTrainId = null;
     this.addingStopToLineId = null;
+    this.definingLineForTrainId = null;
     this.activeCityTownId = null;
     this.lastSeenEventId = 0;
     this.renderAll(0.20, false);
@@ -487,7 +520,11 @@ export class GameHud {
   setTool(tool: ToolMode, buildType?: BuildingType): void {
     this.activeTool = tool;
     if (buildType) this.activeBuildType = buildType;
-    if (tool !== 'select') this.addingStopToLineId = null;
+    if (tool !== 'select') {
+      this.addingStopToLineId = null;
+      this.definingLineForTrainId = null;
+      this.renderLineDefineBanner();
+    }
     this.tooltipEl.style.display = 'none';
     this.renderDock();
     this.cb.onToolChanged();
@@ -495,7 +532,9 @@ export class GameHud {
 
   toggleDrawer(mode: DrawerMode): void {
     this.activeDrawer = this.activeDrawer === mode ? 'none' : mode;
-    if (this.activeDrawer !== 'lines') this.addingStopToLineId = null;
+    if (this.activeDrawer !== 'lines' && !this.definingLineForTrainId) {
+      this.addingStopToLineId = null;
+    }
     this.renderHint();
     this.renderDrawer();
     this.renderDock();
@@ -656,12 +695,22 @@ export class GameHud {
     this.renderDock();
     this.renderDrawer();
     this.renderInspector();
+    this.renderLineDefineBanner();
   }
 
   tickLiveStats(zoomT: number, muted: boolean): void {
     this.renderTopBar(zoomT, muted);
     this.renderHint();
-    if ((this.activeDrawer === 'bank' || this.activeDrawer === 'fleet' || this.activeDrawer === 'lines') && !this.dragStopInfo) {
+    if (this.definingLineForTrainId) {
+      this.renderLineDefineBanner();
+    }
+    if (
+      (this.activeDrawer === 'bank' ||
+        this.activeDrawer === 'fleet' ||
+        this.activeDrawer === 'workshop' ||
+        this.activeDrawer === 'lines') &&
+      !this.dragStopInfo
+    ) {
       const activeEl = document.activeElement;
       const editingInsideDrawer = Boolean(
         activeEl &&
@@ -676,7 +725,15 @@ export class GameHud {
                 .map((t) => `${t.id}:${t.wagons.map((w) => `${w.cargo ?? ''}${Math.floor(w.amount)}`).join(',')}`)
                 .join(';')
             : '';
-        const sig = `${this.activeDrawer}:${this.fleetTab}:${Math.floor(this.state.cash)}:${Math.floor(st.iron)}:${Math.floor(st.timber)}:${Math.floor(st.coal)}:${Math.floor(st.ingots)}:${Math.floor(st.plates)}:${Math.floor(st.parts)}:${this.state.platesStorageLevel ?? 1}:${this.state.partsStorageLevel ?? 1}:${Object.keys(this.state.trains).length}:${this.state.currentEraIndex ?? 0}:${wagonSig}`;
+        const fleetSig =
+          this.activeDrawer === 'fleet' || this.activeDrawer === 'workshop'
+            ? `${this.workshopTab}:${this.composerTrainId ?? ''}:${this.compareOpen ? 1 : 0}:${(this.state.yardWagons ?? []).join(',')}:${Object.values(
+                this.state.trains
+              )
+                .map((t) => `${t.id}:${t.parkedInYard ? 1 : 0}:${t.wagons.length}:${t.lineId ?? ''}`)
+                .join(',')}`
+            : '';
+        const sig = `${this.activeDrawer}:${fleetSig}:${Math.floor(this.state.cash)}:${Math.floor(st.iron)}:${Math.floor(st.timber)}:${Math.floor(st.coal)}:${Math.floor(st.ingots)}:${Math.floor(st.plates)}:${Math.floor(st.parts)}:${this.state.platesStorageLevel ?? 1}:${this.state.partsStorageLevel ?? 1}:${Object.keys(this.state.trains).length}:${this.state.currentEraIndex ?? 0}:${wagonSig}`;
         if (sig !== this.lastDrawerLiveSig) {
           this.lastDrawerLiveSig = sig;
           this.renderDrawer();
@@ -712,6 +769,7 @@ export class GameHud {
   }
 
   private formatTrainStatus(status: string, speed: number): string {
+    if (status === 'parked') return 'Parked in Engine Stall';
     if (status === 'no_route') return 'No Track Route (check Lines)';
     if (status === 'stalled_coal') return 'STALLED: Out of Coal';
     if (status === 'stalled_water') return 'STALLED: Out of Water';
@@ -960,14 +1018,16 @@ export class GameHud {
     }
     if (step.actionKind === 'fleet_flatbed') {
       this.composeWagons = ['hopper', 'flatbed'];
-      this.activeDrawer = 'fleet';
+      this.workshopTab = 'quick';
+      this.activeDrawer = 'workshop';
       this.renderHint();
       this.renderDrawer();
       this.renderDock();
       return;
     }
     if (step.actionKind === 'fleet') {
-      this.activeDrawer = 'fleet';
+      this.workshopTab = 'quick';
+      this.activeDrawer = Object.keys(this.state.trains).length > 0 ? 'fleet' : 'workshop';
       this.renderHint();
       this.renderDrawer();
       this.renderDock();
@@ -1130,7 +1190,8 @@ export class GameHud {
       return;
     }
     if (cue.actionKind === 'fleet') {
-      this.activeDrawer = 'fleet';
+      this.workshopTab = 'quick';
+      this.activeDrawer = Object.keys(this.state.trains).length > 0 ? 'fleet' : 'workshop';
       this.renderHint();
       this.renderDrawer();
       this.renderDock();
@@ -1441,7 +1502,8 @@ export class GameHud {
     this.cityViewEl.querySelector('#cv-buy-train')?.addEventListener('click', () => {
       if (adjStop) this.composeDepotId = adjStop.id;
       this.composeWagons = ['hopper', 'flatbed'];
-      this.activeDrawer = 'fleet';
+      this.workshopTab = 'quick';
+      this.activeDrawer = 'workshop';
       this.renderHint();
       this.renderDrawer();
       this.renderDock();
@@ -1494,6 +1556,10 @@ export class GameHud {
            <button class="btn ${this.trackDrawMode === 'follow' ? 'active' : ''}" id="btn-track-mode" title="Toggle Auto (avoids buildings & resources) vs Follow Mouse (draw hex-by-hex, pull back to erase) (M)">Mode: ${this.trackDrawMode === 'auto' ? 'Auto' : 'Follow Mouse'} (M)</button>`
         : '';
 
+    const trainCount = Object.keys(this.state.trains).length;
+    const spareCount = (this.state.yardWagons ?? []).length;
+    const trainBtnBadge = trainCount > 0 || spareCount > 0 ? ` (${trainCount})` : '';
+
     this.dockEl.innerHTML = `
       ${buildSub}
       <div class="panel main-dock hud-interactive">
@@ -1505,7 +1571,8 @@ export class GameHud {
         <button class="btn ${this.activeTool === 'build' ? 'active' : ''}" data-tool="build">Build (5)</button>
         <span style="width:1px;height:20px;background:var(--border-subtle);margin:0 2px;"></span>
         <button class="btn ${this.activeDrawer === 'lines' ? 'active' : ''}" id="btn-drawer-lines">Lines (L)</button>
-        <button class="btn ${this.activeDrawer === 'fleet' ? 'active' : ''}" id="btn-drawer-fleet">Trains &amp; Workshop (T)</button>
+        <button class="btn ${this.activeDrawer === 'fleet' ? 'active' : ''}" id="btn-drawer-fleet">🚂 Trains${trainBtnBadge} (T)</button>
+        <button class="btn ${this.activeDrawer === 'workshop' ? 'active' : ''}" id="btn-drawer-workshop">🏭 Workshop (W)</button>
         <button class="btn ${this.activeDrawer === 'bank' ? 'active' : ''}" id="btn-drawer-bank">${bankUnlocked ? 'Bank & Market (B)' : 'Supply Market (B)'}</button>
       </div>
     `;
@@ -1542,20 +1609,25 @@ export class GameHud {
     });
     this.dockEl.querySelector('#btn-drawer-lines')!.addEventListener('click', () => this.toggleDrawer('lines'));
     this.dockEl.querySelector('#btn-drawer-fleet')!.addEventListener('click', () => this.toggleDrawer('fleet'));
+    this.dockEl.querySelector('#btn-drawer-workshop')!.addEventListener('click', () => this.toggleDrawer('workshop'));
     this.dockEl.querySelector('#btn-drawer-bank')?.addEventListener('click', () => this.toggleDrawer('bank'));
   }
 
   renderDrawer(): void {
     if (this.activeDrawer === 'none') {
       this.drawerEl.style.display = 'none';
+      this.drawerEl.classList.remove('side-drawer-wide');
       return;
     }
     this.drawerEl.style.display = 'block';
+    this.drawerEl.classList.toggle('side-drawer-wide', this.activeDrawer === 'fleet');
 
     if (this.activeDrawer === 'lines') {
       this.renderLinesDrawer();
     } else if (this.activeDrawer === 'bank') {
       this.renderBankDrawer();
+    } else if (this.activeDrawer === 'workshop') {
+      this.renderWorkshopDrawer();
     } else {
       this.renderFleetDrawer();
     }
@@ -1665,7 +1737,8 @@ export class GameHud {
       this.renderDrawer();
       this.renderDock();
     } else if (sc.kind === 'open_fleet') {
-      this.activeDrawer = 'fleet';
+      this.workshopTab = 'quick';
+      this.activeDrawer = Object.keys(this.state.trains).length > 0 ? 'fleet' : 'workshop';
       this.renderHint();
       this.renderDrawer();
       this.renderDock();
@@ -2073,11 +2146,143 @@ export class GameHud {
       else if (hasWater) this.composeWagons = ['tanker', 'tanker'];
       else this.composeWagons = ['hopper', 'hopper'];
     }
-    this.fleetTab = 'build';
-    this.activeDrawer = 'fleet';
+    const availableTrain = Object.values(this.state.trains).find((t) => !t.lineId || t.parkedInYard);
+    if (availableTrain) {
+      this.composerTrainId = availableTrain.id;
+      this.activeDrawer = 'fleet';
+    } else {
+      this.workshopTab = 'quick';
+      this.activeDrawer = 'workshop';
+    }
     this.renderHint();
     this.renderDrawer();
     this.renderDock();
+  }
+
+  public startDefineLineForTrain(trainId: string): void {
+    const train = this.state.trains[trainId];
+    if (!train) return;
+    const prevLinesJson = JSON.stringify(this.state.lines);
+    const l = createTrainLine(this.state, `${train.name} Line`);
+    this.cb.onRecordUndo({ kind: 'lines_change', label: `Create ${l.name}`, prevLinesJson });
+    train.lineId = l.id;
+    train.currentStopIndex = 0;
+    train.path = [];
+    if (!train.parkedInYard) {
+      train.status = 'running';
+    }
+    this.definingLineForTrainId = train.id;
+    this.addingStopToLineId = l.id;
+    this.activeDrawer = 'none';
+    this.activeTool = 'select';
+    this.cb.onToolChanged();
+    this.renderHint();
+    this.renderDrawer();
+    this.renderDock();
+    this.renderInspector();
+    this.renderLineDefineBanner();
+    this.pushToast(`Click stations on the map to build ${l.name} for ${train.name}!`);
+  }
+
+  public renderLineDefineBanner(): void {
+    const train = this.definingLineForTrainId ? this.state.trains[this.definingLineForTrainId] : undefined;
+    const line = this.addingStopToLineId ? this.state.lines[this.addingStopToLineId] : undefined;
+    if (!train || !line || this.activeDrawer !== 'none') {
+      if (!this.definingLineForTrainId || !train || !line) {
+        this.definingLineForTrainId = null;
+      }
+      this.lineDefineBannerEl.style.display = 'none';
+      this.lineDefineBannerEl.innerHTML = '';
+      return;
+    }
+
+    const allowedSet = new Set<CargoType>();
+    for (const w of train.wagons) {
+      for (const c of WAGON_SPECS[w.type].allowedCargo) allowedSet.add(c);
+    }
+    const carriesLabel = allowedSet.size > 0 ? Array.from(allowedSet).join(', ') : 'No wagons coupled yet';
+    const perf = evaluateConsistPerformance(
+      this.state,
+      {
+        locoType: train.locoType,
+        wagons: train.wagons.map((w) => w.type),
+        boilerLevel: train.boilerLevel,
+        tenderLevel: train.tenderLevel,
+        brakeLevel: train.brakeLevel,
+        condition: train.condition,
+        polished: train.polished,
+      },
+      line.id
+    );
+    const stopsHtml =
+      line.stops.length > 0
+        ? line.stops
+            .map((st, idx) => {
+              const b = this.state.buildings[st.buildingId];
+              return `<span style="padding:2px 6px;border-radius:4px;background:rgba(110,76,33,0.14);font-size:11px;">${idx + 1}. ${b?.name ?? st.hexKey}</span>`;
+            })
+            .join(' <span class="muted">→</span> ')
+        : '<span class="muted">Click stations on the map (Start at a Source Mine/Mill, then Millbrook or a Town)…</span>';
+
+    this.lineDefineBannerEl.style.display = 'flex';
+    this.lineDefineBannerEl.innerHTML = `
+      <div class="row" style="gap:8px;flex-wrap:wrap;">
+        <div style="display:flex;align-items:center;gap:8px;">
+          <strong style="color:var(--accent-gold);font-size:13px;">✨ Defining Line: ${line.name}</strong>
+          <span class="muted">for ${train.name} · Carries: <strong>${carriesLabel}</strong></span>
+        </div>
+        <div style="font-size:11px;font-weight:700;color:${perf.incomePerMin > 0 ? 'var(--accent-green)' : 'var(--text-muted)'};">
+          ${line.stops.length >= 2 ? `Est. $${Math.round(perf.incomePerMin)}/min · ${perf.gradeSpeed.toFixed(2)} u/s grade` : 'Need 2+ stops'}
+        </div>
+      </div>
+      ${renderConsistStripSvg(train, true)}
+      <div style="display:flex;flex-wrap:wrap;align-items:center;gap:4px;">${stopsHtml}</div>
+      <div class="row" style="gap:6px;justify-content:flex-end;">
+        <button class="btn" id="btn-define-cancel">Cancel</button>
+        <button class="btn" id="btn-define-edit-lines">Edit Stops in Lines (L)</button>
+        <button class="btn btn-primary" id="btn-define-dispatch" ${line.stops.length < 2 ? 'disabled' : ''}>
+          ${train.parkedInYard ? '▶ Dispatch Train from Stall on Line' : '▶ Start Train on Line'}
+        </button>
+      </div>
+    `;
+
+    this.lineDefineBannerEl.querySelector('#btn-define-cancel')?.addEventListener('click', () => {
+      this.definingLineForTrainId = null;
+      this.addingStopToLineId = null;
+      this.renderLineDefineBanner();
+      this.renderInspector();
+    });
+    this.lineDefineBannerEl.querySelector('#btn-define-edit-lines')?.addEventListener('click', () => {
+      this.definingLineForTrainId = null;
+      this.activeDrawer = 'lines';
+      this.renderLineDefineBanner();
+      this.renderDrawer();
+      this.renderDock();
+    });
+    this.lineDefineBannerEl.querySelector('#btn-define-dispatch')?.addEventListener('click', () => {
+      if (train.parkedInYard) {
+        const res = dispatchTrainFromYard(this.state, train.id, line.id);
+        if (!res.ok && res.reason) {
+          this.pushToast(res.reason);
+          return;
+        }
+        this.cb.onTrainLaunched(train.id);
+      } else {
+        train.lineId = line.id;
+        train.currentStopIndex = 0;
+        train.path = [];
+        train.status = 'running';
+      }
+      this.definingLineForTrainId = null;
+      this.addingStopToLineId = null;
+      this.cb.onPlaySound('whistle');
+      this.cb.onFocusLine(line.id);
+      this.pushToast(`Dispatched ${train.name} on ${line.name}!`);
+      this.renderLineDefineBanner();
+      this.renderHint();
+      this.renderInspector();
+      this.renderDock();
+    });
   }
 
   private renderLinesDrawer(): void {
@@ -2478,6 +2683,533 @@ export class GameHud {
   }
 
   private renderFleetDrawer(): void {
+    const trainsList = Object.values(this.state.trains);
+    const lines = Object.values(this.state.lines);
+    const yardCap = getYardCapacity(this.state);
+    const spareWagons = this.state.yardWagons ?? [];
+    const maxTownLv = getHighestTownLevel(this.state);
+
+    if (!this.composerTrainId || !this.state.trains[this.composerTrainId]) {
+      this.composerTrainId =
+        (this.selectedTrainId && this.state.trains[this.selectedTrainId]?.id) || trainsList[0]?.id || null;
+    }
+
+    const activeTrain = this.composerTrainId ? this.state.trains[this.composerTrainId] : null;
+
+    if (!activeTrain) {
+      this.drawerEl.innerHTML = `
+        <div class="drawer-header">
+          <span class="drawer-title">🚂 Trains &amp; Consist Composer</span>
+          <button class="btn" id="btn-close-drawer">✕</button>
+        </div>
+        <div class="card" style="border-color:var(--border-brass);margin-bottom:8px;">
+          <div class="row">
+            <strong>Yard &amp; Stalls</strong>
+            <span class="muted">Engines: ${yardCap.usedLocoStalls}/${yardCap.maxLocoStalls} · Wagons: ${yardCap.usedWagonStalls}/${yardCap.maxWagonStalls}</span>
+          </div>
+          <p class="muted" style="margin:6px 0;">
+            No locomotives in your fleet yet. Visit the <strong>Workshop (W)</strong> to order locomotives &amp; wagons into your Stalls, or launch a ready-made trainset!
+          </p>
+          <button class="btn btn-primary" id="btn-fleet-goto-workshop" style="width:100%;">🏭 Open Locomotive Workshop (W)</button>
+        </div>
+        ${
+          spareWagons.length > 0
+            ? `<div class="card">
+                 <div style="font-weight:700;margin-bottom:4px;">Spare Wagons in Stall (${spareWagons.length}/${yardCap.maxWagonStalls})</div>
+                 <div class="stall-tray">
+                   ${spareWagons
+                     .map(
+                       (wt) => `<div class="stall-wagon-chip">${renderWagonSvg(wt, null, 0.45, true)}<span>${WAGON_SPECS[wt].label.split(' ')[0]}</span></div>`
+                     )
+                     .join('')}
+                 </div>
+               </div>`
+            : ''
+        }
+      `;
+      this.drawerEl.querySelector('#btn-close-drawer')!.addEventListener('click', () => this.toggleDrawer('none'));
+      this.drawerEl.querySelector('#btn-fleet-goto-workshop')!.addEventListener('click', () => {
+        this.workshopTab = 'stock';
+        this.activeDrawer = 'workshop';
+        this.renderDrawer();
+        this.renderDock();
+      });
+      return;
+    }
+
+    const rosterHtml = trainsList
+      .map((t) => {
+        const isSel = t.id === activeTrain.id;
+        const isStall = t.status === 'stalled_coal' || t.status === 'stalled_water';
+        const dot = t.parkedInYard ? '🏠' : isStall ? '⚠' : t.lineId ? '●' : '⏸';
+        const dotColor = t.parkedInYard
+          ? '#7c4c10'
+          : isStall
+            ? 'var(--accent-red)'
+            : t.lineId
+              ? 'var(--accent-green)'
+              : 'var(--text-muted)';
+        return `<button class="btn train-roster-pill ${isSel ? 'active' : ''}" data-select-composer-train="${t.id}">
+                  <span style="color:${dotColor};">${dot}</span>
+                  <span>${t.name}</span>
+                  <span class="muted" style="font-size:10px;">(${t.wagons.length}w)</span>
+                </button>`;
+      })
+      .join('');
+
+    const evalLineId =
+      this.compareLineId && this.state.lines[this.compareLineId]
+        ? this.compareLineId
+        : activeTrain.lineId ?? '';
+
+    const currentConsist: ConsistConfig = {
+      locoType: activeTrain.locoType,
+      wagons: activeTrain.wagons.map((w) => w.type),
+      boilerLevel: activeTrain.boilerLevel,
+      tenderLevel: activeTrain.tenderLevel,
+      brakeLevel: activeTrain.brakeLevel,
+      condition: activeTrain.condition,
+      polished: activeTrain.polished,
+    };
+    const perf = evaluateConsistPerformance(this.state, currentConsist, evalLineId || null);
+
+    const loadPct = Math.min(100, Math.round((perf.loadedMass / Math.max(1, perf.tractivePower)) * 100));
+    const gaugeColor =
+      perf.loadRating === 'overloaded'
+        ? '#9b2a22'
+        : perf.loadRating === 'heavy'
+          ? '#c47b1c'
+          : '#225e39';
+
+    const wagonsTrackHtml = activeTrain.wagons
+      .map((w, idx) => {
+        const fill = w.capacity > 0 ? w.amount / w.capacity : 0;
+        const capInfo = w.amount > 0.2 ? `${Math.round(w.amount)}/${w.capacity} ${w.cargo}` : `Empty · ${w.capacity}u`;
+        return `
+          <div class="coupling-hook" title="Coupled">═</div>
+          <div class="coupling-car-card">
+            ${renderWagonSvg(w.type, w.cargo, fill || 0.2, false)}
+            <strong style="margin-top:2px;">#${idx + 1} ${WAGON_SPECS[w.type].label.split(' ')[0]}</strong>
+            <span class="muted" style="font-size:9px;">${capInfo}</span>
+            <div class="coupling-car-actions">
+              ${idx > 0 ? `<button class="btn" data-move-wagon="${idx}:-1" title="Move closer to loco">◀</button>` : ''}
+              ${idx < activeTrain.wagons.length - 1 ? `<button class="btn" data-move-wagon="${idx}:1" title="Move back">▶</button>` : ''}
+              <button class="btn" data-uncouple-wagon="${idx}" title="Uncouple into Wagon Stall (Free &amp; Reusable)">⛓ Stall</button>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+
+    const stallTrayHtml =
+      spareWagons.length > 0
+        ? spareWagons
+            .map((wt, idx) => {
+              const sp = WAGON_SPECS[wt];
+              const canCouple = activeTrain.wagons.length < 5;
+              return `
+                <div class="stall-wagon-chip">
+                  ${renderWagonSvg(wt, null, 0.5, true)}
+                  <strong>${sp.label.split(' ')[0]}</strong>
+                  <span class="muted" style="font-size:9px;">${sp.allowedCargo.join('/')}</span>
+                  <div class="row" style="gap:3px;width:100%;">
+                    <button class="btn btn-primary" data-couple-stall="${idx}" style="flex:1;padding:2px 5px;font-size:10px;" ${!canCouple ? 'disabled title="Train has 5 wagons max"' : ''}>+ Couple</button>
+                    <button class="btn btn-danger" data-scrap-stall="${idx}" style="padding:2px 5px;font-size:10px;" title="Scrap (+50% materials)">×</button>
+                  </div>
+                </div>
+              `;
+            })
+            .join('')
+        : `<div class="muted" style="padding:4px 0;">No spare wagons in stalls. Uncouple a wagon from a train or order one in Workshop (W).</div>`;
+
+    const compareSectionHtml = this.compareOpen
+      ? (() => {
+          const allLocos: LocoType[] = [
+            'penydarren_1804',
+            'locomotion_1825',
+            'rocket_1829',
+            'tank_040',
+            'american_440',
+            'freight_280',
+            'pacific_462',
+          ];
+          const cand: ConsistConfig = {
+            locoType: this.compareLoco,
+            wagons: [...this.compareWagons],
+          };
+          const cmp = compareConsists(this.state, currentConsist, cand, evalLineId || null);
+          const fmtDelta = (val: number, suffix: string, invert = false) => {
+            const good = invert ? val < -0.05 : val > 0.05;
+            const bad = invert ? val > 0.05 : val < -0.05;
+            const cls = good ? 'delta-pos' : bad ? 'delta-neg' : 'muted';
+            const sign = val > 0 ? '+' : '';
+            return `<span class="${cls}">${sign}${suffix}</span>`;
+          };
+          const wTypes: WagonType[] = ['hopper', 'flatbed', 'boxcar', 'tanker'];
+          return `
+            <div class="card" style="border-color:var(--border-brass);background:rgba(110,76,33,0.09);margin-top:6px;">
+              <div class="row" style="margin-bottom:5px;">
+                <strong style="color:var(--accent-gold);">⚖ Side-by-Side Comparison</strong>
+                <button class="btn" id="btn-cmp-match" style="font-size:10px;padding:2px 6px;">Copy Current</button>
+              </div>
+              <div class="row" style="gap:4px;margin-bottom:5px;">
+                <span class="muted">Compare Loco:</span>
+                <select id="sel-cmp-loco" style="flex:1;">
+                  ${allLocos
+                    .map((lt) => {
+                      const unlocked = isLocoUnlockedByHistory(this.state, lt, maxTownLv).ok;
+                      return `<option value="${lt}" ${this.compareLoco === lt ? 'selected' : ''}>${unlocked ? '' : '🔒 '}${LOCO_SPECS[lt].label}</option>`;
+                    })
+                    .join('')}
+                </select>
+              </div>
+              <div class="row" style="flex-wrap:wrap;gap:4px;margin-bottom:5px;">
+                ${wTypes
+                  .map(
+                    (wt) =>
+                      `<button class="btn" data-cmp-add-wag="${wt}" style="font-size:10px;padding:2px 6px;" ${this.compareWagons.length >= 5 ? 'disabled' : ''}>+ ${WAGON_SPECS[wt].label.split(' ')[0]}</button>`
+                  )
+                  .join('')}
+                <button class="btn" id="btn-cmp-pop-wag" style="font-size:10px;padding:2px 6px;" ${this.compareWagons.length === 0 ? 'disabled' : ''}>-1</button>
+                <button class="btn" id="btn-cmp-clear-wag" style="font-size:10px;padding:2px 6px;" ${this.compareWagons.length === 0 ? 'disabled' : ''}>Clear</button>
+              </div>
+              ${renderConsistStripSvg({ locoType: this.compareLoco, wagons: this.compareWagons }, true)}
+              <table class="consist-compare-grid">
+                <thead>
+                  <tr><th>Metric</th><th>Current</th><th>Candidate</th><th>Delta</th></tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>Est. $/min</td>
+                    <td>$${Math.round(cmp.a.incomePerMin)}</td>
+                    <td>$${Math.round(cmp.b.incomePerMin)}</td>
+                    <td>${fmtDelta(cmp.incomePerMinDelta, `$${Math.round(cmp.incomePerMinDelta)}`)}</td>
+                  </tr>
+                  <tr>
+                    <td>Grade Speed</td>
+                    <td>${cmp.a.gradeSpeed.toFixed(2)} u/s</td>
+                    <td>${cmp.b.gradeSpeed.toFixed(2)} u/s</td>
+                    <td>${fmtDelta(cmp.gradeSpeedDelta, `${cmp.gradeSpeedDelta.toFixed(2)}`)}</td>
+                  </tr>
+                  <tr>
+                    <td>Flat Speed</td>
+                    <td>${cmp.a.flatSpeed.toFixed(2)} u/s</td>
+                    <td>${cmp.b.flatSpeed.toFixed(2)} u/s</td>
+                    <td>${fmtDelta(cmp.flatSpeedDelta, `${cmp.flatSpeedDelta.toFixed(2)}`)}</td>
+                  </tr>
+                  <tr>
+                    <td>Capacity</td>
+                    <td>${cmp.a.totalCapacity}u</td>
+                    <td>${cmp.b.totalCapacity}u</td>
+                    <td>${fmtDelta(cmp.capacityDelta, `${cmp.capacityDelta}u`)}</td>
+                  </tr>
+                  <tr>
+                    <td>Round Trip</td>
+                    <td>${Math.round(cmp.a.roundTripSec)}s</td>
+                    <td>${Math.round(cmp.b.roundTripSec)}s</td>
+                    <td>${fmtDelta(cmp.roundTripDelta, `${Math.round(cmp.roundTripDelta)}s`, true)}</td>
+                  </tr>
+                  <tr>
+                    <td>Fuel Range</td>
+                    <td>${cmp.a.rangeMin.toFixed(1)}m</td>
+                    <td>${cmp.b.rangeMin.toFixed(1)}m</td>
+                    <td>${fmtDelta(cmp.rangeDelta, `${cmp.rangeDelta.toFixed(1)}m`)}</td>
+                  </tr>
+                </tbody>
+              </table>
+              <div style="font-size:11px;margin-top:6px;padding:5px 7px;border-radius:4px;background:rgba(125,83,32,0.12);color:var(--text-cream);">
+                <strong>Chief Engineer:</strong> ${cmp.verdict}
+              </div>
+              <button class="btn" id="btn-cmp-order-workshop" style="width:100%;margin-top:6px;">
+                🏭 Order ${LOCO_SPECS[this.compareLoco].label} in Workshop →
+              </button>
+            </div>
+          `;
+        })()
+      : '';
+
+    this.drawerEl.innerHTML = `
+      <div class="drawer-header">
+        <div>
+          <span class="drawer-title">🚂 Trains &amp; Consist Composer</span>
+          <div class="muted" style="font-size:10px;">Engine Stalls: <strong>${yardCap.usedLocoStalls}/${yardCap.maxLocoStalls}</strong> · Wagon Stalls: <strong>${yardCap.usedWagonStalls}/${yardCap.maxWagonStalls}</strong></div>
+        </div>
+        <div class="row" style="gap:4px;">
+          <button class="btn btn-primary" id="btn-fleet-open-workshop" style="font-size:11px;">+ Workshop (W)</button>
+          <button class="btn" id="btn-close-drawer">✕</button>
+        </div>
+      </div>
+
+      <div class="train-roster-strip">${rosterHtml}</div>
+
+      <div class="coupling-track">
+        <div class="row" style="margin-bottom:5px;">
+          <div>
+            <strong style="color:var(--accent-gold);font-size:13px;">${activeTrain.name}</strong>
+            <span class="muted"> · ${this.formatTrainStatus(activeTrain.status, activeTrain.speed)}</span>
+          </div>
+          <span class="muted">Wagons: <strong>${activeTrain.wagons.length}/5</strong></span>
+        </div>
+        <div class="coupling-rail-bed">
+          <div class="coupling-car-card is-loco">
+            ${renderLocoSvg(activeTrain.locoType, activeTrain.liveryColor, false)}
+            <strong style="margin-top:2px;">${LOCO_SPECS[activeTrain.locoType].label}</strong>
+            <span class="muted" style="font-size:9px;">Boiler Lv${activeTrain.boilerLevel} · Coal ${Math.round(activeTrain.coal)}/${activeTrain.maxCoal}</span>
+          </div>
+          ${wagonsTrackHtml}
+          ${
+            activeTrain.wagons.length < 5
+              ? `<div class="coupling-hook" style="opacity:0.5;">═</div>
+                 <div class="coupling-slot-empty">Free Slot<br/>Click + Couple below</div>`
+              : ''
+          }
+        </div>
+        <div class="row" style="font-size:10px;margin-top:4px;">
+          <span>Load vs Power: <strong>${Math.round(perf.loadedMass)}t / ${Math.round(perf.tractivePower)}</strong> (${perf.loadRating.toUpperCase()})</span>
+          <span>Flat <strong>${perf.flatSpeed.toFixed(2)} u/s</strong> · Grade(${perf.maxGradePct}%) <strong>${perf.gradeSpeed.toFixed(2)} u/s</strong></span>
+        </div>
+        <div class="power-gauge"><div class="power-gauge-fill" style="width:${loadPct}%;background:${gaugeColor};"></div></div>
+      </div>
+
+      <div class="card">
+        <div class="row">
+          <strong>🚃 Wagon Stalls (${spareWagons.length}/${yardCap.maxWagonStalls} spare)</strong>
+          <button class="btn" id="btn-fleet-order-wagon" style="padding:2px 7px;font-size:10px;">+ Order Wagon (W)</button>
+        </div>
+        <div class="stall-tray">${stallTrayHtml}</div>
+      </div>
+
+      <div class="card">
+        <div class="row" style="margin-bottom:5px;">
+          <strong>🗺 Line &amp; Operations</strong>
+          <button class="btn btn-primary" id="btn-fleet-define-line" style="padding:3px 8px;font-size:11px;">✨ Define New Line</button>
+        </div>
+        <div class="row" style="gap:4px;margin-bottom:6px;">
+          <select id="sel-composer-line" style="flex:1;">
+            <option value="">-- Unassigned --</option>
+            ${lines.map((l) => `<option value="${l.id}" ${activeTrain.lineId === l.id ? 'selected' : ''}>${l.name}</option>`).join('')}
+          </select>
+          ${
+            activeTrain.parkedInYard
+              ? `<button class="btn btn-primary" id="btn-fleet-dispatch">▶ Dispatch</button>`
+              : `<button class="btn" id="btn-fleet-park" ${yardCap.usedLocoStalls >= yardCap.maxLocoStalls ? 'disabled title="Engine Stalls full"' : ''}>🏠 Park in Stall</button>`
+          }
+        </div>
+        <div class="row" style="gap:4px;">
+          <button class="btn" id="btn-fleet-follow" style="flex:1;" ${activeTrain.parkedInYard ? 'disabled' : ''}>Follow</button>
+          <button class="btn" id="btn-fleet-closeup" style="flex:1;" ${activeTrain.parkedInYard ? 'disabled' : ''}>👁 Close-Up</button>
+          <button class="btn" id="btn-fleet-overhaul" style="flex:1;">🔧 Overhaul (W)</button>
+        </div>
+      </div>
+
+      <div class="card" style="border-color:var(--border-brass);">
+        <div class="row" style="margin-bottom:4px;">
+          <strong style="color:var(--accent-gold);">📊 Consist Economics &amp; Comparison</strong>
+          <button class="btn ${this.compareOpen ? 'active' : ''}" id="btn-toggle-compare" style="padding:2px 7px;font-size:10px;">⚖ ${this.compareOpen ? 'Hide Compare' : 'Compare Setup'}</button>
+        </div>
+        <div class="row" style="gap:4px;margin-bottom:4px;">
+          <span class="muted">Evaluate on:</span>
+          <select id="sel-eval-line" style="flex:1;">
+            <option value="" ${!evalLineId ? 'selected' : ''}>Standard Valley Benchmark Loop</option>
+            ${lines.map((l) => `<option value="${l.id}" ${evalLineId === l.id ? 'selected' : ''}>${l.name}</option>`).join('')}
+          </select>
+        </div>
+        <div class="consist-kpi-grid">
+          <div class="consist-kpi-box">
+            <div class="muted" style="font-size:9px;">EST. INCOME</div>
+            <strong style="color:var(--accent-green);">$${Math.round(perf.incomePerMin)}/min</strong>
+          </div>
+          <div class="consist-kpi-box">
+            <div class="muted" style="font-size:9px;">TRIP / LOOP</div>
+            <strong>$${Math.round(perf.tripRevenue)} / ${Math.round(perf.roundTripSec)}s</strong>
+          </div>
+          <div class="consist-kpi-box">
+            <div class="muted" style="font-size:9px;">CAP / RANGE</div>
+            <strong>${perf.totalCapacity}u / ${perf.rangeMin.toFixed(1)}m</strong>
+          </div>
+        </div>
+        ${
+          perf.warnings.length > 0
+            ? `<div style="font-size:10px;color:var(--accent-red);margin-top:5px;">⚠ ${perf.warnings[0]}</div>`
+            : ''
+        }
+        ${compareSectionHtml}
+      </div>
+    `;
+
+    this.drawerEl.querySelector('#btn-close-drawer')!.addEventListener('click', () => this.toggleDrawer('none'));
+    this.drawerEl.querySelector('#btn-fleet-open-workshop')!.addEventListener('click', () => {
+      this.workshopTab = 'stock';
+      this.activeDrawer = 'workshop';
+      this.renderDrawer();
+      this.renderDock();
+    });
+    this.drawerEl.querySelector('#btn-fleet-order-wagon')!.addEventListener('click', () => {
+      this.workshopTab = 'stock';
+      this.activeDrawer = 'workshop';
+      this.renderDrawer();
+      this.renderDock();
+    });
+    this.drawerEl.querySelectorAll('[data-select-composer-train]').forEach((el) => {
+      el.addEventListener('click', () => {
+        this.composerTrainId = (el as HTMLElement).dataset.selectComposerTrain!;
+        this.renderFleetDrawer();
+      });
+    });
+    this.drawerEl.querySelectorAll('[data-move-wagon]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const [idxStr, deltaStr] = (el as HTMLElement).dataset.moveWagon!.split(':');
+        const fromIdx = Number(idxStr);
+        const toIdx = fromIdx + Number(deltaStr);
+        if (reorderTrainWagon(this.state, activeTrain.id, fromIdx, toIdx)) {
+          this.cb.onPlaySound('build');
+          this.renderFleetDrawer();
+          this.renderInspector();
+        }
+      });
+    });
+    this.drawerEl.querySelectorAll('[data-uncouple-wagon]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const idx = Number((el as HTMLElement).dataset.uncoupleWagon);
+        const res = uncoupleWagonToYard(this.state, activeTrain.id, idx);
+        if (res.ok) {
+          this.cb.onPlaySound('build');
+          const cargoNote =
+            res.returnedAmount && res.returnedCargo ? ` (${res.returnedAmount} ${res.returnedCargo} saved to hub)` : '';
+          this.pushToast(`Uncoupled ${WAGON_SPECS[res.wagonType!].label} to Wagon Stall${cargoNote}`);
+          this.renderFleetDrawer();
+          this.renderInspector();
+          this.renderDock();
+        } else if (res.reason) {
+          this.pushToast(res.reason);
+        }
+      });
+    });
+    this.drawerEl.querySelectorAll('[data-couple-stall]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const idx = Number((el as HTMLElement).dataset.coupleStall);
+        const res = coupleWagonFromYard(this.state, activeTrain.id, idx);
+        if (res.ok) {
+          this.cb.onPlaySound('build');
+          this.pushToast(`Coupled ${WAGON_SPECS[res.wagonType!].label} onto ${activeTrain.name}`);
+          this.renderFleetDrawer();
+          this.renderInspector();
+          this.renderDock();
+        } else if (res.reason) {
+          this.pushToast(res.reason);
+        }
+      });
+    });
+    this.drawerEl.querySelectorAll('[data-scrap-stall]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const idx = Number((el as HTMLElement).dataset.scrapStall);
+        const res = scrapYardWagon(this.state, idx);
+        if (res.ok) {
+          this.cb.onPlaySound('cash');
+          this.pushToast(`Scrapped spare wagon (+$${res.refund?.cash ?? 0})`);
+          this.renderFleetDrawer();
+          this.renderDock();
+        }
+      });
+    });
+    this.drawerEl.querySelector('#sel-composer-line')!.addEventListener('change', (e) => {
+      const val = (e.target as HTMLSelectElement).value || null;
+      activeTrain.lineId = val;
+      activeTrain.currentStopIndex = 0;
+      activeTrain.path = [];
+      if (!activeTrain.parkedInYard) {
+        activeTrain.status = val ? 'running' : 'idle';
+      }
+      if (val) this.cb.onFocusLine(val);
+      this.renderFleetDrawer();
+      this.renderInspector();
+    });
+    this.drawerEl.querySelector('#btn-fleet-define-line')!.addEventListener('click', () => {
+      this.startDefineLineForTrain(activeTrain.id);
+    });
+    this.drawerEl.querySelector('#btn-fleet-park')?.addEventListener('click', () => {
+      const res = parkTrainInYard(this.state, activeTrain.id);
+      if (res.ok) {
+        this.cb.onPlaySound('build');
+        this.cb.onFollowTrain(null);
+        this.pushToast(`Parked ${activeTrain.name} in ${res.yardName}`);
+        this.renderFleetDrawer();
+        this.renderInspector();
+        this.renderDock();
+      } else if (res.reason) {
+        this.pushToast(res.reason);
+      }
+    });
+    this.drawerEl.querySelector('#btn-fleet-dispatch')?.addEventListener('click', () => {
+      const res = dispatchTrainFromYard(this.state, activeTrain.id);
+      if (res.ok) {
+        this.cb.onPlaySound('whistle');
+        this.pushToast(`Dispatched ${activeTrain.name} from ${res.spawnName}!`);
+        this.renderFleetDrawer();
+        this.renderInspector();
+        this.renderDock();
+        this.cb.onTrainLaunched(activeTrain.id);
+      } else if (res.reason) {
+        this.pushToast(res.reason);
+      }
+    });
+    this.drawerEl.querySelector('#btn-fleet-follow')?.addEventListener('click', () => {
+      this.cb.onFollowTrain(activeTrain.id);
+    });
+    this.drawerEl.querySelector('#btn-fleet-closeup')?.addEventListener('click', () => {
+      this.cb.onCloseUpTrain(activeTrain.id);
+    });
+    this.drawerEl.querySelector('#btn-fleet-overhaul')?.addEventListener('click', () => {
+      this.overhaulTrainId = activeTrain.id;
+      this.workshopTab = 'overhaul';
+      this.activeDrawer = 'workshop';
+      this.renderDrawer();
+      this.renderDock();
+    });
+    this.drawerEl.querySelector('#btn-toggle-compare')?.addEventListener('click', () => {
+      this.compareOpen = !this.compareOpen;
+      this.renderFleetDrawer();
+    });
+    this.drawerEl.querySelector('#sel-eval-line')?.addEventListener('change', (e) => {
+      this.compareLineId = (e.target as HTMLSelectElement).value;
+      this.renderFleetDrawer();
+    });
+    this.drawerEl.querySelector('#sel-cmp-loco')?.addEventListener('change', (e) => {
+      this.compareLoco = (e.target as HTMLSelectElement).value as LocoType;
+      this.renderFleetDrawer();
+    });
+    this.drawerEl.querySelector('#btn-cmp-match')?.addEventListener('click', () => {
+      this.compareLoco = activeTrain.locoType;
+      this.compareWagons = activeTrain.wagons.map((w) => w.type);
+      this.renderFleetDrawer();
+    });
+    this.drawerEl.querySelectorAll('[data-cmp-add-wag]').forEach((el) => {
+      el.addEventListener('click', () => {
+        if (this.compareWagons.length < 5) {
+          this.compareWagons.push((el as HTMLElement).dataset.cmpAddWag as WagonType);
+          this.renderFleetDrawer();
+        }
+      });
+    });
+    this.drawerEl.querySelector('#btn-cmp-pop-wag')?.addEventListener('click', () => {
+      this.compareWagons.pop();
+      this.renderFleetDrawer();
+    });
+    this.drawerEl.querySelector('#btn-cmp-clear-wag')?.addEventListener('click', () => {
+      this.compareWagons = [];
+      this.renderFleetDrawer();
+    });
+    this.drawerEl.querySelector('#btn-cmp-order-workshop')?.addEventListener('click', () => {
+      this.composeLoco = this.compareLoco;
+      this.composeWagons = [...this.compareWagons];
+      this.workshopTab = 'stock';
+      this.activeDrawer = 'workshop';
+      this.renderDrawer();
+      this.renderDock();
+    });
+  }
+
+  private renderWorkshopDrawer(): void {
     const depots = Object.values(this.state.buildings).filter(
       (b) =>
         (b.type === 'railworks' || b.type === 'depot' || b.type === 'train_stop') &&
@@ -2489,44 +3221,14 @@ export class GameHud {
     const lines = Object.values(this.state.lines);
     const maxTownLv = getHighestTownLevel(this.state);
     const stock = getNetworkStock(this.state);
-    const cost = computeTrainComposeCost(this.composeLoco, this.composeWagons);
-    const buildCheck = depots.length > 0 ? canBuildTrain(this.state, this.composeDepotId, this.composeLoco, this.composeWagons) : { ok: false, reason: 'Build Station Beside Town First' };
-    const trainAdvice = !buildCheck.ok
-      ? getTrainBuildAdvice(this.state, this.composeDepotId, this.composeLoco, this.composeWagons)
-      : null;
-    const trainsList = Object.values(this.state.trains);
-    if (trainsList.length === 0) this.fleetTab = 'build';
-    const boxcarLocked = maxTownLv < 2;
+    const yardCap = getYardCapacity(this.state);
     const earlyLocos: LocoType[] = ['penydarren_1804', 'locomotion_1825', 'rocket_1829'];
     const laterLocos: LocoType[] = ['tank_040', 'american_440', 'freight_280', 'pacific_462'];
     const allLocos: LocoType[] = [...earlyLocos, ...laterLocos];
     const histUnlock = isLocoUnlockedByHistory(this.state, this.composeLoco, maxTownLv);
     const eraSnap = evaluateEraProgress(this.state);
-    const bestUnlockedLoco = [...allLocos]
-      .reverse()
-      .find((lt) => isLocoUnlockedByHistory(this.state, lt, maxTownLv).ok) ?? 'penydarren_1804';
-    const cashQuote = getCashImportQuote(this.state, cost);
-    const surplusPreview = getSurplusStockSalePreview(this.state, 15);
-    const totalCashBuyAndBuild = cost.cash + cashQuote.totalCash;
-    const wagonReqOk = !boxcarLocked || !this.composeWagons.includes('boxcar');
-
-    const costChecklistHtml = (
-      [
-        { label: 'Cash', need: cost.cash, have: Math.floor(this.state.cash), prefix: '$' },
-        { label: 'Iron', need: cost.iron, have: Math.floor(stock.iron), prefix: '' },
-        { label: 'Timber', need: cost.timber, have: Math.floor(stock.timber), prefix: '' },
-        { label: 'Ingots', need: cost.ingots ?? 0, have: Math.floor(stock.ingots), prefix: '' },
-        { label: 'Plates', need: cost.plates ?? 0, have: Math.floor(stock.plates), prefix: '' },
-        { label: 'Parts', need: cost.parts ?? 0, have: Math.floor(stock.parts), prefix: '' },
-      ] as const
-    )
-      .filter((r) => r.need > 0)
-      .map((r) => {
-        const ok = r.have >= r.need;
-        const short = r.need - r.have;
-        return `<span style="padding:2px 6px;border-radius:4px;font-size:10px;border:1px solid ${ok ? 'rgba(43,102,63,0.4)' : 'rgba(164,48,34,0.45)'};background:${ok ? 'rgba(43,102,63,0.1)' : 'rgba(164,48,34,0.1)'};color:${ok ? 'var(--accent-green)' : 'var(--accent-red)'};">${ok ? '✓' : '✗'} ${r.label} ${r.prefix}${r.have}/${r.prefix}${r.need}${ok ? '' : ` (-${short})`}</span>`;
-      })
-      .join('');
+    const bestUnlockedLoco =
+      [...allLocos].reverse().find((lt) => isLocoUnlockedByHistory(this.state, lt, maxTownLv).ok) ?? 'penydarren_1804';
 
     const renderLocoBtns = (list: LocoType[]) =>
       list
@@ -2539,200 +3241,390 @@ export class GameHud {
           return `<button class="btn ${act}" data-loco="${lt}" style="flex:1 1 45%;${lockedStyle}" title="${title}">${unl.ok ? '' : '🔒 '}${sp.label}</button>`;
         })
         .join('');
-    const selSpec = LOCO_SPECS[this.composeLoco];
 
-    const trainsHtml = trainsList
-      .map((t) => {
-        const coalPct = Math.round((t.coal / t.maxCoal) * 100);
-        const waterPct = Math.round((t.water / t.maxWater) * 100);
-        const isStalled = t.status === 'stalled_coal' || t.status === 'stalled_water';
-        const isAlert = isStalled || t.status === 'no_route';
-        const towFee = getEmergencyTowFee(this.state, t);
-        return `
-          <div class="card" style="${isAlert ? 'border-color:var(--accent-red);' : ''}">
-            <div class="row">
-              <strong>${t.name}</strong>
-              <span class="muted">${LOCO_SPECS[t.locoType].label} · ${t.wagons.length}w</span>
+    const formatChecklist = (c: ResourceCost) =>
+      (
+        [
+          { label: 'Cash', need: c.cash, have: Math.floor(this.state.cash), prefix: '$' },
+          { label: 'Iron', need: c.iron, have: Math.floor(stock.iron), prefix: '' },
+          { label: 'Timber', need: c.timber, have: Math.floor(stock.timber), prefix: '' },
+          { label: 'Ingots', need: c.ingots ?? 0, have: Math.floor(stock.ingots), prefix: '' },
+          { label: 'Plates', need: c.plates ?? 0, have: Math.floor(stock.plates), prefix: '' },
+          { label: 'Parts', need: c.parts ?? 0, have: Math.floor(stock.parts), prefix: '' },
+        ] as const
+      )
+        .filter((r) => r.need > 0)
+        .map((r) => {
+          const ok = r.have >= r.need;
+          const short = r.need - r.have;
+          return `<span style="padding:2px 6px;border-radius:4px;font-size:10px;border:1px solid ${ok ? 'rgba(43,102,63,0.4)' : 'rgba(164,48,34,0.45)'};background:${ok ? 'rgba(43,102,63,0.1)' : 'rgba(164,48,34,0.1)'};color:${ok ? 'var(--accent-green)' : 'var(--accent-red)'};">${ok ? '✓' : '✗'} ${r.label} ${r.prefix}${r.have}/${r.prefix}${r.need}${ok ? '' : ` (-${short})`}</span>`;
+        })
+        .join('');
+
+    const selSpec = LOCO_SPECS[this.composeLoco];
+    let bodyHtml = '';
+
+    if (this.workshopTab === 'stock') {
+      const locoCost = selSpec.cost;
+      const locoAfford = canAffordCost(this.state, locoCost);
+      const locoStallOk = yardCap.usedLocoStalls < yardCap.maxLocoStalls;
+      const canBuildLocoToStall = histUnlock.ok && locoStallOk && locoAfford.ok;
+      const locoQuote = getCashImportQuote(this.state, locoCost);
+      const totalLocoCash = locoCost.cash + locoQuote.totalCash;
+      const wagonTypes: WagonType[] = ['hopper', 'flatbed', 'boxcar', 'tanker'];
+
+      bodyHtml = `
+        <div class="muted" style="margin-bottom:6px;padding:4px 6px;background:rgba(112,79,36,0.1);border-radius:5px;">
+          Stock: <strong>${Math.floor(stock.iron)}</strong> Fe · <strong>${Math.floor(stock.timber)}</strong> T · <strong>${Math.floor(stock.ingots)}</strong> Ing · <strong>${Math.floor(stock.plates)}</strong> Plt · <strong>${Math.floor(stock.parts)}</strong> Prt
+        </div>
+        <div class="card" style="border-color:var(--border-brass);">
+          <div class="row" style="margin-bottom:5px;">
+            <strong style="color:var(--accent-gold);">1. Order Locomotive → Engine Stall</strong>
+            <span class="muted">${yardCap.usedLocoStalls}/${yardCap.maxLocoStalls} stalls</span>
+          </div>
+          <div class="muted" style="font-size:10px;margin-bottom:3px;">Early Pioneers (1804–1829)</div>
+          <div class="row" style="margin-bottom:5px;flex-wrap:wrap;gap:4px;">${renderLocoBtns(earlyLocos)}</div>
+          <div class="muted" style="font-size:10px;margin-bottom:3px;">Victorian &amp; Express Era</div>
+          <div class="row" style="margin-bottom:6px;flex-wrap:wrap;gap:4px;">${renderLocoBtns(laterLocos)}</div>
+          <div class="row" style="gap:8px;padding:6px;background:rgba(112,79,36,0.09);border-radius:5px;margin-bottom:6px;">
+            ${renderLocoSvg(this.composeLoco, undefined, false)}
+            <div style="flex:1;">
+              <strong style="font-size:12px;">${selSpec.label}</strong>
+              <div class="muted" style="font-size:10px;">${selSpec.eraLabel}</div>
+              <div class="muted" style="font-size:10px;">Speed ${selSpec.baseMaxSpeed.toFixed(2)} u/s · Power ${selSpec.tractivePower} · Mass ${selSpec.mass}t</div>
             </div>
-            <div class="muted" style="margin:2px 0;">Status: <strong style="color:${isAlert ? 'var(--accent-red)' : 'var(--text-cream)'}">${this.formatTrainStatus(t.status, t.speed)}</strong></div>
-            <div class="muted">Coal ${Math.round(t.coal)}/${t.maxCoal}</div>
-            <div class="fuel-bar-wrap"><div class="fuel-coal" style="width:${coalPct}%"></div></div>
-            <div class="muted">Water ${Math.round(t.water)}/${t.maxWater}</div>
-            <div class="fuel-bar-wrap"><div class="fuel-water" style="width:${waterPct}%"></div></div>
-            <div class="row" style="margin-top:6px;">
-              <select data-assign-train="${t.id}" style="flex:1;">
-                <option value="">-- Unassigned --</option>
-                ${lines.map((l) => `<option value="${l.id}" ${t.lineId === l.id ? 'selected' : ''}>${l.name}</option>`).join('')}
-              </select>
-              <button class="btn" data-follow-train="${t.id}">Follow</button>
-              <button class="btn" data-closeup-train="${t.id}" title="Ultra-close Railfan view">👁</button>
-            </div>
-            <button class="btn btn-primary" data-inspect-train="${t.id}" style="width:100%;margin-top:5px;">🔧 Open Train Workshop (Wagons · Paint · Upgrades · Repair)</button>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:4px;margin-bottom:6px;">${formatChecklist(locoCost)}</div>
+          <button class="btn btn-primary" id="btn-ws-build-loco" style="width:100%;" ${!canBuildLocoToStall ? 'disabled' : ''}>
             ${
-              isStalled
-                ? `<div class="row" style="margin-top:6px;gap:4px;">
-                     <button class="btn btn-primary" data-refuel-train="${t.id}" style="flex:1;" ${this.state.cash < EMERGENCY_REFUEL_COST ? 'disabled' : ''}>⛽ Refuel ($${EMERGENCY_REFUEL_COST})</button>
-                     <button class="btn btn-danger" data-tow-train="${t.id}" style="flex:1;">🚜 Tow ($${towFee})</button>
-                   </div>`
-                : ''
+              !histUnlock.ok
+                ? histUnlock.reason
+                : !locoStallOk
+                  ? 'Engine Stalls Full (Build/Upgrade Engine Yard)'
+                  : !locoAfford.ok
+                    ? locoAfford.reason
+                    : 'Build Locomotive into Engine Stall'
             }
+          </button>
+          ${
+            !canBuildLocoToStall && histUnlock.ok && locoStallOk && locoQuote.totalUnits > 0 && this.state.cash >= totalLocoCash
+              ? `<button class="btn" id="btn-ws-cash-loco" style="width:100%;margin-top:4px;">💰 Import Missing ($${locoQuote.totalCash}) &amp; Build to Stall ($${totalLocoCash})</button>`
+              : !histUnlock.ok && eraSnap.readyForUnveiling
+                ? `<button class="btn" id="btn-fleet-unveil" style="width:100%;margin-top:4px;">🎺 Hold ${eraSnap.nextEra?.dateLabel ?? 'Grand'} Unveiling</button>`
+                : !histUnlock.ok && bestUnlockedLoco !== this.composeLoco
+                  ? `<button class="btn" id="btn-fleet-switch-unlocked" data-switch-loco="${bestUnlockedLoco}" style="width:100%;margin-top:4px;">🚂 Select ${LOCO_SPECS[bestUnlockedLoco].label}</button>`
+                  : ''
+          }
+        </div>
+
+        <div class="card" style="border-color:var(--border-brass);">
+          <div class="row" style="margin-bottom:5px;">
+            <strong style="color:var(--accent-gold);">2. Order Wagons → Wagon Stall</strong>
+            <span class="muted">${yardCap.usedWagonStalls}/${yardCap.maxWagonStalls} stalls</span>
+          </div>
+          <div class="stall-tray">
+            ${wagonTypes
+              .map((wt) => {
+                const sp = WAGON_SPECS[wt];
+                const locked = maxTownLv < sp.requiredTownLevel;
+                const afford = canAffordCost(this.state, sp.cost);
+                const stallOk = yardCap.usedWagonStalls < yardCap.maxWagonStalls;
+                const q = getCashImportQuote(this.state, sp.cost);
+                const totalCashW = sp.cost.cash + q.totalCash;
+                const canCashW = !locked && stallOk && q.totalUnits > 0 && this.state.cash >= totalCashW;
+                return `
+                  <div class="stall-wagon-chip" style="flex:1 1 46%;align-items:stretch;">
+                    <div class="row" style="gap:6px;">
+                      ${renderWagonSvg(wt, null, 0.55, true)}
+                      <div style="flex:1;text-align:left;">
+                        <strong>${locked ? '🔒 ' : ''}${sp.label.split(' ')[0]}</strong>
+                        <div class="muted" style="font-size:9px;">${sp.capacity}u · ${sp.allowedCargo.join('/')}</div>
+                        <div class="muted" style="font-size:9px;">${this.formatCost(sp.cost)}</div>
+                      </div>
+                    </div>
+                    <button class="btn btn-primary" data-ws-build-wag="${wt}" style="margin-top:4px;font-size:10px;padding:3px;" ${locked || !stallOk || !afford.ok ? 'disabled' : ''}>
+                      ${locked ? `Lv${sp.requiredTownLevel}` : !stallOk ? 'Stall Full' : '+ Build to Stall'}
+                    </button>
+                    ${
+                      canCashW && !afford.ok
+                        ? `<button class="btn" data-ws-cash-wag="${wt}" style="margin-top:3px;font-size:9px;padding:2px;">💰 Cash Build ($${totalCashW})</button>`
+                        : ''
+                    }
+                  </div>
+                `;
+              })
+              .join('')}
+          </div>
+          <button class="btn" id="btn-ws-goto-trains" style="width:100%;margin-top:6px;">🚂 Go Couple &amp; Dispatch in Trains (T) →</button>
+        </div>
+      `;
+    } else if (this.workshopTab === 'quick') {
+      const cost = computeTrainComposeCost(this.composeLoco, this.composeWagons);
+      const buildCheck =
+        depots.length > 0
+          ? canBuildTrain(this.state, this.composeDepotId, this.composeLoco, this.composeWagons)
+          : { ok: false, reason: 'Build Station Beside Town First' };
+      const trainAdvice = !buildCheck.ok
+        ? getTrainBuildAdvice(this.state, this.composeDepotId, this.composeLoco, this.composeWagons)
+        : null;
+      const boxcarLocked = maxTownLv < 2;
+      const cashQuote = getCashImportQuote(this.state, cost);
+      const surplusPreview = getSurplusStockSalePreview(this.state, 15);
+      const totalCashBuyAndBuild = cost.cash + cashQuote.totalCash;
+      const wagonReqOk = !boxcarLocked || !this.composeWagons.includes('boxcar');
+
+      const actionableBuyBlock = !buildCheck.ok
+        ? (() => {
+            const btns: string[] = [];
+            if (!histUnlock.ok) {
+              if (eraSnap.readyForUnveiling) {
+                btns.push(
+                  `<button class="btn btn-primary" id="btn-fleet-unveil" style="width:100%;">🎺 Hold ${eraSnap.nextEra?.dateLabel ?? 'Grand'} Unveiling Now</button>`
+                );
+              }
+              if (bestUnlockedLoco !== this.composeLoco) {
+                btns.push(
+                  `<button class="btn btn-primary" id="btn-fleet-switch-unlocked" data-switch-loco="${bestUnlockedLoco}" style="width:100%;">🚂 Select Unlocked ${LOCO_SPECS[bestUnlockedLoco].label}</button>`
+                );
+              }
+            } else if (depots.length > 0 && wagonReqOk && cashQuote.totalUnits > 0) {
+              if (this.state.cash >= totalCashBuyAndBuild) {
+                btns.push(
+                  `<button class="btn btn-primary" id="btn-buy-and-build-train" style="width:100%;">💰 Buy Missing (${cashQuote.label}: $${cashQuote.totalCash}) &amp; Launch Now ($${totalCashBuyAndBuild})</button>`
+                );
+              } else {
+                btns.push(
+                  `<div class="muted" style="font-size:10px;color:var(--accent-red);">Need $${totalCashBuyAndBuild} total to buy supplies ($${cashQuote.totalCash}) &amp; build ($${cost.cash}).</div>`
+                );
+              }
+            }
+            if (surplusPreview.revenue > 0 && (this.state.cash < totalCashBuyAndBuild || this.state.cash < cost.cash)) {
+              btns.push(
+                `<button class="btn" id="btn-fleet-sell-surplus" style="width:100%;">💵 Sell Surplus (${surplusPreview.summary}) for +$${surplusPreview.revenue}</button>`
+              );
+            }
+            if (histUnlock.ok && depots.length > 0 && (cashQuote.totalUnits > 0 || this.state.cash < cost.cash)) {
+              btns.push(
+                `<button class="btn" id="btn-fleet-open-market" style="width:100%;">📦 Open Supply Market &amp; Bank (B)</button>`
+              );
+            }
+            return btns.length > 0
+              ? `<div style="display:flex;flex-direction:column;gap:5px;margin-top:6px;">${btns.join('')}</div>`
+              : this.renderUnblockAdviceHtml(trainAdvice, 'How to Manufacture This Train');
+          })()
+        : '';
+
+      bodyHtml = `
+        <div class="card" style="border-color:var(--border-brass);">
+          <div class="row" style="margin-bottom:5px;">
+            <span style="font-weight:700;color:var(--accent-gold);">Quick Full Train Dispatch</span>
+            <span class="muted">Town Tier Lv ${maxTownLv}</span>
+          </div>
+          ${
+            depots.length === 0
+              ? `<div class="muted" style="margin-bottom:6px;">No tracked Station yet. Build your first Train Station beside Millbrook so trains can spawn on track!</div>
+                 <button class="btn btn-primary" id="btn-fleet-build-first-station" style="width:100%;margin-bottom:6px;">Build First Station at Millbrook</button>`
+              : `<div class="row" style="margin-bottom:6px;">
+                   <span class="muted">Launch at:</span>
+                   <select id="comp-depot" style="flex:1;">
+                     ${depots.map((d) => `<option value="${d.id}" ${d.id === this.composeDepotId ? 'selected' : ''}>${d.name}</option>`).join('')}
+                   </select>
+                 </div>`
+          }
+          <div class="row" style="margin-bottom:5px;flex-wrap:wrap;gap:4px;">${renderLocoBtns(earlyLocos)}</div>
+          <div class="row" style="margin-bottom:6px;flex-wrap:wrap;gap:4px;">${renderLocoBtns(laterLocos)}</div>
+          ${renderConsistStripSvg({ locoType: this.composeLoco, wagons: this.composeWagons }, true)}
+          <div class="row" style="margin:6px 0 5px;flex-wrap:wrap;">
+            <span class="muted" style="font-size:10px;">Presets:</span>
+            <button class="btn" data-preset="starter" style="font-size:10px;padding:2px 6px;">Starter Mix</button>
+            <button class="btn" data-preset="ore" style="font-size:10px;padding:2px 6px;">Coal/Iron</button>
+            <button class="btn" data-preset="timber" style="font-size:10px;padding:2px 6px;">Timber/Plates</button>
+            <button class="btn" data-preset="water" style="font-size:10px;padding:2px 6px;">Water</button>
+          </div>
+          <div class="row" style="margin-bottom:6px;flex-wrap:wrap;gap:4px;">
+            <button class="btn" data-add-wag="hopper">+ Hopper</button>
+            <button class="btn" data-add-wag="flatbed">+ Flatbed</button>
+            <button class="btn" data-add-wag="boxcar" style="${boxcarLocked ? 'opacity:0.72;' : ''}">${boxcarLocked ? '🔒 ' : ''}+ Boxcar</button>
+            <button class="btn" data-add-wag="tanker">+ Tanker</button>
+            <button class="btn" id="comp-clear-wag">Clear</button>
+          </div>
+          <div class="row" style="margin-bottom:6px;">
+            <span class="muted">Assign Line:</span>
+            <select id="comp-line" style="flex:1;">
+              <option value="">-- Idle --</option>
+              ${lines.map((l) => `<option value="${l.id}" ${l.id === this.composeLineId ? 'selected' : ''}>${l.name}</option>`).join('')}
+            </select>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:4px;margin-bottom:6px;">${formatChecklist(cost)}</div>
+          <button class="btn btn-primary" id="btn-build-train" style="width:100%;" ${!buildCheck.ok || depots.length === 0 ? 'disabled' : ''}>${buildCheck.ok ? 'Manufacture & Dispatch Full Train' : buildCheck.reason}</button>
+          ${actionableBuyBlock}
+        </div>
+      `;
+    } else {
+      const trainsList = Object.values(this.state.trains);
+      if (!this.overhaulTrainId || !this.state.trains[this.overhaulTrainId]) {
+        this.overhaulTrainId = this.composerTrainId ?? trainsList[0]?.id ?? null;
+      }
+      const ot = this.overhaulTrainId ? this.state.trains[this.overhaulTrainId] : null;
+      if (!ot) {
+        bodyHtml = '<div class="muted">No locomotives built yet — order one in Stock tab first!</div>';
+      } else {
+        const boilerCost = getTrainUpgradeCost('boiler', ot.boilerLevel);
+        const tenderCost = getTrainUpgradeCost('tender', ot.tenderLevel);
+        const brakesCost = getTrainUpgradeCost('brakes', ot.brakeLevel ?? 1);
+        const repairCost = getTrainRepairCost(ot);
+        const decommRefund = getTrainDecommissionRefund(ot);
+        const liveryHtml = TRAIN_LIVERIES.map((liv) => {
+          const active = (ot.liveryColor ?? '') === liv.color;
+          const bg = liv.color || '#485058';
+          return `<button class="btn ${active ? 'active' : ''}" data-ws-livery="${liv.color}" title="${liv.label}${liv.color ? ` ($${TRAIN_LIVERY_COST})` : ' (Free)'}" style="width:26px;height:22px;padding:0;background:${bg};border:${active ? '2px solid var(--accent-gold)' : '1px solid rgba(255,255,255,0.25)'};"></button>`;
+        }).join('');
+        bodyHtml = `
+          <div class="row" style="gap:4px;margin-bottom:6px;">
+            <span class="muted">Train:</span>
+            <select id="sel-overhaul-train" style="flex:1;">
+              ${trainsList.map((t) => `<option value="${t.id}" ${t.id === ot.id ? 'selected' : ''}>${t.name} (${t.parkedInYard ? 'Parked' : 'Active'})</option>`).join('')}
+            </select>
+          </div>
+          ${renderLocoSvg(ot.locoType, ot.liveryColor, false)}
+          <div class="card" style="margin-top:6px;">
+            <div style="font-weight:700;margin-bottom:5px;">Mechanical Upgrades</div>
+            <button class="btn" id="ws-up-boiler" style="width:100%;margin-bottom:4px;" ${!boilerCost || !canAffordCost(this.state, boilerCost).ok || (ot.boilerLevel === 2 && maxTownLv < 3) ? 'disabled' : ''}>
+              ${boilerCost ? `Upgrade Boiler Lv${ot.boilerLevel + 1} (${this.formatCost(boilerCost)})` : 'Boiler Lv3 Superheater (Max)'}
+            </button>
+            <button class="btn" id="ws-up-tender" style="width:100%;margin-bottom:4px;" ${!tenderCost || !canAffordCost(this.state, tenderCost).ok ? 'disabled' : ''}>
+              ${tenderCost ? `Upgrade Tender Lv2 (${this.formatCost(tenderCost)})` : 'Tender Lv2 (Max)'}
+            </button>
+            <button class="btn" id="ws-up-brakes" style="width:100%;" ${!brakesCost || !canAffordCost(this.state, brakesCost).ok ? 'disabled' : ''}>
+              ${brakesCost ? `Upgrade Steam Brakes Lv2 (${this.formatCost(brakesCost)})` : 'Steam Brakes Lv2 (Max)'}
+            </button>
+          </div>
+          <div class="card">
+            <div style="font-weight:700;margin-bottom:5px;">Name, Livery &amp; Repair</div>
+            <div class="row" style="gap:4px;margin-bottom:6px;">
+              <input type="text" id="ws-train-name" value="${ot.name.replace(/"/g, '&quot;')}" maxlength="28" style="flex:1;min-width:0;padding:3px 6px;border-radius:4px;border:1px solid var(--border-subtle);background:rgba(20,16,12,0.55);color:var(--text-cream);font-family:inherit;font-size:11px;" />
+              <button class="btn" id="ws-rename-btn">Rename</button>
+            </div>
+            <div class="row" style="margin-bottom:6px;gap:4px;">
+              <span class="muted" style="font-size:10px;">Paint ($${TRAIN_LIVERY_COST}):</span>
+              <div style="display:flex;gap:4px;flex-wrap:wrap;">${liveryHtml}</div>
+            </div>
+            <div class="row" style="gap:4px;">
+              <button class="btn" id="ws-polish-btn" style="flex:1;" ${this.state.cash < TRAIN_POLISH_COST ? 'disabled' : ''}>
+                ${ot.polished ? '✨ Re-Polish' : '✨ Polish'} ($${TRAIN_POLISH_COST})
+              </button>
+              <button class="btn" id="ws-repair-btn" style="flex:1;" ${repairCost <= 0 || this.state.cash < repairCost ? 'disabled' : ''}>
+                ${repairCost <= 0 ? '🔧 Mint (100%)' : `🔧 Repair ($${repairCost})`}
+              </button>
+            </div>
+            <button class="btn btn-danger" id="ws-decomm-btn" style="width:100%;margin-top:6px;">
+              🗑 Scrap Whole Train (+${this.formatCost(decommRefund)})
+            </button>
           </div>
         `;
-      })
-      .join('');
-
-    const actionableBuyBlock = !buildCheck.ok
-      ? (() => {
-          const btns: string[] = [];
-          if (!histUnlock.ok) {
-            if (eraSnap.readyForUnveiling) {
-              btns.push(
-                `<button class="btn btn-primary" id="btn-fleet-unveil" style="width:100%;">🎺 Hold ${eraSnap.nextEra?.dateLabel ?? 'Grand'} Unveiling Now</button>`
-              );
-            }
-            if (bestUnlockedLoco !== this.composeLoco) {
-              btns.push(
-                `<button class="btn btn-primary" id="btn-fleet-switch-unlocked" data-switch-loco="${bestUnlockedLoco}" style="width:100%;">🚂 Select Unlocked ${LOCO_SPECS[bestUnlockedLoco].label}</button>`
-              );
-            }
-          } else if (depots.length > 0 && wagonReqOk && cashQuote.totalUnits > 0) {
-            if (this.state.cash >= totalCashBuyAndBuild) {
-              btns.push(
-                `<button class="btn btn-primary" id="btn-buy-and-build-train" style="width:100%;">💰 Buy Missing (${cashQuote.label}: $${cashQuote.totalCash}) &amp; Manufacture Now ($${totalCashBuyAndBuild})</button>`
-              );
-            } else {
-              btns.push(
-                `<div class="muted" style="font-size:10px;color:var(--accent-red);">Need $${totalCashBuyAndBuild} total to buy supplies ($${cashQuote.totalCash}) &amp; build ($${cost.cash}).</div>`
-              );
-            }
-          }
-          if (surplusPreview.revenue > 0 && (this.state.cash < totalCashBuyAndBuild || this.state.cash < cost.cash)) {
-            btns.push(
-              `<button class="btn" id="btn-fleet-sell-surplus" style="width:100%;">💵 Sell Surplus (${surplusPreview.summary}) for +$${surplusPreview.revenue}</button>`
-            );
-          }
-          if (histUnlock.ok && depots.length > 0 && (cashQuote.totalUnits > 0 || this.state.cash < cost.cash)) {
-            btns.push(
-              `<button class="btn" id="btn-fleet-open-market" style="width:100%;">📦 Open Supply Market &amp; Bank (B)</button>`
-            );
-          }
-          return btns.length > 0
-            ? `<div style="display:flex;flex-direction:column;gap:5px;margin-top:6px;">${btns.join('')}</div>`
-            : this.renderUnblockAdviceHtml(trainAdvice, 'How to Manufacture This Train');
-        })()
-      : '';
+      }
+    }
 
     this.drawerEl.innerHTML = `
       <div class="drawer-header">
-        <span class="drawer-title">Trains &amp; Locomotive Workshop</span>
+        <span class="drawer-title">🏭 Locomotive &amp; Carriage Works</span>
         <button class="btn" id="btn-close-drawer">✕</button>
       </div>
       <div class="row" style="gap:4px;margin-bottom:8px;">
-        <button class="btn ${this.fleetTab === 'build' ? 'active' : ''}" id="tab-fleet-build" style="flex:1;">🚂 Manufacture Train</button>
-        <button class="btn ${this.fleetTab === 'active' ? 'active' : ''}" id="tab-fleet-active" style="flex:1;">🔧 Active Trains (${trainsList.length})</button>
+        <button class="btn ${this.workshopTab === 'stock' ? 'active' : ''}" id="tab-ws-stock" style="flex:1;">🏭 Stock → Stalls</button>
+        <button class="btn ${this.workshopTab === 'quick' ? 'active' : ''}" id="tab-ws-quick" style="flex:1;">⚡ Quick Train</button>
+        <button class="btn ${this.workshopTab === 'overhaul' ? 'active' : ''}" id="tab-ws-overhaul" style="flex:1;">🔧 Overhaul</button>
       </div>
-      ${
-        this.fleetTab === 'active'
-          ? trainsHtml || '<div class="muted">No active trains yet — switch to Manufacture Train above!</div>'
-          : `<div class="card" style="border-color:var(--border-brass);">
-               <div class="row" style="margin-bottom:5px;">
-                 <span style="font-weight:700;color:var(--accent-gold);">Manufacture Train</span>
-                 <span class="muted">Town Tier Lv ${maxTownLv}</span>
-               </div>
-               <div class="muted" style="margin-bottom:6px;padding:4px 6px;background:rgba(112,79,36,0.1);border-radius:5px;">
-                 Stock: <strong>${Math.floor(stock.iron)}</strong> Fe · <strong>${Math.floor(stock.timber)}</strong> T · <strong>${Math.floor(stock.ingots)}</strong> Ing · <strong>${Math.floor(stock.plates)}</strong> Plt · <strong>${Math.floor(stock.parts)}</strong> Prt
-               </div>
-               ${
-                 depots.length === 0
-                   ? `<div class="muted" style="margin-bottom:6px;">No tracked Station yet. Build your first Train Station beside Millbrook so trains can spawn on track!</div>
-                      <button class="btn btn-primary" id="btn-fleet-build-first-station" style="width:100%;margin-bottom:6px;">Build First Station at Millbrook</button>`
-                   : `<div class="row" style="margin-bottom:6px;">
-                        <span class="muted">Spawn at:</span>
-                        <select id="comp-depot" style="flex:1;">
-                          ${depots.map((d) => `<option value="${d.id}" ${d.id === this.composeDepotId ? 'selected' : ''}>${d.name}</option>`).join('')}
-                        </select>
-                      </div>`
-               }
-               <div class="muted" style="font-size:10px;margin-bottom:3px;color:var(--accent-gold);">Early Pioneers (1804–1829)</div>
-               <div class="row" style="margin-bottom:5px;flex-wrap:wrap;gap:4px;">
-                 ${renderLocoBtns(earlyLocos)}
-               </div>
-               <div class="muted" style="font-size:10px;margin-bottom:3px;">Victorian &amp; Express Era</div>
-               <div class="row" style="margin-bottom:6px;flex-wrap:wrap;gap:4px;">
-                 ${renderLocoBtns(laterLocos)}
-               </div>
-               <div class="muted" style="font-size:10px;padding:4px 6px;margin-bottom:6px;background:rgba(112,79,36,0.1);border-radius:5px;">
-                 <strong>${selSpec.eraLabel}</strong> · Speed ${selSpec.baseMaxSpeed.toFixed(2)} u/s · Power ${selSpec.tractivePower}
-               </div>
-               <div class="row" style="margin-bottom:5px;flex-wrap:wrap;">
-                 <span class="muted" style="font-size:10px;">Presets:</span>
-                 <button class="btn" data-preset="starter" style="font-size:10px;padding:2px 6px;">Starter Mix</button>
-                 <button class="btn" data-preset="ore" style="font-size:10px;padding:2px 6px;">Coal/Iron</button>
-                 <button class="btn" data-preset="timber" style="font-size:10px;padding:2px 6px;">Timber/Plates</button>
-                 <button class="btn" data-preset="water" style="font-size:10px;padding:2px 6px;">Water</button>
-               </div>
-               <div class="muted" style="margin-bottom:4px;">Wagons (${this.composeWagons.length}/5): ${this.composeWagons.map((w) => WAGON_SPECS[w].label.split(' ')[0]).join(', ') || 'None'}</div>
-               <div class="row" style="margin-bottom:6px;flex-wrap:wrap;gap:4px;">
-                 <button class="btn" data-add-wag="hopper" title="Carries Coal or Iron Ore">+ Hopper</button>
-                 <button class="btn" data-add-wag="flatbed" title="Carries Timber, Steel Ingots & Plates">+ Flatbed</button>
-                 <button class="btn" data-add-wag="boxcar" style="${boxcarLocked ? 'opacity:0.72;' : ''}" title="${boxcarLocked ? 'Requires Town Lv 2 (Foundry Town)' : 'Carries Ingots, Steel Plates & Machined Parts (25 cap)'}">${boxcarLocked ? '🔒 ' : ''}+ Boxcar</button>
-                 <button class="btn" data-add-wag="tanker" title="Carries Water for Highland Towers">+ Tanker</button>
-                 <button class="btn" id="comp-clear-wag">Clear</button>
-               </div>
-               <div class="row" style="margin-bottom:6px;">
-                 <span class="muted">Assign Line:</span>
-                 <select id="comp-line" style="flex:1;">
-                   <option value="">-- Idle --</option>
-                   ${lines.map((l) => `<option value="${l.id}" ${l.id === this.composeLineId ? 'selected' : ''}>${l.name}</option>`).join('')}
-                 </select>
-               </div>
-               <div style="display:flex;flex-wrap:wrap;gap:4px;margin-bottom:6px;">${costChecklistHtml}</div>
-               <button class="btn btn-primary" id="btn-build-train" style="width:100%;" ${!buildCheck.ok || depots.length === 0 ? 'disabled' : ''}>${buildCheck.ok ? 'Manufacture & Dispatch Train' : buildCheck.reason}</button>
-               ${actionableBuyBlock}
-             </div>`
-      }
+      ${bodyHtml}
     `;
 
     this.bindUnblockButtons(this.drawerEl);
     this.drawerEl.querySelector('#btn-close-drawer')!.addEventListener('click', () => this.toggleDrawer('none'));
-    this.drawerEl.querySelector('#btn-up-plates-cap')?.addEventListener('click', () => {
-      const res = upgradeStockStorage(this.state, 'plates');
-      if (res.ok) {
-        this.cb.onPlaySound('build');
-        this.pushToast(`Steel Plates storage expanded to ${res.newCap} (Lv ${res.newLevel})!`);
-        this.renderBankDrawer();
-        this.renderInspector();
-        this.renderDock();
-      } else if (res.reason) {
-        this.pushToast(res.reason);
-      }
+    this.drawerEl.querySelector('#tab-ws-stock')!.addEventListener('click', () => {
+      this.workshopTab = 'stock';
+      this.renderWorkshopDrawer();
     });
-    this.drawerEl.querySelector('#btn-up-parts-cap')?.addEventListener('click', () => {
-      const res = upgradeStockStorage(this.state, 'parts');
-      if (res.ok) {
-        this.cb.onPlaySound('build');
-        this.pushToast(`Machined Parts storage expanded to ${res.newCap} (Lv ${res.newLevel})!`);
-        this.renderBankDrawer();
-        this.renderInspector();
-        this.renderDock();
-      } else if (res.reason) {
-        this.pushToast(res.reason);
-      }
+    this.drawerEl.querySelector('#tab-ws-quick')!.addEventListener('click', () => {
+      this.workshopTab = 'quick';
+      this.renderWorkshopDrawer();
     });
-    this.drawerEl.querySelector('#tab-fleet-build')!.addEventListener('click', () => {
-      this.fleetTab = 'build';
-      this.renderFleetDrawer();
+    this.drawerEl.querySelector('#tab-ws-overhaul')!.addEventListener('click', () => {
+      this.workshopTab = 'overhaul';
+      this.renderWorkshopDrawer();
     });
-    this.drawerEl.querySelector('#tab-fleet-active')!.addEventListener('click', () => {
-      this.fleetTab = 'active';
-      this.renderFleetDrawer();
+    this.drawerEl.querySelectorAll('[data-loco]').forEach((el) => {
+      el.addEventListener('click', () => {
+        this.composeLoco = (el as HTMLElement).dataset.loco as LocoType;
+        this.renderWorkshopDrawer();
+      });
     });
     this.drawerEl.querySelector('#btn-fleet-unveil')?.addEventListener('click', () => {
       this.cb.onTriggerEraUnveiling();
     });
     this.drawerEl.querySelector('#btn-fleet-switch-unlocked')?.addEventListener('click', (e) => {
       this.composeLoco = (e.currentTarget as HTMLElement).dataset.switchLoco as LocoType;
-      this.renderFleetDrawer();
+      this.renderWorkshopDrawer();
+    });
+    this.drawerEl.querySelector('#btn-ws-build-loco')?.addEventListener('click', () => {
+      const res = manufactureLocomotiveToYard(this.state, this.composeLoco, this.composeDepotId || undefined);
+      if (res.ok && res.train) {
+        this.cb.onPlaySound('whistle');
+        this.composerTrainId = res.train.id;
+        this.pushToast(`Built ${res.train.name} into Engine Stall! Open Trains (T) to couple wagons.`);
+        this.renderWorkshopDrawer();
+        this.renderInspector();
+        this.renderDock();
+      } else if (res.reason) {
+        this.pushToast(res.reason);
+      }
+    });
+    this.drawerEl.querySelector('#btn-ws-cash-loco')?.addEventListener('click', () => {
+      const res = buyAndManufactureLocomotiveToYardWithCash(this.state, this.composeLoco, this.composeDepotId || undefined);
+      if (res.ok && res.train) {
+        this.cb.onPlaySound('whistle');
+        this.composerTrainId = res.train.id;
+        this.pushToast(`Imported ${res.importedSummary ?? 'supplies'} & built ${res.train.name} into Stall (-$${res.totalCashSpent})!`);
+        this.renderWorkshopDrawer();
+        this.renderInspector();
+        this.renderDock();
+      } else if (res.reason) {
+        this.pushToast(res.reason);
+      }
+    });
+    this.drawerEl.querySelectorAll('[data-ws-build-wag]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const wt = (el as HTMLElement).dataset.wsBuildWag as WagonType;
+        const res = manufactureWagonToYard(this.state, wt);
+        if (res.ok) {
+          this.cb.onPlaySound('build');
+          this.pushToast(`Built ${WAGON_SPECS[wt].label} into Wagon Stall!`);
+          this.renderWorkshopDrawer();
+          this.renderInspector();
+          this.renderDock();
+        } else if (res.reason) {
+          this.pushToast(res.reason);
+        }
+      });
+    });
+    this.drawerEl.querySelectorAll('[data-ws-cash-wag]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const wt = (el as HTMLElement).dataset.wsCashWag as WagonType;
+        const res = buyAndManufactureWagonToYardWithCash(this.state, wt);
+        if (res.ok) {
+          this.cb.onPlaySound('build');
+          this.pushToast(`Built ${WAGON_SPECS[wt].label} into Wagon Stall (-$${res.totalCashSpent})!`);
+          this.renderWorkshopDrawer();
+          this.renderInspector();
+          this.renderDock();
+        } else if (res.reason) {
+          this.pushToast(res.reason);
+        }
+      });
+    });
+    this.drawerEl.querySelector('#btn-ws-goto-trains')?.addEventListener('click', () => {
+      this.activeDrawer = 'fleet';
+      this.renderDrawer();
+      this.renderDock();
     });
     this.drawerEl.querySelector('#btn-buy-and-build-train')?.addEventListener('click', () => {
       const res = buyAndBuildTrainWithCash(
@@ -2744,13 +3636,14 @@ export class GameHud {
       );
       if (res.ok && res.train) {
         this.cb.onPlaySound('whistle');
+        this.composerTrainId = res.train.id;
         this.pushToast(
           res.importedSummary
             ? `Imported ${res.importedSummary} & dispatched ${res.train.name}! (-$${res.totalCashSpent})`
             : `Dispatched ${res.train.name}!`
         );
         this.renderHint();
-        this.renderFleetDrawer();
+        this.renderWorkshopDrawer();
         this.renderDock();
         this.cb.onTrainLaunched(res.train.id);
       } else if (res.reason) {
@@ -2762,7 +3655,7 @@ export class GameHud {
       if (res.ok) {
         this.cb.onPlaySound('cash');
         this.pushToast(`Sold ${res.summary} (+$${res.revenue})`);
-        this.renderFleetDrawer();
+        this.renderWorkshopDrawer();
         this.renderDock();
       }
     });
@@ -2779,12 +3672,6 @@ export class GameHud {
     this.drawerEl.querySelector('#comp-line')?.addEventListener('change', (e) => {
       this.composeLineId = (e.target as HTMLSelectElement).value;
     });
-    this.drawerEl.querySelectorAll('[data-loco]').forEach((el) => {
-      el.addEventListener('click', () => {
-        this.composeLoco = (el as HTMLElement).dataset.loco as LocoType;
-        this.renderFleetDrawer();
-      });
-    });
     this.drawerEl.querySelectorAll('[data-preset]').forEach((el) => {
       el.addEventListener('click', () => {
         const p = (el as HTMLElement).dataset.preset;
@@ -2796,20 +3683,20 @@ export class GameHud {
               : p === 'water'
                 ? ['tanker', 'tanker']
                 : ['hopper', 'hopper'];
-        this.renderFleetDrawer();
+        this.renderWorkshopDrawer();
       });
     });
     this.drawerEl.querySelectorAll('[data-add-wag]').forEach((el) => {
       el.addEventListener('click', () => {
         if (this.composeWagons.length < 5) {
           this.composeWagons.push((el as HTMLElement).dataset.addWag as WagonType);
-          this.renderFleetDrawer();
+          this.renderWorkshopDrawer();
         }
       });
     });
     this.drawerEl.querySelector('#comp-clear-wag')?.addEventListener('click', () => {
       this.composeWagons = [];
-      this.renderFleetDrawer();
+      this.renderWorkshopDrawer();
     });
     this.drawerEl.querySelector('#btn-build-train')?.addEventListener('click', () => {
       const buildCost = computeTrainComposeCost(this.composeLoco, this.composeWagons);
@@ -2821,6 +3708,7 @@ export class GameHud {
         this.composeLineId || null
       );
       if (res.ok && res.train) {
+        this.composerTrainId = res.train.id;
         this.cb.onRecordUndo({
           kind: 'build_train',
           label: `Build ${res.train.name}`,
@@ -2829,64 +3717,103 @@ export class GameHud {
         });
         this.cb.onPlaySound('whistle');
         this.pushToast(`Dispatched ${res.train.name}!`);
-        this.renderFleetDrawer();
+        this.renderWorkshopDrawer();
+        this.renderDock();
         this.cb.onTrainLaunched(res.train.id);
       } else if (res.reason) {
         this.pushToast(res.reason);
       }
     });
-    this.drawerEl.querySelectorAll('[data-assign-train]').forEach((el) => {
-      el.addEventListener('change', () => {
-        const sel = el as HTMLSelectElement;
-        const tr = this.state.trains[sel.dataset.assignTrain!];
-        if (!tr) return;
-        tr.lineId = sel.value || null;
-        tr.currentStopIndex = 0;
-        tr.path = [];
-        tr.status = tr.lineId ? 'running' : 'idle';
-        this.renderFleetDrawer();
-        if (tr.lineId) this.cb.onFocusLine(tr.lineId);
-      });
+    this.drawerEl.querySelector('#sel-overhaul-train')?.addEventListener('change', (e) => {
+      this.overhaulTrainId = (e.target as HTMLSelectElement).value;
+      this.renderWorkshopDrawer();
     });
-    this.drawerEl.querySelectorAll('[data-follow-train]').forEach((el) => {
-      el.addEventListener('click', () => {
-        this.cb.onFollowTrain((el as HTMLElement).dataset.followTrain!);
-      });
-    });
-    this.drawerEl.querySelectorAll('[data-closeup-train]').forEach((el) => {
-      el.addEventListener('click', () => {
-        this.cb.onCloseUpTrain((el as HTMLElement).dataset.closeupTrain!);
-      });
-    });
-    this.drawerEl.querySelectorAll('[data-inspect-train]').forEach((el) => {
-      el.addEventListener('click', () => {
-        this.selectTrain((el as HTMLElement).dataset.inspectTrain!);
-      });
-    });
-    this.drawerEl.querySelectorAll('[data-refuel-train]').forEach((el) => {
-      el.addEventListener('click', () => {
-        const res = emergencyRefuelTrain(this.state, (el as HTMLElement).dataset.refuelTrain!);
+    const ot = this.overhaulTrainId ? this.state.trains[this.overhaulTrainId] : undefined;
+    if (ot) {
+      this.drawerEl.querySelector('#ws-up-boiler')?.addEventListener('click', () => {
+        const res = upgradeTrain(this.state, ot.id, 'boiler');
         if (res.ok) {
-          this.cb.onPlaySound('whistle');
-          this.pushToast(`Refueled train on site (-$${res.fee})`);
-          this.renderFleetDrawer();
+          this.cb.onPlaySound('build');
+          this.pushToast(`Upgraded ${ot.name} Boiler!`);
+          this.renderWorkshopDrawer();
+          this.renderInspector();
+        }
+      });
+      this.drawerEl.querySelector('#ws-up-tender')?.addEventListener('click', () => {
+        const res = upgradeTrain(this.state, ot.id, 'tender');
+        if (res.ok) {
+          this.cb.onPlaySound('build');
+          this.pushToast(`Upgraded ${ot.name} Tender!`);
+          this.renderWorkshopDrawer();
+          this.renderInspector();
+        }
+      });
+      this.drawerEl.querySelector('#ws-up-brakes')?.addEventListener('click', () => {
+        const res = upgradeTrain(this.state, ot.id, 'brakes');
+        if (res.ok) {
+          this.cb.onPlaySound('build');
+          this.pushToast(`Upgraded ${ot.name} Brakes!`);
+          this.renderWorkshopDrawer();
+          this.renderInspector();
+        }
+      });
+      this.drawerEl.querySelector('#ws-rename-btn')?.addEventListener('click', () => {
+        const input = this.drawerEl.querySelector('#ws-train-name') as HTMLInputElement | null;
+        if (!input) return;
+        const res = renameTrain(this.state, ot.id, input.value);
+        if (res.ok) {
+          this.pushToast(`Renamed trainset to ${ot.name}`);
+          this.renderWorkshopDrawer();
+          this.renderInspector();
+        }
+      });
+      this.drawerEl.querySelectorAll('[data-ws-livery]').forEach((el) => {
+        el.addEventListener('click', () => {
+          const color = (el as HTMLElement).dataset.wsLivery ?? '';
+          const res = setTrainLivery(this.state, ot.id, color);
+          if (res.ok) {
+            this.cb.onPlaySound('build');
+            this.renderWorkshopDrawer();
+            this.renderInspector();
+          } else if (res.reason) {
+            this.pushToast(res.reason);
+          }
+        });
+      });
+      this.drawerEl.querySelector('#ws-polish-btn')?.addEventListener('click', () => {
+        const res = polishTrain(this.state, ot.id);
+        if (res.ok) {
+          this.cb.onPlaySound('cash');
+          this.renderWorkshopDrawer();
           this.renderInspector();
         } else if (res.reason) {
           this.pushToast(res.reason);
         }
       });
-    });
-    this.drawerEl.querySelectorAll('[data-tow-train]').forEach((el) => {
-      el.addEventListener('click', () => {
-        const res = emergencyTowTrain(this.state, (el as HTMLElement).dataset.towTrain!);
+      this.drawerEl.querySelector('#ws-repair-btn')?.addEventListener('click', () => {
+        const res = repairTrain(this.state, ot.id);
         if (res.ok) {
-          this.cb.onPlaySound('whistle');
-          this.pushToast(`Towed to ${res.depotName} (-$${res.fee})`);
-          this.renderFleetDrawer();
+          this.cb.onPlaySound('build');
+          this.renderWorkshopDrawer();
           this.renderInspector();
+        } else if (res.reason) {
+          this.pushToast(res.reason);
         }
       });
-    });
+      this.drawerEl.querySelector('#ws-decomm-btn')?.addEventListener('click', () => {
+        const res = decommissionTrain(this.state, ot.id);
+        if (res.ok) {
+          this.cb.onPlaySound('cash');
+          this.pushToast(`Scrapped ${res.name} (+$${res.refund?.cash ?? 0})`);
+          if (this.selectedTrainId === ot.id) this.selectedTrainId = null;
+          if (this.composerTrainId === ot.id) this.composerTrainId = null;
+          this.overhaulTrainId = null;
+          this.renderWorkshopDrawer();
+          this.renderInspector();
+          this.renderDock();
+        }
+      });
+    }
   }
 
   renderInspector(): void {
@@ -2964,18 +3891,47 @@ export class GameHud {
         (t.wagons.length < 5 &&
           wagonTypes.some((wt) => WAGON_SPECS[wt].requiredTownLevel <= maxTownLv && !canAffordCost(this.state, WAGON_SPECS[wt].cost).ok));
 
+      const trainPerf = evaluateConsistPerformance(
+        this.state,
+        {
+          locoType: t.locoType,
+          wagons: t.wagons.map((w) => w.type),
+          boilerLevel: t.boilerLevel,
+          tenderLevel: t.tenderLevel,
+          brakeLevel: t.brakeLevel,
+          condition: t.condition,
+          polished: t.polished,
+        },
+        t.lineId
+      );
+      const inspYardCap = getYardCapacity(this.state);
+
       this.inspectorEl.style.display = 'block';
       this.inspectorEl.innerHTML = `
         <div class="drawer-header">
           <span class="drawer-title">🚂 ${t.name}${t.polished ? ' ✨' : ''}</span>
           <button class="btn" id="btn-close-insp">✕</button>
         </div>
-        <div class="muted">${LOCO_SPECS[t.locoType].label} · Condition ${cond}%</div>
+        ${renderConsistStripSvg(t, true)}
+        <div class="row" style="margin-top:4px;">
+          <span class="muted">${LOCO_SPECS[t.locoType].label} · ${cond}%</span>
+          <strong style="font-size:11px;color:var(--accent-green);">Est. $${Math.round(trainPerf.incomePerMin)}/min</strong>
+        </div>
         <div style="margin:4px 0;" data-live="train-status">${this.formatTrainStatus(t.status, t.speed)}</div>
         <div class="muted">Coal: ${Math.round(t.coal)}/${t.maxCoal}</div>
         <div class="fuel-bar-wrap"><div class="fuel-coal" data-live="train-coal" style="width:${Math.round((t.coal / t.maxCoal) * 100)}%"></div></div>
         <div class="muted">Water: ${Math.round(t.water)}/${t.maxWater}</div>
         <div class="fuel-bar-wrap"><div class="fuel-water" data-live="train-water" style="width:${Math.round((t.water / t.maxWater) * 100)}%"></div></div>
+        <div class="row" style="gap:4px;margin-top:6px;flex-wrap:wrap;">
+          <button class="btn btn-primary" id="insp-open-composer" style="flex:1 1 46%;font-size:11px;">🎛 Consist &amp; Compare (T)</button>
+          <button class="btn" id="insp-define-line" style="flex:1 1 46%;font-size:11px;">✨ Define New Line</button>
+          ${
+            t.parkedInYard
+              ? `<button class="btn btn-primary" id="insp-dispatch-yard" style="flex:1 1 46%;font-size:11px;">▶ Dispatch</button>`
+              : `<button class="btn" id="insp-park-yard" style="flex:1 1 46%;font-size:11px;" ${inspYardCap.usedLocoStalls >= inspYardCap.maxLocoStalls ? 'disabled title="Engine Stalls full"' : ''}>🏠 Park in Stall</button>`
+          }
+          <button class="btn" id="insp-open-workshop" style="flex:1 1 46%;font-size:11px;">🔧 Overhaul (W)</button>
+        </div>
 
         ${
           assignedLine && !lineFlow.ok
@@ -3099,6 +4055,50 @@ export class GameHud {
         this.selectedTrainId = null;
         this.confirmDecommissionTrainId = null;
         this.renderInspector();
+      });
+      this.inspectorEl.querySelector('#insp-open-composer')?.addEventListener('click', () => {
+        this.composerTrainId = t.id;
+        this.activeDrawer = 'fleet';
+        this.renderHint();
+        this.renderDrawer();
+        this.renderDock();
+      });
+      this.inspectorEl.querySelector('#insp-define-line')?.addEventListener('click', () => {
+        this.startDefineLineForTrain(t.id);
+      });
+      this.inspectorEl.querySelector('#insp-park-yard')?.addEventListener('click', () => {
+        const res = parkTrainInYard(this.state, t.id);
+        if (res.ok) {
+          this.cb.onPlaySound('build');
+          this.cb.onFollowTrain(null);
+          this.pushToast(`Parked ${t.name} in ${res.yardName}`);
+          this.renderInspector();
+          this.renderDrawer();
+          this.renderDock();
+        } else if (res.reason) {
+          this.pushToast(res.reason);
+        }
+      });
+      this.inspectorEl.querySelector('#insp-dispatch-yard')?.addEventListener('click', () => {
+        const res = dispatchTrainFromYard(this.state, t.id);
+        if (res.ok) {
+          this.cb.onPlaySound('whistle');
+          this.pushToast(`Dispatched ${t.name} from ${res.spawnName}!`);
+          this.renderInspector();
+          this.renderDrawer();
+          this.renderDock();
+          this.cb.onTrainLaunched(t.id);
+        } else if (res.reason) {
+          this.pushToast(res.reason);
+        }
+      });
+      this.inspectorEl.querySelector('#insp-open-workshop')?.addEventListener('click', () => {
+        this.overhaulTrainId = t.id;
+        this.workshopTab = 'overhaul';
+        this.activeDrawer = 'workshop';
+        this.renderHint();
+        this.renderDrawer();
+        this.renderDock();
       });
       this.inspectorEl.querySelector('#insp-fix-train-line')?.addEventListener('click', (ev) => {
         const lid = (ev.currentTarget as HTMLElement).dataset.lineId!;
@@ -3415,7 +4415,38 @@ export class GameHud {
         };
 
         if (bld.type === 'railworks' || bld.type === 'depot') {
+          const yCap = getYardCapacity(this.state);
+          const parkedHere = Object.values(this.state.trains).filter(
+            (tr) => tr.parkedInYard && (bld.type === 'railworks' ? !tr.yardBuildingId || tr.yardBuildingId === bld.id : tr.yardBuildingId === bld.id)
+          );
+          const spareWagons = this.state.yardWagons ?? [];
           quickActionHtml = `
+            <div class="card" style="border-color:var(--border-brass);margin-bottom:8px;">
+              <div class="row" style="margin-bottom:4px;">
+                <strong>🏠 Yard &amp; Stalls</strong>
+                <span class="muted">${yCap.usedLocoStalls}/${yCap.maxLocoStalls} Locos · ${yCap.usedWagonStalls}/${yCap.maxWagonStalls} Wagons</span>
+              </div>
+              ${
+                parkedHere.length > 0
+                  ? parkedHere
+                      .map(
+                        (pt) => `
+                          <div class="row" style="margin-bottom:4px;gap:4px;">
+                            <span style="font-size:11px;flex:1;"><strong>${pt.name}</strong> (${pt.wagons.length}w)</span>
+                            <button class="btn" data-insp-compose-parked="${pt.id}" style="padding:2px 6px;font-size:10px;">🎛 Compose</button>
+                            <button class="btn btn-primary" data-insp-dispatch-parked="${pt.id}" style="padding:2px 6px;font-size:10px;">▶ Dispatch</button>
+                          </div>
+                        `
+                      )
+                      .join('')
+                  : '<div class="muted" style="font-size:10px;margin-bottom:4px;">No locomotives parked here right now.</div>'
+              }
+              ${
+                spareWagons.length > 0
+                  ? `<div class="muted" style="font-size:10px;">Spare Wagons: ${spareWagons.map((w) => WAGON_SPECS[w].label.split(' ')[0]).join(', ')}</div>`
+                  : ''
+              }
+            </div>
             ${
               allLines.length > 0
                 ? `<div class="card" style="border-color:var(--border-brass);margin-bottom:8px;">
@@ -3429,7 +4460,10 @@ export class GameHud {
                    </div>`
                 : ''
             }
-            <button class="btn btn-primary" id="btn-insp-buy-train" style="width:100%;margin-bottom:6px;">+ Customize Train (Fleet / Depot)</button>
+            <div class="row" style="gap:4px;margin-bottom:6px;">
+              <button class="btn btn-primary" id="btn-insp-buy-train" style="flex:1;">🏭 Workshop (W)</button>
+              <button class="btn" id="btn-insp-open-trains" style="flex:1;">🚂 Consist Stalls (T)</button>
+            </div>
             ${
               bld.type === 'railworks'
                 ? `<button class="btn" id="btn-insp-supply" style="width:100%;margin-bottom:8px;" ${this.state.cash < EMERGENCY_SUPPLY_COST ? 'disabled' : ''}>🚂 Order Supply ($${EMERGENCY_SUPPLY_COST} → +${EMERGENCY_SUPPLY_AMOUNT} Fe, +${EMERGENCY_SUPPLY_AMOUNT} T)</button>`
@@ -3648,7 +4682,7 @@ export class GameHud {
             : '';
 
         const trainsHere = Object.values(this.state.trains).filter(
-          (tr) => tr.lastHexKey === tile.key || tr.trail.some((s) => s.hexKey === tile.key)
+          (tr) => !tr.parkedInYard && (tr.lastHexKey === tile.key || tr.trail.some((s) => s.hexKey === tile.key))
         );
         const trainsHereHtml =
           trainsHere.length > 0
@@ -3768,10 +4802,42 @@ export class GameHud {
         });
         this.inspectorEl.querySelector('#btn-insp-buy-train')?.addEventListener('click', () => {
           this.composeDepotId = bld.id;
+          this.workshopTab = 'stock';
+          this.activeDrawer = 'workshop';
+          this.renderHint();
+          this.renderDrawer();
+          this.renderDock();
+        });
+        this.inspectorEl.querySelector('#btn-insp-open-trains')?.addEventListener('click', () => {
           this.activeDrawer = 'fleet';
           this.renderHint();
           this.renderDrawer();
           this.renderDock();
+        });
+        this.inspectorEl.querySelectorAll('[data-insp-compose-parked]').forEach((el) => {
+          el.addEventListener('click', () => {
+            this.composerTrainId = (el as HTMLElement).dataset.inspComposeParked!;
+            this.activeDrawer = 'fleet';
+            this.renderHint();
+            this.renderDrawer();
+            this.renderDock();
+          });
+        });
+        this.inspectorEl.querySelectorAll('[data-insp-dispatch-parked]').forEach((el) => {
+          el.addEventListener('click', () => {
+            const tid = (el as HTMLElement).dataset.inspDispatchParked!;
+            const res = dispatchTrainFromYard(this.state, tid);
+            if (res.ok) {
+              this.cb.onPlaySound('whistle');
+              this.pushToast(`Dispatched ${res.train?.name ?? 'train'}!`);
+              this.renderInspector();
+              this.renderDrawer();
+              this.renderDock();
+              this.cb.onTrainLaunched(tid);
+            } else if (res.reason) {
+              this.pushToast(res.reason);
+            }
+          });
         });
         this.inspectorEl.querySelector('#btn-depot-quick-launch')?.addEventListener('click', () => {
           const lineId = (this.inspectorEl.querySelector('#sel-depot-line') as HTMLSelectElement | null)?.value;

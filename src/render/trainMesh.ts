@@ -1134,7 +1134,11 @@ export class TrainRenderer {
     rolloutOverride?: { trainId: string; offsetAlongTrack: number; extraWheelAngle: number } | null
   ): LocoExhaustSource[] {
     const exhausts: LocoExhaustSource[] = [];
-    const aliveIds = new Set(Object.keys(state.trains));
+    const aliveIds = new Set(
+      Object.values(state.trains)
+        .filter((t) => !t.parkedInYard)
+        .map((t) => t.id)
+    );
 
     for (const [id, vis] of this.visuals.entries()) {
       if (!aliveIds.has(id)) {
@@ -1146,6 +1150,7 @@ export class TrainRenderer {
     const tempVec = new THREE.Vector3();
 
     for (const train of Object.values(state.trains)) {
+      if (train.parkedInYard) continue;
       const lineColor = (train.lineId && state.lines[train.lineId]?.color) || '#69727a';
       const condBucket = (train.condition ?? 100) < 45 ? 0 : 1;
       const sig = `${train.locoType}:${train.wagons.map((w) => w.type).join(',')}:${lineColor}:${train.liveryColor ?? ''}:${train.polished ? 1 : 0}:${condBucket}`;

@@ -17,6 +17,7 @@ interface BuildingVisual {
   waterwheel?: THREE.Object3D;
   waterRing?: THREE.Mesh;
   level: number;
+  yardStockSig?: string;
 }
 
 const ICON_COLORS: Record<BuildingType, string> = {
@@ -332,26 +333,91 @@ export class BuildingRenderer {
       g.add(ring);
       waterRing = ring;
     } else if (bld.type === 'depot') {
-      const shed = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.28, 0.36), brickMat);
-      shed.position.set(0, 0.14, -0.26);
+      // Gravel yard apron + twin siding rails parallel to shed
+      const apron = new THREE.Mesh(new THREE.BoxGeometry(0.78, 0.03, 0.62), stoneMat);
+      apron.position.set(0, 0.015, 0.02);
+      apron.receiveShadow = true;
+      g.add(apron);
+
+      const shed = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.28, 0.34), brickMat);
+      shed.position.set(0, 0.14, -0.24);
       shed.castShadow = true;
       g.add(shed);
 
       const portal = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.23, 0.04), stoneMat);
-      portal.position.set(0, 0.12, -0.075);
+      portal.position.set(0, 0.12, -0.065);
       g.add(portal);
 
       const shedWin = new THREE.Mesh(new THREE.PlaneGeometry(0.14, 0.09), warmWinMat);
-      shedWin.position.set(0.24, 0.16, -0.078);
+      shedWin.position.set(0.24, 0.16, -0.068);
       g.add(shedWin);
 
-      const roof = createPitchedRoof(0.74, 0.13, 0.4, roofMat, ironMat, brickMat);
-      roof.position.set(0, 0.28, -0.26);
+      const roof = createPitchedRoof(0.72, 0.13, 0.38, roofMat, ironMat, brickMat);
+      roof.position.set(0, 0.28, -0.24);
       g.add(roof);
 
       const sideWin = new THREE.Mesh(new THREE.PlaneGeometry(0.16, 0.09), warmWinMat);
-      sideWin.position.set(0, 0.16, -0.078);
+      sideWin.position.set(0, 0.16, -0.068);
       g.add(sideWin);
+
+      // Siding rails for parked rolling stock
+      for (const rz of [0.16, 0.26]) {
+        const sidingRail = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.014, 0.014), ironMat);
+        sidingRail.position.set(0, 0.034, rz);
+        g.add(sidingRail);
+      }
+
+      if (bld.level >= 2) {
+        const bay2 = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.24, 0.26), brickMat);
+        bay2.position.set(-0.22, 0.13, 0.22);
+        bay2.castShadow = true;
+        g.add(bay2);
+        const bay2Roof = createPitchedRoof(0.35, 0.1, 0.3, roofMat, ironMat, brickMat);
+        bay2Roof.position.set(-0.22, 0.25, 0.22);
+        g.add(bay2Roof);
+      }
+
+      if (bld.level >= 3) {
+        const turntable = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.15, 0.025, 16), ironMat);
+        turntable.position.set(0.2, 0.036, 0.2);
+        g.add(turntable);
+        const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.016, 0.06), brassMat);
+        bridge.position.set(0.2, 0.052, 0.2);
+        bridge.rotation.y = 0.45;
+        g.add(bridge);
+      }
+
+      // Render miniature parked locomotives and spare wagons sitting on the yard sidings
+      const parkedLocos = Object.values(state.trains).filter(
+        (t) => t.parkedInYard && (t.yardBuildingId === bld.id || !t.yardBuildingId)
+      );
+      parkedLocos.slice(0, 3).forEach((pt, idx) => {
+        const px = -0.22 + idx * 0.22;
+        const pz = -0.02;
+        const locoColor = pt.liveryColor || '#4d5661';
+        const locoMat = new THREE.MeshStandardMaterial({ color: locoColor, roughness: 0.55, metalness: 0.35 });
+        const body = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.08, 0.07), locoMat);
+        body.position.set(px, 0.075, pz);
+        body.castShadow = true;
+        g.add(body);
+        const stack = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.014, 0.06, 8), ironMat);
+        stack.position.set(px + 0.04, 0.13, pz);
+        g.add(stack);
+      });
+
+      const spareWagons = state.yardWagons ?? [];
+      spareWagons.slice(0, 4).forEach((wt, idx) => {
+        const wx = -0.25 + idx * 0.17;
+        const wz = 0.21;
+        const wColor =
+          wt === 'hopper' ? '#494e54' : wt === 'flatbed' ? '#8c5e35' : wt === 'boxcar' ? '#8b3e2f' : '#2d7ea8';
+        const wMat = new THREE.MeshStandardMaterial({ color: wColor, roughness: 0.72 });
+        const wHeight = wt === 'flatbed' ? 0.035 : 0.068;
+        const wMesh = new THREE.Mesh(new THREE.BoxGeometry(0.13, wHeight, 0.075), wMat);
+        wMesh.position.set(wx, 0.045 + wHeight * 0.5, wz);
+        wMesh.castShadow = true;
+        g.add(wMesh);
+      });
     } else if (bld.type === 'storage_yard') {
       const deck = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.05, 0.62), stoneMat);
       deck.position.set(0, 0.025, 0);
@@ -675,8 +741,15 @@ export class BuildingRenderer {
     }
 
     for (const bld of Object.values(state.buildings)) {
+      const yardStockSig =
+        bld.type === 'depot'
+          ? `${Object.values(state.trains)
+              .filter((t) => t.parkedInYard && (t.yardBuildingId === bld.id || !t.yardBuildingId))
+              .map((t) => `${t.id}:${t.liveryColor ?? ''}`)
+              .join(',')}|${(state.yardWagons ?? []).join(',')}`
+          : undefined;
       let vis = this.visuals.get(bld.id);
-      if (!vis || vis.level !== bld.level) {
+      if (!vis || vis.level !== bld.level || vis.yardStockSig !== yardStockSig) {
         if (vis) this.group.remove(vis.root);
         const root = new THREE.Group();
         const tile = state.tiles[bld.hexKey];
@@ -696,6 +769,7 @@ export class BuildingRenderer {
           waterwheel: m3.waterwheel,
           waterRing: m3.waterRing,
           level: bld.level,
+          yardStockSig,
         };
         this.visuals.set(bld.id, vis);
       }

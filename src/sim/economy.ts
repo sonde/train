@@ -418,26 +418,18 @@ export function canBuildTrain(
   return canAffordCost(state, cost);
 }
 
-export function buildTrainAtDepot(
+function createTrainRecord(
   state: GameState,
-  depotId: string,
+  hexKey: string,
+  portA: number,
+  portB: number,
   locoType: LocoType,
   wagonTypes: WagonType[],
   lineId: string | null,
-  customName?: string
-): { ok: boolean; train?: TrainState; reason?: string } {
-  const check = canBuildTrain(state, depotId, locoType, wagonTypes);
-  if (!check.ok) return check;
-
-  const depot = state.buildings[depotId]!;
-  const tile = state.tiles[depot.hexKey]!;
-  const cost = computeTrainComposeCost(locoType, wagonTypes);
-  if (!spendCost(state, cost)) {
-    return { ok: false, reason: 'Insufficient manufacturing materials' };
-  }
-
+  customName?: string,
+  parked?: { yardBuildingId?: string }
+): TrainState {
   const spec = LOCO_SPECS[locoType];
-  const rail = tile.rails[0];
   const num = Object.keys(state.trains).length + 1;
   const id = `trn_${state.nextId++}`;
   const defaultTitle =
@@ -454,7 +446,8 @@ export function buildTrainAtDepot(
               : locoType === 'pacific_462'
                 ? `No. ${num} Pacific`
                 : `No. ${num} Mogul`;
-  const train: TrainState = {
+  const isParked = Boolean(parked);
+  return {
     id,
     name: customName ?? defaultTitle,
     locoType,
@@ -473,24 +466,47 @@ export function buildTrainAtDepot(
     maxWater: spec.baseWater,
     speed: 0,
     maxSpeed: spec.baseMaxSpeed,
-    status: lineId ? 'running' : 'idle',
+    status: isParked ? 'parked' : lineId ? 'running' : 'idle',
     waitTimer: 0,
     currentStopIndex: 0,
     path: [],
     pathIndex: 0,
     segProgress: 0.5,
     trail: [],
-    lastHexKey: depot.hexKey,
-    lastInPort: rail.portA,
-    lastOutPort: rail.portB,
+    lastHexKey: hexKey,
+    lastInPort: portA,
+    lastOutPort: portB,
     effort: 0,
     wheelAngle: 0,
     condition: 100,
     polished: false,
     brakeLevel: 1,
+    parkedInYard: isParked,
+    yardBuildingId: parked?.yardBuildingId,
   };
+}
 
-  state.trains[id] = train;
+export function buildTrainAtDepot(
+  state: GameState,
+  depotId: string,
+  locoType: LocoType,
+  wagonTypes: WagonType[],
+  lineId: string | null,
+  customName?: string
+): { ok: boolean; train?: TrainState; reason?: string } {
+  const check = canBuildTrain(state, depotId, locoType, wagonTypes);
+  if (!check.ok) return check;
+
+  const depot = state.buildings[depotId]!;
+  const tile = state.tiles[depot.hexKey]!;
+  const cost = computeTrainComposeCost(locoType, wagonTypes);
+  if (!spendCost(state, cost)) {
+    return { ok: false, reason: 'Insufficient manufacturing materials' };
+  }
+
+  const rail = tile.rails[0];
+  const train = createTrainRecord(state, depot.hexKey, rail.portA, rail.portB, locoType, wagonTypes, lineId, customName);
+  state.trains[train.id] = train;
   return { ok: true, train };
 }
 
@@ -2395,6 +2411,7 @@ export function isBuildingStorageFull(bld: Building): boolean {
 }
 
 export function isTrainIdleFull(train: TrainState): boolean {
+  if (train.parkedInYard) return false;
   if (train.speed >= 0.05) return false;
   const hasCargo = train.wagons.some((w) => w.amount > 0.5);
   if (!hasCargo) return false;
@@ -2404,4 +2421,394 @@ export function isTrainIdleFull(train: TrainState): boolean {
     train.status === 'no_route' ||
     train.status === 'idle'
   );
+}
+
+export interface YardCapacityInfo {
+  usedLocoStalls: number;
+  maxLocoStalls: number;
+  usedWagonStalls: number;
+  maxWagonStalls: number;
+  yards: Building[];
+}
+
+export function getYardCapacity(state: GameState): YardCapacityInfo {
+  const yards = Object.values(state.buildings).filter((b) => b.type === 'depot');
+  let maxLocoStalls = 2;
+  let maxWagonStalls = 6;
+  for (const y of yards) {
+    maxLocoStalls += 2 * y.level;
+    maxWagonStalls += 4 * y.level;
+  }
+  const usedLocoStalls = Object.values(state.trains).filter((t) => Boolean(t.parkedInYard)).length;
+  const usedWagonStalls = (state.yardWagons ?? []).length;
+  return { usedLocoStalls, maxLocoStalls, usedWagonStalls, maxWagonStalls, yards };
+}
+
+export function getPreferredYardBuilding(state: GameState, preferredId?: string): Building | null {
+  if (preferredId) {
+    const pref = state.buildings[preferredId];
+    if (pref && (pref.type === 'depot' || pref.type === 'railworks' || pref.type === 'train_stop')) {
+      return pref;
+    }
+  }
+  const trackedDepot = Object.values(state.buildings).find(
+    (b) => b.type === 'depot' && (state.tiles[b.hexKey]?.rails.length ?? 0) > 0
+  );
+  if (trackedDepot) return trackedDepot;
+  const anyDepot = Object.values(state.buildings).find((b) => b.type === 'depot');
+  if (anyDepot) return anyDepot;
+  return getHubStopBuilding(state) ?? state.buildings[state.railworksId] ?? null;
+}
+
+export function manufactureLocomotiveToYard(
+  state: GameState,
+  locoType: LocoType,
+  yardId?: string,
+  customName?: string
+): { ok: boolean; train?: TrainState; reason?: string } {
+  const maxTownLv = getHighestTownLevel(state);
+  const histUnlock = isLocoUnlockedByHistory(state, locoType, maxTownLv);
+  if (!histUnlock.ok) return { ok: false, reason: histUnlock.reason };
+
+  const cap = getYardCapacity(state);
+  if (cap.usedLocoStalls >= cap.maxLocoStalls) {
+    return {
+      ok: false,
+      reason: 'Engine Stalls full — build or upgrade an Engine Yard & Stalls, or dispatch a parked train',
+    };
+  }
+
+  const cost = LOCO_SPECS[locoType].cost;
+  const afford = canAffordCost(state, cost);
+  if (!afford.ok) return { ok: false, reason: afford.reason };
+
+  const yard = getPreferredYardBuilding(state, yardId);
+  if (!yard) return { ok: false, reason: 'No Engine Yard or Central Railworks available' };
+  const tile = state.tiles[yard.hexKey];
+  const rail = tile?.rails[0];
+
+  if (!spendCost(state, cost)) {
+    return { ok: false, reason: 'Insufficient manufacturing materials' };
+  }
+
+  const train = createTrainRecord(
+    state,
+    yard.hexKey,
+    rail?.portA ?? 3,
+    rail?.portB ?? 0,
+    locoType,
+    [],
+    null,
+    customName,
+    { yardBuildingId: yard.id }
+  );
+  state.trains[train.id] = train;
+  return { ok: true, train };
+}
+
+export function buyAndManufactureLocomotiveToYardWithCash(
+  state: GameState,
+  locoType: LocoType,
+  yardId?: string
+): { ok: boolean; train?: TrainState; totalCashSpent?: number; importedSummary?: string; reason?: string } {
+  const maxTownLv = getHighestTownLevel(state);
+  const histUnlock = isLocoUnlockedByHistory(state, locoType, maxTownLv);
+  if (!histUnlock.ok) return { ok: false, reason: histUnlock.reason };
+
+  const cap = getYardCapacity(state);
+  if (cap.usedLocoStalls >= cap.maxLocoStalls) {
+    return {
+      ok: false,
+      reason: 'Engine Stalls full — build or upgrade an Engine Yard & Stalls, or dispatch a parked train',
+    };
+  }
+
+  const cost = LOCO_SPECS[locoType].cost;
+  const quote = getCashImportQuote(state, cost);
+  const totalNeededCash = cost.cash + quote.totalCash;
+  if (state.cash < totalNeededCash) {
+    return {
+      ok: false,
+      reason: `Need $${totalNeededCash} ($${cost.cash} build + $${quote.totalCash} supplies); have $${Math.floor(state.cash)}`,
+    };
+  }
+
+  if (quote.totalUnits > 0) {
+    const bought = buyMissingResourcesWithCash(state, cost);
+    if (!bought.ok) return { ok: false, reason: bought.reason };
+  }
+
+  const built = manufactureLocomotiveToYard(state, locoType, yardId);
+  if (!built.ok || !built.train) return { ok: false, reason: built.reason };
+  return {
+    ok: true,
+    train: built.train,
+    totalCashSpent: totalNeededCash,
+    importedSummary: quote.label || undefined,
+  };
+}
+
+export function manufactureWagonToYard(
+  state: GameState,
+  wagonType: WagonType
+): { ok: boolean; reason?: string } {
+  const spec = WAGON_SPECS[wagonType];
+  const maxTownLv = getHighestTownLevel(state);
+  if (maxTownLv < spec.requiredTownLevel) {
+    return {
+      ok: false,
+      reason: `${spec.label} requires Town Lv ${spec.requiredTownLevel} (${getTownTierInfo(spec.requiredTownLevel).title})`,
+    };
+  }
+  const cap = getYardCapacity(state);
+  if (cap.usedWagonStalls >= cap.maxWagonStalls) {
+    return {
+      ok: false,
+      reason: 'Wagon Stalls full — build or upgrade an Engine Yard & Stalls, or couple spare wagons onto trains',
+    };
+  }
+  const afford = canAffordCost(state, spec.cost);
+  if (!afford.ok) return afford;
+  if (!spendCost(state, spec.cost)) {
+    return { ok: false, reason: 'Insufficient manufacturing materials' };
+  }
+  if (!Array.isArray(state.yardWagons)) state.yardWagons = [];
+  state.yardWagons.push(wagonType);
+  return { ok: true };
+}
+
+export function buyAndManufactureWagonToYardWithCash(
+  state: GameState,
+  wagonType: WagonType
+): { ok: boolean; totalCashSpent?: number; importedSummary?: string; reason?: string } {
+  const spec = WAGON_SPECS[wagonType];
+  const maxTownLv = getHighestTownLevel(state);
+  if (maxTownLv < spec.requiredTownLevel) {
+    return {
+      ok: false,
+      reason: `${spec.label} requires Town Lv ${spec.requiredTownLevel} (${getTownTierInfo(spec.requiredTownLevel).title})`,
+    };
+  }
+  const cap = getYardCapacity(state);
+  if (cap.usedWagonStalls >= cap.maxWagonStalls) {
+    return {
+      ok: false,
+      reason: 'Wagon Stalls full — build or upgrade an Engine Yard & Stalls, or couple spare wagons onto trains',
+    };
+  }
+  const quote = getCashImportQuote(state, spec.cost);
+  const totalNeededCash = spec.cost.cash + quote.totalCash;
+  if (state.cash < totalNeededCash) {
+    return {
+      ok: false,
+      reason: `Need $${totalNeededCash} ($${spec.cost.cash} build + $${quote.totalCash} supplies); have $${Math.floor(state.cash)}`,
+    };
+  }
+  if (quote.totalUnits > 0) {
+    const bought = buyMissingResourcesWithCash(state, spec.cost);
+    if (!bought.ok) return { ok: false, reason: bought.reason };
+  }
+  const res = manufactureWagonToYard(state, wagonType);
+  if (!res.ok) return res;
+  return {
+    ok: true,
+    totalCashSpent: totalNeededCash,
+    importedSummary: quote.label || undefined,
+  };
+}
+
+export function coupleWagonFromYard(
+  state: GameState,
+  trainId: string,
+  yardWagonIndex: number
+): { ok: boolean; wagonType?: WagonType; reason?: string } {
+  const train = state.trains[trainId];
+  if (!train) return { ok: false, reason: 'Train not found' };
+  if (train.wagons.length >= 5) {
+    return { ok: false, reason: 'Maximum 5 wagons per trainset' };
+  }
+  const pool = state.yardWagons ?? [];
+  if (yardWagonIndex < 0 || yardWagonIndex >= pool.length) {
+    return { ok: false, reason: 'Spare wagon not found in Wagon Stall' };
+  }
+  const [wt] = pool.splice(yardWagonIndex, 1);
+  train.wagons.push({
+    type: wt,
+    cargo: null,
+    amount: 0,
+    capacity: WAGON_SPECS[wt].capacity,
+  });
+  return { ok: true, wagonType: wt };
+}
+
+export function uncoupleWagonToYard(
+  state: GameState,
+  trainId: string,
+  trainWagonIndex: number
+): { ok: boolean; wagonType?: WagonType; returnedCargo?: CargoType | null; returnedAmount?: number; reason?: string } {
+  const train = state.trains[trainId];
+  if (!train) return { ok: false, reason: 'Train not found' };
+  if (trainWagonIndex < 0 || trainWagonIndex >= train.wagons.length) {
+    return { ok: false, reason: 'Wagon not found on train' };
+  }
+  const cap = getYardCapacity(state);
+  if (cap.usedWagonStalls >= cap.maxWagonStalls) {
+    return {
+      ok: false,
+      reason: 'Wagon Stalls full — build or upgrade an Engine Yard & Stalls to store more spare wagons',
+    };
+  }
+  const [removed] = train.wagons.splice(trainWagonIndex, 1);
+  let returnedCargo: CargoType | null = null;
+  let returnedAmount = 0;
+  if (removed.cargo && removed.amount > 0.01) {
+    const rw = state.buildings[state.railworksId];
+    if (rw) {
+      rw.storage[removed.cargo] = Math.min(rw.capacity * 2, (rw.storage[removed.cargo] ?? 0) + removed.amount);
+    }
+    returnedCargo = removed.cargo;
+    returnedAmount = Math.round(removed.amount);
+  }
+  if (!Array.isArray(state.yardWagons)) state.yardWagons = [];
+  state.yardWagons.push(removed.type);
+  return { ok: true, wagonType: removed.type, returnedCargo, returnedAmount };
+}
+
+export function reorderTrainWagon(
+  state: GameState,
+  trainId: string,
+  fromIndex: number,
+  toIndex: number
+): boolean {
+  const train = state.trains[trainId];
+  if (!train) return false;
+  if (fromIndex < 0 || fromIndex >= train.wagons.length) return false;
+  if (toIndex < 0 || toIndex >= train.wagons.length) return false;
+  if (fromIndex === toIndex) return false;
+  const [moved] = train.wagons.splice(fromIndex, 1);
+  train.wagons.splice(toIndex, 0, moved);
+  return true;
+}
+
+export function scrapYardWagon(
+  state: GameState,
+  yardWagonIndex: number
+): { ok: boolean; refund?: ResourceCost; wagonType?: WagonType; reason?: string } {
+  const pool = state.yardWagons ?? [];
+  if (yardWagonIndex < 0 || yardWagonIndex >= pool.length) {
+    return { ok: false, reason: 'Wagon not found in stall' };
+  }
+  const [removed] = pool.splice(yardWagonIndex, 1);
+  const wc = WAGON_SPECS[removed].cost;
+  const refund: ResourceCost = {
+    cash: Math.floor(wc.cash * 0.5),
+    iron: Math.floor(wc.iron * 0.5),
+    timber: Math.floor(wc.timber * 0.5),
+    ingots: Math.floor((wc.ingots ?? 0) * 0.5),
+    plates: Math.floor((wc.plates ?? 0) * 0.5),
+    parts: Math.floor((wc.parts ?? 0) * 0.5),
+  };
+  refundMaterialsToRailworks(state, refund);
+  return { ok: true, refund, wagonType: removed };
+}
+
+export function parkTrainInYard(
+  state: GameState,
+  trainId: string,
+  yardId?: string
+): { ok: boolean; yardName?: string; reason?: string } {
+  const train = state.trains[trainId];
+  if (!train) return { ok: false, reason: 'Train not found' };
+  if (train.parkedInYard) {
+    const existingYard = train.yardBuildingId ? state.buildings[train.yardBuildingId] : undefined;
+    return { ok: true, yardName: existingYard?.name ?? 'Engine Stall' };
+  }
+  const cap = getYardCapacity(state);
+  if (cap.usedLocoStalls >= cap.maxLocoStalls) {
+    return {
+      ok: false,
+      reason: 'Engine Stalls full — build or upgrade an Engine Yard & Stalls to park another locomotive',
+    };
+  }
+  const yard = getPreferredYardBuilding(state, yardId ?? train.yardBuildingId);
+  train.parkedInYard = true;
+  train.yardBuildingId = yard?.id;
+  train.status = 'parked';
+  train.speed = 0;
+  train.effort = 0;
+  train.path = [];
+  train.pathIndex = 0;
+  train.trail = [];
+  train.segProgress = 0.5;
+  if (yard) {
+    train.lastHexKey = yard.hexKey;
+  }
+
+  // Top up coal/water from Millbrook/yard reserves if below 50%, keeping LOCO_COAL_RESERVE safe
+  const rw = state.buildings[state.railworksId];
+  if (train.coal < train.maxCoal * 0.5 && rw) {
+    const availCoal = Math.max(0, (rw.storage.coal ?? 0) - LOCO_COAL_RESERVE);
+    const needCoal = Math.min(availCoal, train.maxCoal - train.coal);
+    if (needCoal > 0.1) {
+      rw.storage.coal -= needCoal;
+      train.coal += needCoal;
+    }
+  }
+  if (train.water < train.maxWater * 0.5 && rw) {
+    const availWater = Math.max(0, rw.storage.water ?? 0);
+    const needWater = Math.min(availWater, train.maxWater - train.water);
+    if (needWater > 0.1) {
+      rw.storage.water -= needWater;
+      train.water += needWater;
+    }
+  }
+
+  return { ok: true, yardName: yard?.name ?? 'Engine Stall' };
+}
+
+export function dispatchTrainFromYard(
+  state: GameState,
+  trainId: string,
+  lineId?: string | null
+): { ok: boolean; train?: TrainState; spawnName?: string; reason?: string } {
+  const train = state.trains[trainId];
+  if (!train) return { ok: false, reason: 'Train not found' };
+
+  let spawn: Building | null = null;
+  if (train.yardBuildingId) {
+    const yb = state.buildings[train.yardBuildingId];
+    if (yb && (state.tiles[yb.hexKey]?.rails.length ?? 0) > 0 && BUILDING_SPECS[yb.type].trackMounted) {
+      spawn = yb;
+    }
+  }
+  if (!spawn) {
+    const trackedDepot = Object.values(state.buildings).find(
+      (b) => b.type === 'depot' && (state.tiles[b.hexKey]?.rails.length ?? 0) > 0
+    );
+    spawn = trackedDepot ?? getHubStopBuilding(state);
+  }
+  if (!spawn) {
+    return { ok: false, reason: 'Build a tracked Station or Engine Yard first' };
+  }
+  const tile = state.tiles[spawn.hexKey];
+  const rail = tile?.rails[0];
+  if (!tile || !rail) {
+    return { ok: false, reason: 'Selected dispatch station has no track' };
+  }
+
+  train.parkedInYard = false;
+  train.lastHexKey = spawn.hexKey;
+  train.lastInPort = rail.portA;
+  train.lastOutPort = rail.portB;
+  train.segProgress = 0.5;
+  train.path = [];
+  train.pathIndex = 0;
+  train.trail = [];
+  train.speed = 0;
+  if (lineId !== undefined) {
+    train.lineId = lineId;
+  }
+  train.currentStopIndex = 0;
+  train.status = train.lineId ? 'running' : 'idle';
+  return { ok: true, train, spawnName: spawn.name };
 }

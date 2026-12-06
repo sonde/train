@@ -1000,7 +1000,7 @@ function getCurrentStep(state: GameState, train: TrainState): PathStep {
   return getParkedStep(state, train);
 }
 
-function computeTrainMass(train: TrainState): number {
+export function computeTrainMass(train: TrainState): number {
   let mass = LOCO_SPECS[train.locoType].mass;
   for (const w of train.wagons) {
     mass += WAGON_SPECS[w.type].emptyMass + w.amount * 0.55;
@@ -1057,6 +1057,12 @@ function completeStopArrival(state: GameState, train: TrainState, step: PathStep
 
 export function tickTrains(state: GameState, dt: number, signalIndex: SignalIndex, occ: BlockOccupancy): void {
   for (const train of Object.values(state.trains)) {
+    if (train.parkedInYard) {
+      train.status = 'parked';
+      train.speed = 0;
+      train.effort = 0;
+      continue;
+    }
     const spec = LOCO_SPECS[train.locoType];
 
     // Check stall recovery if player manually refueled or towed

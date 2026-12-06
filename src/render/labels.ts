@@ -170,7 +170,18 @@ export class LabelOverlay {
             ? `${bld.name} (${Math.round(bld.storage.water)}W)`
             : bld.type === 'coaling_tower'
               ? `${bld.name} (${Math.round(bld.storage.coal)}C)`
-              : bld.name;
+              : bld.type === 'depot'
+                ? (() => {
+                    const parkedHere = Object.values(state.trains).filter(
+                      (t) => t.parkedInYard && t.yardBuildingId === bld.id
+                    ).length;
+                    const spareW = (state.yardWagons ?? []).length;
+                    const tags: string[] = [];
+                    if (parkedHere > 0) tags.push(`${parkedHere}🚂`);
+                    if (spareW > 0) tags.push(`${spareW}w`);
+                    return tags.length > 0 ? `${bld.name} · ${tags.join(' ')}` : bld.name;
+                  })()
+                : bld.name;
         const text = isFull ? `${baseText} · ⏸ Full` : baseText;
         this.upsertBadge(`bld:${bld.id}`, className, text, pos.x, pos.y, () => this.onClickBuilding?.(bld.id), seenBadges);
       }
@@ -193,6 +204,7 @@ export class LabelOverlay {
 
       // 3. Clickable Train Pills & Stalled / Waiting Alerts
       for (const train of Object.values(state.trains)) {
+        if (train.parkedInYard) continue;
         const isStall = train.status === 'stalled_coal' || train.status === 'stalled_water';
         const isIdleFull = !isStall && isTrainIdleFull(train);
         const cars = getTrainCarTransforms(state, train);

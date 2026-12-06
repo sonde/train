@@ -724,3 +724,225 @@ input[type='text'] {
     transform: translate(-50%, -100%) translateY(-5px);
   }
 }
+
+/* Trains Consist Composer, Coupling Track & Comparison */
+.side-drawer.side-drawer-wide {
+  width: min(500px, calc(100vw - 340px));
+}
+
+@media (max-width: 960px) {
+  .side-drawer.side-drawer-wide {
+    width: min(440px, calc(100vw - 24px));
+  }
+}
+
+.train-svg {
+  display: block;
+  flex-shrink: 0;
+}
+
+.consist-strip-svg {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  overflow-x: auto;
+  padding: 4px 6px;
+  background: rgba(110, 76, 33, 0.08);
+  border: 1px solid rgba(110, 76, 33, 0.25);
+  border-radius: 5px;
+}
+
+.consist-mini-hook {
+  color: var(--accent-gold);
+  font-weight: 700;
+  font-size: 12px;
+  line-height: 1;
+  padding-bottom: 6px;
+  user-select: none;
+}
+
+.train-roster-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 8px;
+}
+
+.train-roster-pill {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  font-size: 11px;
+}
+
+.coupling-track {
+  background: linear-gradient(180deg, rgba(110, 76, 33, 0.06) 0%, rgba(110, 76, 33, 0.14) 100%);
+  border: 1px solid var(--border-brass);
+  border-radius: 6px;
+  padding: 8px;
+  margin-bottom: 8px;
+}
+
+.coupling-rail-bed {
+  display: flex;
+  align-items: stretch;
+  gap: 4px;
+  overflow-x: auto;
+  padding: 4px 2px 6px;
+}
+
+.coupling-car-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-width: 82px;
+  padding: 5px 6px;
+  background: rgba(250, 241, 222, 0.85);
+  border: 1px solid rgba(110, 76, 33, 0.35);
+  border-radius: 5px;
+  font-size: 10px;
+  text-align: center;
+  flex-shrink: 0;
+}
+
+.coupling-car-card.is-loco {
+  min-width: 108px;
+  border-color: var(--border-brass);
+  background: rgba(244, 232, 207, 0.96);
+}
+
+.coupling-car-actions {
+  display: flex;
+  gap: 3px;
+  margin-top: 4px;
+  width: 100%;
+  justify-content: center;
+}
+
+.coupling-car-actions .btn {
+  padding: 1px 5px;
+  font-size: 10px;
+}
+
+.coupling-hook {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent-gold);
+  font-weight: 800;
+  font-size: 14px;
+  padding: 0 1px;
+  flex-shrink: 0;
+}
+
+.coupling-slot-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-width: 72px;
+  padding: 6px;
+  border: 1px dashed var(--border-brass);
+  border-radius: 5px;
+  color: var(--text-muted);
+  font-size: 10px;
+  text-align: center;
+  flex-shrink: 0;
+}
+
+.power-gauge {
+  height: 7px;
+  background: rgba(90, 68, 49, 0.18);
+  border-radius: 999px;
+  overflow: hidden;
+  margin-top: 4px;
+}
+
+.power-gauge-fill {
+  height: 100%;
+  transition: width 0.2s ease;
+}
+
+.stall-tray {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 5px;
+}
+
+.stall-wagon-chip {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding: 5px 7px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  background: rgba(250, 241, 222, 0.78);
+  font-size: 10px;
+}
+
+.consist-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+  margin-top: 6px;
+}
+
+.consist-kpi-box {
+  background: rgba(110, 76, 33, 0.08);
+  border: 1px solid rgba(110, 76, 33, 0.2);
+  border-radius: 5px;
+  padding: 4px 6px;
+}
+
+.consist-compare-grid {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11px;
+  margin-top: 6px;
+}
+
+.consist-compare-grid th,
+.consist-compare-grid td {
+  padding: 3px 5px;
+  border-bottom: 1px solid rgba(110, 76, 33, 0.18);
+  text-align: right;
+}
+
+.consist-compare-grid th:first-child,
+.consist-compare-grid td:first-child {
+  text-align: left;
+  color: var(--text-muted);
+}
+
+.delta-pos {
+  color: var(--accent-green);
+  font-weight: 700;
+}
+
+.delta-neg {
+  color: var(--accent-red);
+  font-weight: 700;
+}
+
+.line-define-banner {
+  position: absolute;
+  top: 68px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(680px, calc(100vw - 380px));
+  padding: 9px 13px;
+  border-color: var(--border-brass);
+  z-index: 22;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+@media (max-width: 960px) {
+  .line-define-banner {
+    width: calc(100vw - 24px);
+  }
+}
