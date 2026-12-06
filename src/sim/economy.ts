@@ -779,6 +779,46 @@ export function decommissionTrain(
 
 export const LOCO_COAL_RESERVE = 12;
 
+export const PLATES_STORAGE_CAPS = [30, 60, 120, 240] as const;
+export const PARTS_STORAGE_CAPS = [24, 50, 100, 200] as const;
+
+export function getPlatesStorageCap(state: GameState): number {
+  const idx = Math.max(0, Math.min(PLATES_STORAGE_CAPS.length - 1, (state.platesStorageLevel ?? 1) - 1));
+  return PLATES_STORAGE_CAPS[idx];
+}
+
+export function getPartsStorageCap(state: GameState): number {
+  const idx = Math.max(0, Math.min(PARTS_STORAGE_CAPS.length - 1, (state.partsStorageLevel ?? 1) - 1));
+  return PARTS_STORAGE_CAPS[idx];
+}
+
+export function getStockStorageUpgradeCost(_kind: 'plates' | 'parts', currentLevel: number): ResourceCost | null {
+  if (currentLevel >= 4) return null;
+  if (currentLevel <= 1) return { cash: 120, iron: 2, timber: 4 };
+  if (currentLevel === 2) return { cash: 260, iron: 4, timber: 8, plates: 4 };
+  return { cash: 520, iron: 6, timber: 12, plates: 8, parts: 4 };
+}
+
+export function upgradeStockStorage(
+  state: GameState,
+  kind: 'plates' | 'parts'
+): { ok: boolean; newLevel?: number; newCap?: number; reason?: string } {
+  const curLv = kind === 'plates' ? (state.platesStorageLevel ?? 1) : (state.partsStorageLevel ?? 1);
+  const cost = getStockStorageUpgradeCost(kind, curLv);
+  if (!cost) return { ok: false, reason: 'Maximum storage capacity reached (Lv 4)' };
+  const afford = canAffordCost(state, cost);
+  if (!afford.ok) return afford;
+  spendCost(state, cost);
+  const nextLv = curLv + 1;
+  if (kind === 'plates') {
+    state.platesStorageLevel = nextLv;
+  } else {
+    state.partsStorageLevel = nextLv;
+  }
+  const newCap = kind === 'plates' ? getPlatesStorageCap(state) : getPartsStorageCap(state);
+  return { ok: true, newLevel: nextLv, newCap };
+}
+
 export interface WorkshopDiagnosis {
   recipeText: string;
   status: 'producing' | 'output_full' | 'missing_inputs' | 'disconnected';
@@ -858,10 +898,34 @@ export function diagnoseWorkshopProduction(state: GameState, bld: Building): Wor
     };
   }
 
+  const net = getNetworkStock(state);
+  const platesCap = getPlatesStorageCap(state);
+  const partsCap = getPartsStorageCap(state);
+
+  if (bld.type === 'rolling_mill' && net.plates >= platesCap) {
+    return {
+      recipeText,
+      status: 'output_full',
+      summary: `Plates storage full (${Math.floor(net.plates)}/${platesCap}) — expand storage or sell surplus.`,
+      missing: [],
+      inIndustrialPool,
+      hasStationOrHub,
+    };
+  }
+  if (bld.type === 'machine_works' && net.parts >= partsCap) {
+    return {
+      recipeText,
+      status: 'output_full',
+      summary: `Parts storage full (${Math.floor(net.parts)}/${partsCap}) — expand storage or sell surplus.`,
+      missing: [],
+      inIndustrialPool,
+      hasStationOrHub,
+    };
+  }
+
   if (inIndustrialPool) {
-    const net = getNetworkStock(state);
     if (bld.type === 'smelter') {
-      if (net.ingots >= 80 && net.plates >= 140) {
+      if (net.ingots >= 80 && net.plates >= Math.max(140, platesCap)) {
         return {
           recipeText,
           status: 'output_full',
@@ -871,8 +935,8 @@ export function diagnoseWorkshopProduction(state: GameState, bld: Building): Wor
           hasStationOrHub,
         };
       }
-      const ironReserve = net.ingots >= 6 ? 20 : net.plates >= 10 ? 8 : 0;
-      if (ironReserve > 0 && net.iron <= ironReserve) {
+      const ironReserve = net.ingots >= 6 ? 24 : net.plates >= 10 ? 16 : 0;
+      if (ironReserve > 0 && net.iron <= ironReserve + 0.25) {
         return {
           recipeText,
           status: 'output_full',
@@ -883,17 +947,7 @@ export function diagnoseWorkshopProduction(state: GameState, bld: Building): Wor
         };
       }
     } else if (bld.type === 'rolling_mill') {
-      if (net.plates >= 80 && net.parts >= 40) {
-        return {
-          recipeText,
-          status: 'output_full',
-          summary: 'Surplus Steel Plates stocked.',
-          missing: [],
-          inIndustrialPool,
-          hasStationOrHub,
-        };
-      }
-      const ingotReserve = net.plates >= 10 ? (net.plates >= 40 ? 24 : 16) : 0;
+      const ingotReserve = net.plates >= 10 ? (net.plates >= 20 ? 24 : 16) : 0;
       if (ingotReserve > 0 && net.ingots <= ingotReserve) {
         return {
           recipeText,
@@ -905,18 +959,8 @@ export function diagnoseWorkshopProduction(state: GameState, bld: Building): Wor
         };
       }
     } else if (bld.type === 'machine_works') {
-      if (net.parts >= 60) {
-        return {
-          recipeText,
-          status: 'output_full',
-          summary: 'Surplus Machined Parts stocked.',
-          missing: [],
-          inIndustrialPool,
-          hasStationOrHub,
-        };
-      }
-      const worksIngotReserve = net.parts >= 8 ? (net.parts >= 30 ? 24 : 16) : 0;
-      const worksPlateReserve = net.parts >= 8 ? (net.parts >= 30 ? 24 : 16) : 0;
+      const worksIngotReserve = net.parts >= 8 ? 20 : 0;
+      const worksPlateReserve = net.parts >= 8 ? 16 : 0;
       if (
         (worksIngotReserve > 0 && net.ingots <= worksIngotReserve) ||
         (worksPlateReserve > 0 && net.plates <= worksPlateReserve)
@@ -1012,9 +1056,10 @@ export function tickBuildingsProduction(state: GameState, dt: number): void {
       const adj = getWorkshopSupplySources(state, bld.hexKey);
       const netStockSmelter = getNetworkStock(state);
       const inHubPoolSmelter = getIndustrialPoolBuildings(state).some((b) => b.id === bld.id);
-      const smelterSurplusFull = inHubPoolSmelter && netStockSmelter.ingots >= 80 && netStockSmelter.plates >= 140;
-      const ironReserve = !inHubPoolSmelter ? 0 : netStockSmelter.ingots >= 6 ? 20 : netStockSmelter.plates >= 10 ? 8 : 0;
-      const holdIron = ironReserve > 0 && netStockSmelter.iron <= ironReserve;
+      const smelterSurplusFull =
+        inHubPoolSmelter && netStockSmelter.ingots >= 80 && netStockSmelter.plates >= Math.max(140, getPlatesStorageCap(state));
+      const ironReserve = !inHubPoolSmelter ? 0 : netStockSmelter.ingots >= 6 ? 24 : netStockSmelter.plates >= 10 ? 16 : 0;
+      const holdIron = ironReserve > 0 && netStockSmelter.iron <= ironReserve + 0.25;
       // Pull iron & coal from adjacent or station-shared Railworks, Towns, Storage Yards, Stops, or Mines
       for (const adjBld of adj) {
         if (
@@ -1060,7 +1105,8 @@ export function tickBuildingsProduction(state: GameState, dt: number): void {
 
       // Smelt 2 Iron + 1 Coal -> 1 Steel Ingot (preserving Iron reserve for builds/tracks once industrial chain is primed)
       const maxBatch = 2.0 * workshopRateMult * dt;
-      const maxSmeltFromReserve = ironReserve > 0 ? Math.max(0, (netStockSmelter.iron - ironReserve) / 2) : Infinity;
+      const maxSmeltFromReserve =
+        ironReserve > 0 ? Math.max(0, (netStockSmelter.iron - (ironReserve + 0.25)) / 2) : Infinity;
       const smeltQty = smelterSurplusFull
         ? 0
         : Math.min(
@@ -1080,7 +1126,7 @@ export function tickBuildingsProduction(state: GameState, dt: number): void {
       // Push finished ingots into adjacent Storage Yards or Rolling Mills (keep reserve for hub if Rolling Mill is well-stocked)
       if (bld.storage.ingots > 0.5) {
         const directAdj = getAdjacentBuildings(state, bld.hexKey);
-        const holdIngotsFromMill = inHubPoolSmelter && netStockSmelter.plates >= 10 && netStockSmelter.ingots <= 20;
+        const holdIngotsFromMill = inHubPoolSmelter && netStockSmelter.plates >= 10 && netStockSmelter.ingots <= 24;
         for (const adjBld of directAdj) {
           const isTarget =
             adjBld.type === 'storage_yard' ||
@@ -1096,8 +1142,9 @@ export function tickBuildingsProduction(state: GameState, dt: number): void {
       const adj = getWorkshopSupplySources(state, bld.hexKey);
       const netStockMill = getNetworkStock(state);
       const inHubPoolMill = getIndustrialPoolBuildings(state).some((b) => b.id === bld.id);
-      const millSurplusFull = inHubPoolMill && netStockMill.plates >= 80 && netStockMill.parts >= 40;
-      const ingotReserve = inHubPoolMill && netStockMill.plates >= 10 ? (netStockMill.plates >= 40 ? 24 : 16) : 0;
+      const platesCap = getPlatesStorageCap(state);
+      const millSurplusFull = netStockMill.plates >= platesCap;
+      const ingotReserve = inHubPoolMill && netStockMill.plates >= 10 ? (netStockMill.plates >= 20 ? 24 : 16) : 0;
       const keepIngotsReserve = ingotReserve > 0 && netStockMill.ingots <= ingotReserve;
       for (const adjBld of adj) {
         if (
@@ -1137,14 +1184,16 @@ export function tickBuildingsProduction(state: GameState, dt: number): void {
         }
       }
 
-      // Roll 2 Steel Ingots + 1 Coal -> 2 Steel Plates (preserving Ingots reserve)
+      // Roll 2 Steel Ingots + 1 Coal -> 2 Steel Plates (up to upgradable Plates storage cap, preserving Ingots reserve)
       const maxBatch = 1.3 * workshopRateMult * dt;
       const maxRollFromReserve = ingotReserve > 0 ? Math.max(0, (netStockMill.ingots - ingotReserve) / 2) : Infinity;
+      const maxRollFromCap = Math.max(0, (platesCap - netStockMill.plates) / 2);
       const rollQty = millSurplusFull
         ? 0
         : Math.min(
             maxBatch,
             maxRollFromReserve,
+            maxRollFromCap,
             bld.storage.ingots / 2,
             bld.storage.coal,
             Math.max(0, (bld.capacity - bld.storage.plates) / 2)
@@ -1156,10 +1205,10 @@ export function tickBuildingsProduction(state: GameState, dt: number): void {
         state.stats.platesProduced = (state.stats.platesProduced ?? 0) + rollQty * 2;
       }
 
-      // Forward plates into directly adjacent Machine Works (if below parts cap), Storage Yards, or Railworks
+      // Forward plates into directly adjacent Machine Works (if below Parts cap), Storage Yards, or Railworks
       if (bld.storage.plates > 0.5) {
         const directAdj = getAdjacentBuildings(state, bld.hexKey);
-        const holdPlatesFromWorks = inHubPoolMill && netStockMill.parts >= 40;
+        const holdPlatesFromWorks = netStockMill.parts >= getPartsStorageCap(state);
         for (const adjBld of directAdj) {
           const isTarget =
             adjBld.type === 'storage_yard' ||
@@ -1176,9 +1225,10 @@ export function tickBuildingsProduction(state: GameState, dt: number): void {
       const adj = getWorkshopSupplySources(state, bld.hexKey);
       const netStockWorks = getNetworkStock(state);
       const inHubPoolWorks = getIndustrialPoolBuildings(state).some((b) => b.id === bld.id);
-      const worksSurplusFull = inHubPoolWorks && netStockWorks.parts >= 60;
-      const worksPlateReserve = inHubPoolWorks && netStockWorks.parts >= 8 ? (netStockWorks.parts >= 30 ? 24 : 16) : 0;
-      const worksIngotReserve = inHubPoolWorks && netStockWorks.parts >= 8 ? (netStockWorks.parts >= 30 ? 24 : 16) : 0;
+      const partsCap = getPartsStorageCap(state);
+      const worksSurplusFull = netStockWorks.parts >= partsCap;
+      const worksPlateReserve = inHubPoolWorks && netStockWorks.parts >= 8 ? 16 : 0;
+      const worksIngotReserve = inHubPoolWorks && netStockWorks.parts >= 8 ? 20 : 0;
       const keepPlatesReserve = worksPlateReserve > 0 && netStockWorks.plates <= worksPlateReserve;
       const keepWorksIngotsReserve = worksIngotReserve > 0 && netStockWorks.ingots <= worksIngotReserve;
       for (const adjBld of adj) {
@@ -1216,16 +1266,18 @@ export function tickBuildingsProduction(state: GameState, dt: number): void {
         }
       }
 
-      // Machine 2 Steel Plates + 1 Steel Ingot -> 2 Machined Parts (preserving Ingots & Plates reserves)
+      // Machine 2 Steel Plates + 1 Steel Ingot -> 2 Machined Parts (up to upgradable Parts cap, preserving Ingots & Plates reserves)
       const maxBatch = 1.2 * workshopRateMult * dt;
       const maxMachIngots = worksIngotReserve > 0 ? Math.max(0, netStockWorks.ingots - worksIngotReserve) : Infinity;
       const maxMachPlates = worksPlateReserve > 0 ? Math.max(0, (netStockWorks.plates - worksPlateReserve) / 2) : Infinity;
+      const maxMachFromCap = Math.max(0, (partsCap - netStockWorks.parts) / 2);
       const machQty = worksSurplusFull
         ? 0
         : Math.min(
             maxBatch,
             maxMachIngots,
             maxMachPlates,
+            maxMachFromCap,
             bld.storage.plates / 2,
             bld.storage.ingots,
             Math.max(0, (bld.capacity - bld.storage.parts) / 2)

@@ -9,10 +9,13 @@ import {
   buyDirectSupplyCargo,
   createTrainLine,
   diagnoseWorkshopProduction,
+  getPartsStorageCap,
+  getPlatesStorageCap,
   placeBuilding,
   sellDirectSupplyCargo,
   sellSurplusStockForCash,
   tickBuildingsProduction,
+  upgradeStockStorage,
 } from '../economy';
 import { elevationToY, hexToWorld, isStraightRailPair } from '../hex';
 import { SimulationRunner } from '../simulation';
@@ -364,7 +367,7 @@ describe('Station Arrival Smoothness, Pedestrian Platform Surface & Chief Conduc
       { buildingId: timberStop.id, hexKey: timberStop.hexKey, action: 'load', cargoFilter: 'timber', waitMode: 'brief' }
     );
     void ironStorage;
-    const train = buildTrainAtDepot(state, hub.id, 'penydarren_1804', ['hopper', 'flatbed'], line.id).train!;
+    const train = buildTrainAtDepot(state, hub.id, 'penydarren_1804', ['hopper', 'hopper', 'flatbed'], line.id).train!;
     expect(train).toBeDefined();
 
     // Recreate player's exact stuck stockpile state: 6 Iron, 1 Ingot, 475 Plates, 226 Parts
@@ -389,14 +392,62 @@ describe('Station Arrival Smoothness, Pedestrian Platform Surface & Chief Conduc
     expect(diagnoseLineCargoFlow(state, line).ok).toBe(true);
     expect(line.stops.some((s) => s.hexKey === hub.hexKey && s.action === 'both' && s.cargoFilter === 'any')).toBe(true);
 
-    // 3. Run simulation: single train now unloads Coal at Millbrook, fetches real Iron, and Smelter produces > 4 Ingots!
+    // 3. Run simulation: 3-wagon train now unloads Coal at Millbrook, fetches real Iron, and Smelter produces > 4 Ingots!
     const runner = new SimulationRunner();
     for (let i = 0; i < 650; i++) {
       runner.step(state, 0.1);
     }
     const netAfter = getNetworkStock(state);
     expect(train.coal).toBeGreaterThan(0);
-    expect(netAfter.iron).toBeGreaterThan(6);
+    expect(netAfter.iron).toBeGreaterThanOrEqual(16);
     expect(netAfter.ingots).toBeGreaterThanOrEqual(4);
+  });
+
+  it('caps Rolling Mill Plates & Machine Works Parts at upgradable warehouse limits', () => {
+    const state = createNewGame(4207);
+    const rw = state.buildings[state.railworksId]!;
+    state.cash = 3000;
+    rw.level = 2;
+    const town = Object.values(state.buildings).find((b) => b.type === 'town')!;
+    town.level = 2;
+    rw.storage.iron = 100;
+    rw.storage.timber = 100;
+    rw.storage.coal = 100;
+    rw.storage.ingots = 150;
+
+    buildFirstStationBeside(state, rw.hexKey);
+    const mill = placeBuilding(state, 'rolling_mill', findBestWorkshopPlot(state)!).building!;
+    const works = placeBuilding(state, 'machine_works', findBestWorkshopPlot(state)!).building!;
+
+    expect(getPlatesStorageCap(state)).toBe(30);
+    expect(getPartsStorageCap(state)).toBe(24);
+
+    // Tick heavily — production halts cleanly at default Lv1 limits (30 Plates, 24 Parts) without consuming all Ingots
+    for (let i = 0; i < 60; i++) {
+      tickBuildingsProduction(state, 1);
+    }
+    const stockLv1 = getNetworkStock(state);
+    expect(stockLv1.plates).toBeLessThanOrEqual(30.01);
+    expect(stockLv1.parts).toBeLessThanOrEqual(24.01);
+    expect(stockLv1.ingots).toBeGreaterThanOrEqual(20);
+    expect(diagnoseWorkshopProduction(state, works).status).toBe('output_full');
+
+    // Upgrade Plates & Parts storage limits -> caps expand to 60 and 50 and workshops resume producing!
+    const upP = upgradeStockStorage(state, 'plates');
+    expect(upP.ok).toBe(true);
+    expect(upP.newCap).toBe(60);
+    const upM = upgradeStockStorage(state, 'parts');
+    expect(upM.ok).toBe(true);
+    expect(upM.newCap).toBe(50);
+
+    for (let i = 0; i < 40; i++) {
+      tickBuildingsProduction(state, 1);
+    }
+    const stockLv2 = getNetworkStock(state);
+    expect(stockLv2.plates).toBeGreaterThan(30);
+    expect(stockLv2.plates).toBeLessThanOrEqual(60.01);
+    expect(stockLv2.parts).toBeGreaterThan(24);
+    expect(stockLv2.parts).toBeLessThanOrEqual(50.01);
+    void mill;
   });
 });

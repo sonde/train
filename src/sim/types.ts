@@ -235,6 +235,8 @@ export interface GameState {
   unlockedHistoryMilestones: string[];
   currentEraIndex: number;
   highestDateUtcMs: number;
+  platesStorageLevel?: number;
+  partsStorageLevel?: number;
   introCompleted: boolean;
   lastSavedAtMs: number;
   nextId: number;

@@ -6,7 +6,6 @@ import {
   getBuildingPlacementAdvice,
   getCostUnblockAdvice,
   getTrainBuildAdvice,
-  getUpgradeUnblockAdvice,
 } from '../sim/advisor';
 import {
   BANK_INTEREST_INTERVAL,
@@ -16,6 +15,8 @@ import {
   EMERGENCY_SUPPLY_AMOUNT,
   EMERGENCY_SUPPLY_COST,
   MARKET_CATALOG,
+  PARTS_STORAGE_CAPS,
+  PLATES_STORAGE_CAPS,
   TRAIN_LIVERIES,
   TRAIN_LIVERY_COST,
   TRAIN_POLISH_COST,
@@ -40,8 +41,11 @@ import {
   getHighestTownLevel,
   getHubStopBuilding,
   getLoanCreditLimit,
+  getPartsStorageCap,
+  getPlatesStorageCap,
   getRecommendedStopRoute,
   getStationCargoProfile,
+  getStockStorageUpgradeCost,
   getSurplusStockSalePreview,
   getTownNextTierRequirements,
   getTownTierInfo,
@@ -63,6 +67,7 @@ import {
   setTrainLivery,
   takeBankLoan,
   upgradeBuilding,
+  upgradeStockStorage,
   upgradeTrain,
 } from '../sim/economy';
 import { ConductorCue, ConductorMood, evaluateConductorCue } from '../sim/conductor';
@@ -671,7 +676,7 @@ export class GameHud {
                 .map((t) => `${t.id}:${t.wagons.map((w) => `${w.cargo ?? ''}${Math.floor(w.amount)}`).join(',')}`)
                 .join(';')
             : '';
-        const sig = `${this.activeDrawer}:${this.fleetTab}:${Math.floor(this.state.cash)}:${Math.floor(st.iron)}:${Math.floor(st.timber)}:${Math.floor(st.coal)}:${Math.floor(st.ingots)}:${Math.floor(st.plates)}:${Math.floor(st.parts)}:${Object.keys(this.state.trains).length}:${this.state.currentEraIndex ?? 0}:${wagonSig}`;
+        const sig = `${this.activeDrawer}:${this.fleetTab}:${Math.floor(this.state.cash)}:${Math.floor(st.iron)}:${Math.floor(st.timber)}:${Math.floor(st.coal)}:${Math.floor(st.ingots)}:${Math.floor(st.plates)}:${Math.floor(st.parts)}:${this.state.platesStorageLevel ?? 1}:${this.state.partsStorageLevel ?? 1}:${Object.keys(this.state.trains).length}:${this.state.currentEraIndex ?? 0}:${wagonSig}`;
         if (sig !== this.lastDrawerLiveSig) {
           this.lastDrawerLiveSig = sig;
           this.renderDrawer();
@@ -869,13 +874,19 @@ export class GameHud {
       });
     }
 
+    const platesCap = getPlatesStorageCap(this.state);
+    const partsCap = getPartsStorageCap(this.state);
     (this.topBarEl.querySelector('#hud-cash') as HTMLElement).textContent = `$${Math.floor(this.state.cash)}`;
     (this.topBarEl.querySelector('#hud-iron') as HTMLElement).textContent = `${iron}`;
     (this.topBarEl.querySelector('#hud-timber') as HTMLElement).textContent = `${timber}`;
     (this.topBarEl.querySelector('#hud-coal') as HTMLElement).textContent = `${coal}`;
     (this.topBarEl.querySelector('#hud-ingots') as HTMLElement).textContent = `${ingots}`;
-    (this.topBarEl.querySelector('#hud-plates') as HTMLElement).textContent = `${plates}`;
-    (this.topBarEl.querySelector('#hud-parts') as HTMLElement).textContent = `${parts}`;
+    const platesEl = this.topBarEl.querySelector('#hud-plates') as HTMLElement;
+    platesEl.textContent = `${plates}/${platesCap}`;
+    platesEl.style.color = plates >= platesCap ? '#b46910' : '';
+    const partsEl = this.topBarEl.querySelector('#hud-parts') as HTMLElement;
+    partsEl.textContent = `${parts}/${partsCap}`;
+    partsEl.style.color = parts >= partsCap ? '#b46910' : '';
     (this.topBarEl.querySelector('#hud-water') as HTMLElement).textContent = `${water}`;
     const dateWrap = this.topBarEl.querySelector('#hud-date-wrap') as HTMLElement | null;
     if (dateWrap) dateWrap.title = dateTitle;
@@ -1129,6 +1140,11 @@ export class GameHud {
       this.selectHex(cue.focusHexKey);
       this.cb.onFocusHex(cue.focusHexKey, true);
     }
+  }
+
+  public triggerActiveConductorCue(): void {
+    const cue = evaluateConductorCue(this.state);
+    this.executeConductorCue(cue);
   }
 
   public getConductorMapTarget(): { hexKey?: string; trainId?: string; label: string; mood: ConductorMood } | null {
@@ -1726,11 +1742,40 @@ export class GameHud {
       `;
     }).join('');
 
+    const platesLv = Math.max(1, Math.min(4, this.state.platesStorageLevel ?? 1));
+    const partsLv = Math.max(1, Math.min(4, this.state.partsStorageLevel ?? 1));
+    const platesCap = getPlatesStorageCap(this.state);
+    const partsCap = getPartsStorageCap(this.state);
+    const platesUpCost = getStockStorageUpgradeCost('plates', platesLv);
+    const partsUpCost = getStockStorageUpgradeCost('parts', partsLv);
+    const warehouseLimitsHtml = `
+      <div class="card" style="border-color:var(--border-brass);margin-bottom:8px;padding:7px;">
+        <div style="font-weight:700;color:var(--accent-gold);margin-bottom:4px;">🏭 Warehouse Limits (Plates &amp; Parts)</div>
+        <div class="row" style="font-size:11px;margin-bottom:4px;">
+          <span>Steel Plates: <strong>${Math.floor(stock.plates)}/${platesCap}</strong> (Lv ${platesLv}/4)</span>
+          ${
+            platesUpCost
+              ? `<button class="btn" id="btn-up-plates-cap" style="padding:2px 7px;font-size:10px;" ${!canAffordCost(this.state, platesUpCost).ok ? 'disabled' : ''}>⬆ ${PLATES_STORAGE_CAPS[platesLv]} (${this.formatCost(platesUpCost)})</button>`
+              : '<span class="muted" style="font-size:10px;">Max</span>'
+          }
+        </div>
+        <div class="row" style="font-size:11px;">
+          <span>Machined Parts: <strong>${Math.floor(stock.parts)}/${partsCap}</strong> (Lv ${partsLv}/4)</span>
+          ${
+            partsUpCost
+              ? `<button class="btn" id="btn-up-parts-cap" style="padding:2px 7px;font-size:10px;" ${!canAffordCost(this.state, partsUpCost).ok ? 'disabled' : ''}>⬆ ${PARTS_STORAGE_CAPS[partsLv]} (${this.formatCost(partsUpCost)})</button>`
+              : '<span class="muted" style="font-size:10px;">Max</span>'
+          }
+        </div>
+      </div>
+    `;
+
     this.drawerEl.innerHTML = `
       <div class="drawer-header">
         <span class="drawer-title">${bankUnlocked ? 'Railway Bank &amp; Exchange' : 'Direct Cash Supply Market'}</span>
         <button class="btn" id="btn-close-drawer">✕</button>
       </div>
+      ${warehouseLimitsHtml}
       ${
         bankUnlocked
           ? `<div class="card" style="border-color:var(--border-brass);margin-bottom:8px;">
@@ -1778,6 +1823,30 @@ export class GameHud {
 
     this.bindUnblockButtons(this.drawerEl);
     this.drawerEl.querySelector('#btn-close-drawer')!.addEventListener('click', () => this.toggleDrawer('none'));
+    this.drawerEl.querySelector('#btn-up-plates-cap')?.addEventListener('click', () => {
+      const res = upgradeStockStorage(this.state, 'plates');
+      if (res.ok) {
+        this.cb.onPlaySound('build');
+        this.pushToast(`Steel Plates storage expanded to ${res.newCap} (Lv ${res.newLevel})!`);
+        this.renderBankDrawer();
+        this.renderInspector();
+        this.renderDock();
+      } else if (res.reason) {
+        this.pushToast(res.reason);
+      }
+    });
+    this.drawerEl.querySelector('#btn-up-parts-cap')?.addEventListener('click', () => {
+      const res = upgradeStockStorage(this.state, 'parts');
+      if (res.ok) {
+        this.cb.onPlaySound('build');
+        this.pushToast(`Machined Parts storage expanded to ${res.newCap} (Lv ${res.newLevel})!`);
+        this.renderBankDrawer();
+        this.renderInspector();
+        this.renderDock();
+      } else if (res.reason) {
+        this.pushToast(res.reason);
+      }
+    });
     this.drawerEl.querySelector('#btn-mkt-sell-surplus')?.addEventListener('click', () => {
       const res = sellSurplusStockForCash(this.state, 15);
       if (res.ok) {
@@ -2165,6 +2234,30 @@ export class GameHud {
 
     this.bindUnblockButtons(this.drawerEl);
     this.drawerEl.querySelector('#btn-close-drawer')!.addEventListener('click', () => this.toggleDrawer('none'));
+    this.drawerEl.querySelector('#btn-up-plates-cap')?.addEventListener('click', () => {
+      const res = upgradeStockStorage(this.state, 'plates');
+      if (res.ok) {
+        this.cb.onPlaySound('build');
+        this.pushToast(`Steel Plates storage expanded to ${res.newCap} (Lv ${res.newLevel})!`);
+        this.renderBankDrawer();
+        this.renderInspector();
+        this.renderDock();
+      } else if (res.reason) {
+        this.pushToast(res.reason);
+      }
+    });
+    this.drawerEl.querySelector('#btn-up-parts-cap')?.addEventListener('click', () => {
+      const res = upgradeStockStorage(this.state, 'parts');
+      if (res.ok) {
+        this.cb.onPlaySound('build');
+        this.pushToast(`Machined Parts storage expanded to ${res.newCap} (Lv ${res.newLevel})!`);
+        this.renderBankDrawer();
+        this.renderInspector();
+        this.renderDock();
+      } else if (res.reason) {
+        this.pushToast(res.reason);
+      }
+    });
     this.drawerEl.querySelector('#btn-quickstart-first-line')?.addEventListener('click', () => {
       if (!firstConnectedStop) return;
       const created = this.ensureLineForStop(firstConnectedStop);
@@ -2602,6 +2695,30 @@ export class GameHud {
 
     this.bindUnblockButtons(this.drawerEl);
     this.drawerEl.querySelector('#btn-close-drawer')!.addEventListener('click', () => this.toggleDrawer('none'));
+    this.drawerEl.querySelector('#btn-up-plates-cap')?.addEventListener('click', () => {
+      const res = upgradeStockStorage(this.state, 'plates');
+      if (res.ok) {
+        this.cb.onPlaySound('build');
+        this.pushToast(`Steel Plates storage expanded to ${res.newCap} (Lv ${res.newLevel})!`);
+        this.renderBankDrawer();
+        this.renderInspector();
+        this.renderDock();
+      } else if (res.reason) {
+        this.pushToast(res.reason);
+      }
+    });
+    this.drawerEl.querySelector('#btn-up-parts-cap')?.addEventListener('click', () => {
+      const res = upgradeStockStorage(this.state, 'parts');
+      if (res.ok) {
+        this.cb.onPlaySound('build');
+        this.pushToast(`Machined Parts storage expanded to ${res.newCap} (Lv ${res.newLevel})!`);
+        this.renderBankDrawer();
+        this.renderInspector();
+        this.renderDock();
+      } else if (res.reason) {
+        this.pushToast(res.reason);
+      }
+    });
     this.drawerEl.querySelector('#tab-fleet-build')!.addEventListener('click', () => {
       this.fleetTab = 'build';
       this.renderFleetDrawer();
@@ -2785,16 +2902,14 @@ export class GameHud {
       const boilerCost = getTrainUpgradeCost('boiler', t.boilerLevel);
       const tenderCost = getTrainUpgradeCost('tender', t.tenderLevel);
       const brakesCost = getTrainUpgradeCost('brakes', t.brakeLevel ?? 1);
-      const boilerAdvice = boilerCost
-        ? getUpgradeUnblockAdvice(this.state, boilerCost, t.boilerLevel === 2 ? 3 : undefined, 'Superheater Boiler Lv3')
-        : null;
-      const tenderAdvice = tenderCost ? getUpgradeUnblockAdvice(this.state, tenderCost) : null;
-      const brakesAdvice = brakesCost ? getUpgradeUnblockAdvice(this.state, brakesCost) : null;
       const decommRefund = getTrainDecommissionRefund(t);
       const confirmDecomm = this.confirmDecommissionTrainId === t.id;
       const rw = this.state.buildings[this.state.railworksId];
       const rwCoal = rw ? Math.floor(rw.storage.coal) : 0;
       const lines = Object.values(this.state.lines);
+      const assignedLine = t.lineId ? this.state.lines[t.lineId] : null;
+      const lineFlow = assignedLine ? diagnoseLineCargoFlow(this.state, assignedLine) : { ok: true, fixable: false };
+      const hasAnyCargo = t.wagons.some((w) => w.amount > 0.5);
       const maxTownLv = getHighestTownLevel(this.state);
       const wagonTypes: WagonType[] = ['hopper', 'flatbed', 'boxcar', 'tanker'];
 
@@ -2842,26 +2957,40 @@ export class GameHud {
              </div>`
           : '<div class="muted" style="font-size:10px;">Maximum 5 wagons reached</div>';
 
-      let wagonShortageCost: ResourceCost | null = null;
-      if (t.wagons.length < 5) {
-        const firstShort = wagonTypes.find(
-          (wt) => WAGON_SPECS[wt].requiredTownLevel <= maxTownLv && !canAffordCost(this.state, WAGON_SPECS[wt].cost).ok
-        );
-        if (firstShort) wagonShortageCost = WAGON_SPECS[firstShort].cost;
-      }
+      const anyUpgradeShort =
+        (boilerCost && !canAffordCost(this.state, boilerCost).ok) ||
+        (tenderCost && !canAffordCost(this.state, tenderCost).ok) ||
+        (brakesCost && !canAffordCost(this.state, brakesCost).ok) ||
+        (t.wagons.length < 5 &&
+          wagonTypes.some((wt) => WAGON_SPECS[wt].requiredTownLevel <= maxTownLv && !canAffordCost(this.state, WAGON_SPECS[wt].cost).ok));
 
       this.inspectorEl.style.display = 'block';
       this.inspectorEl.innerHTML = `
         <div class="drawer-header">
-          <span class="drawer-title">🚂 ${t.name}${t.polished ? ' ✨' : ''} · Workshop</span>
+          <span class="drawer-title">🚂 ${t.name}${t.polished ? ' ✨' : ''}</span>
           <button class="btn" id="btn-close-insp">✕</button>
         </div>
-        <div class="muted">${LOCO_SPECS[t.locoType].label} · ${t.polished ? 'Polished (+6% spd)' : `Condition ${cond}%`}</div>
-        <div style="margin:5px 0;" data-live="train-status">${this.formatTrainStatus(t.status, t.speed)}</div>
+        <div class="muted">${LOCO_SPECS[t.locoType].label} · Condition ${cond}%</div>
+        <div style="margin:4px 0;" data-live="train-status">${this.formatTrainStatus(t.status, t.speed)}</div>
         <div class="muted">Coal: ${Math.round(t.coal)}/${t.maxCoal}</div>
         <div class="fuel-bar-wrap"><div class="fuel-coal" data-live="train-coal" style="width:${Math.round((t.coal / t.maxCoal) * 100)}%"></div></div>
         <div class="muted">Water: ${Math.round(t.water)}/${t.maxWater}</div>
         <div class="fuel-bar-wrap"><div class="fuel-water" data-live="train-water" style="width:${Math.round((t.water / t.maxWater) * 100)}%"></div></div>
+
+        ${
+          assignedLine && !lineFlow.ok
+            ? `<div class="card" style="border-color:var(--accent-red);margin-top:6px;background:rgba(164,48,34,0.12);">
+                 <div style="font-weight:700;color:#8f2217;margin-bottom:3px;">⚠ Assigned Route Clogged</div>
+                 <div style="font-size:11px;margin-bottom:6px;color:#3d1914;">${lineFlow.summary}</div>
+                 ${
+                   lineFlow.fixable
+                     ? `<button class="btn btn-primary" id="insp-fix-train-line" data-line-id="${assignedLine.id}" style="width:100%;margin-bottom:4px;">🔧 Auto-Fix Route &amp; Unclog Now</button>`
+                     : ''
+                 }
+                 <button class="btn" id="insp-open-lines" style="width:100%;">📋 Edit Stops &amp; Filters (L)</button>
+               </div>`
+            : ''
+        }
 
         ${
           isStalled || lowCoal
@@ -2893,8 +3022,43 @@ export class GameHud {
             : ''
         }
 
+        <div class="card" style="margin-top:6px;">
+          <div style="font-weight:700;margin-bottom:4px;">Route &amp; Camera</div>
+          <div class="row" style="gap:4px;">
+            <select id="insp-line" style="flex:1;">
+              <option value="">-- Unassigned --</option>
+              ${lines.map((l) => `<option value="${l.id}" ${t.lineId === l.id ? 'selected' : ''}>${l.name}</option>`).join('')}
+            </select>
+            <button class="btn" id="insp-follow">Follow</button>
+            <button class="btn" id="insp-closeup" title="Ultra-close Railfan view">👁</button>
+          </div>
+        </div>
+
         <div class="card">
-          <div style="font-weight:700;margin-bottom:5px;">Identity, Livery &amp; Maintenance</div>
+          <div class="row" style="margin-bottom:4px;">
+            <span style="font-weight:700;">Wagons &amp; Cargo (${t.wagons.length}/5)</span>
+            ${hasAnyCargo ? `<button class="btn" id="insp-dump-cargo" style="padding:1px 6px;font-size:10px;" title="Empty cargo from wagons to clear stuck items">Clear Stuck Cargo</button>` : ''}
+          </div>
+          ${consistRowsHtml}
+          ${addWagonBtns}
+        </div>
+
+        <div class="card">
+          <div style="font-weight:700;margin-bottom:6px;">Locomotive Upgrades</div>
+          <button class="btn" id="insp-up-boiler" style="width:100%;margin-bottom:5px;" ${!boilerCost || !canAffordCost(this.state, boilerCost).ok || (t.boilerLevel === 2 && maxTownLv < 3) ? 'disabled' : ''}>
+            ${boilerCost ? `Upgrade Boiler Lv${t.boilerLevel + 1} (${this.formatCost(boilerCost)})${t.boilerLevel === 2 && maxTownLv < 3 ? ' [Town Lv 3]' : ''}` : 'Boiler Lv3 Superheater (Max)'}
+          </button>
+          <button class="btn" id="insp-up-tender" style="width:100%;margin-bottom:5px;" ${!tenderCost || !canAffordCost(this.state, tenderCost).ok ? 'disabled' : ''}>
+            ${tenderCost ? `Upgrade Tender Lv2 (${this.formatCost(tenderCost)})` : 'Tender Lv2 (Max)'}
+          </button>
+          <button class="btn" id="insp-up-brakes" style="width:100%;" ${!brakesCost || !canAffordCost(this.state, brakesCost).ok ? 'disabled' : ''}>
+            ${brakesCost ? `Upgrade Steam Brakes Lv2 (${this.formatCost(brakesCost)})` : 'Steam Brakes Lv2 (Fast Stops)'}
+          </button>
+          ${anyUpgradeShort ? `<button class="btn" id="insp-open-market" style="width:100%;margin-top:6px;">📦 Need Iron/Ingots? Open Supply Market (B)</button>` : ''}
+        </div>
+
+        <div class="card">
+          <div style="font-weight:700;margin-bottom:5px;">Identity, Paint &amp; Maintenance</div>
           <div class="row" style="gap:4px;margin-bottom:6px;">
             <input type="text" id="insp-train-name" value="${t.name.replace(/"/g, '&quot;')}" maxlength="28" style="flex:1;min-width:0;padding:3px 6px;border-radius:4px;border:1px solid var(--border-subtle);background:rgba(20,16,12,0.55);color:var(--text-cream);font-family:inherit;font-size:11px;" />
             <button class="btn" id="insp-rename-btn" style="padding:3px 8px;">Rename</button>
@@ -2903,11 +3067,6 @@ export class GameHud {
             <span class="muted" style="font-size:10px;">Paint ($${TRAIN_LIVERY_COST}):</span>
             <div style="display:flex;gap:4px;flex-wrap:wrap;">${liveryHtml}</div>
           </div>
-          <div class="row" style="margin-bottom:4px;font-size:11px;">
-            <span>Mechanical Condition</span>
-            <strong style="color:${cond >= 75 ? 'var(--accent-green)' : cond >= 45 ? 'var(--accent-gold)' : 'var(--accent-red)'};">${cond}%</strong>
-          </div>
-          <div class="fuel-bar-wrap" style="margin-bottom:6px;"><div style="height:100%;width:${cond}%;background:${cond >= 75 ? 'var(--accent-green)' : cond >= 45 ? 'var(--accent-gold)' : 'var(--accent-red)'};"></div></div>
           <div class="row" style="gap:4px;">
             <button class="btn" id="insp-polish-btn" style="flex:1;" ${this.state.cash < TRAIN_POLISH_COST ? 'disabled' : ''}>
               ${t.polished ? '✨ Re-Polish' : '✨ Polish Brass'} ($${TRAIN_POLISH_COST})
@@ -2916,38 +3075,6 @@ export class GameHud {
               ${repairCost <= 0 ? '🔧 Mint (100%)' : `🔧 Repair ($${repairCost})`}
             </button>
           </div>
-        </div>
-
-        <div class="card">
-          <div style="font-weight:700;margin-bottom:4px;">Consist &amp; Wagons (${t.wagons.length}/5)</div>
-          ${consistRowsHtml}
-          ${addWagonBtns}
-          ${wagonShortageCost ? this.renderShortageSupplyHtml(wagonShortageCost) : ''}
-        </div>
-
-        <div class="row" style="margin-bottom:8px;">
-          <select id="insp-line" style="flex:1;">
-            <option value="">-- Unassigned --</option>
-            ${lines.map((l) => `<option value="${l.id}" ${t.lineId === l.id ? 'selected' : ''}>${l.name}</option>`).join('')}
-          </select>
-          <button class="btn" id="insp-follow">Follow</button>
-          <button class="btn" id="insp-closeup" title="Ultra-close Railfan view">👁 Close-Up</button>
-        </div>
-
-        <div class="card">
-          <div style="font-weight:700;margin-bottom:6px;">Locomotive Upgrades</div>
-          <button class="btn" id="insp-up-boiler" style="width:100%;margin-bottom:5px;" ${!boilerCost || !canAffordCost(this.state, boilerCost).ok || (t.boilerLevel === 2 && maxTownLv < 3) ? 'disabled' : ''}>
-            ${boilerCost ? `Upgrade Boiler Lv${t.boilerLevel + 1} (${this.formatCost(boilerCost)})${t.boilerLevel === 2 && maxTownLv < 3 ? ' [Town Lv 3]' : ''}` : 'Boiler Lv3 Superheater (Max)'}
-          </button>
-          ${boilerAdvice ? this.renderUnblockAdviceHtml(boilerAdvice, 'Unblock Boiler Upgrade') : ''}
-          <button class="btn" id="insp-up-tender" style="width:100%;margin-bottom:5px;" ${!tenderCost || !canAffordCost(this.state, tenderCost).ok ? 'disabled' : ''}>
-            ${tenderCost ? `Upgrade Tender Lv2 (${this.formatCost(tenderCost)})` : 'Tender Lv2 (Max)'}
-          </button>
-          ${!boilerAdvice && tenderAdvice ? this.renderUnblockAdviceHtml(tenderAdvice, 'Unblock Tender Upgrade') : ''}
-          <button class="btn" id="insp-up-brakes" style="width:100%;" ${!brakesCost || !canAffordCost(this.state, brakesCost).ok ? 'disabled' : ''}>
-            ${brakesCost ? `Upgrade Steam Brakes Lv2 (${this.formatCost(brakesCost)})` : 'Steam Brakes Lv2 (Fast Stops)'}
-          </button>
-          ${!boilerAdvice && !tenderAdvice && brakesAdvice ? this.renderUnblockAdviceHtml(brakesAdvice, 'Unblock Brakes Upgrade') : ''}
         </div>
 
         ${
@@ -2971,6 +3098,39 @@ export class GameHud {
       this.inspectorEl.querySelector('#btn-close-insp')!.addEventListener('click', () => {
         this.selectedTrainId = null;
         this.confirmDecommissionTrainId = null;
+        this.renderInspector();
+      });
+      this.inspectorEl.querySelector('#insp-fix-train-line')?.addEventListener('click', (ev) => {
+        const lid = (ev.currentTarget as HTMLElement).dataset.lineId!;
+        const line = this.state.lines[lid];
+        const prevLinesJson = JSON.stringify(this.state.lines);
+        const res = fixLineCargoFlow(this.state, lid);
+        if (res.ok) {
+          this.cb.onRecordUndo({ kind: 'lines_change', label: `Auto-fix ${line?.name ?? 'line'} cargo flow`, prevLinesJson });
+          this.cb.onPlaySound('whistle');
+          this.pushToast(res.changes[0] ?? 'Fixed clogged route!');
+          this.cb.onFocusLine(lid);
+        }
+        this.renderHint();
+        this.renderDrawer();
+        this.renderInspector();
+      });
+      this.inspectorEl.querySelector('#insp-open-lines')?.addEventListener('click', () => {
+        this.activeDrawer = 'lines';
+        this.renderDrawer();
+      });
+      this.inspectorEl.querySelector('#insp-open-market')?.addEventListener('click', () => {
+        this.toggleDrawer('bank');
+      });
+      this.inspectorEl.querySelector('#insp-dump-cargo')?.addEventListener('click', () => {
+        for (const w of t.wagons) {
+          w.cargo = null;
+          w.amount = 0;
+        }
+        this.cb.onPlaySound('build');
+        this.pushToast(`Cleared all cargo from ${t.name}'s wagons`);
+        this.renderHint();
+        this.renderDrawer();
         this.renderInspector();
       });
       this.inspectorEl.querySelector('#insp-follow')!.addEventListener('click', () => this.cb.onFollowTrain(t.id));
@@ -3210,9 +3370,28 @@ export class GameHud {
           }
 
           const primaryLine = matchingLines[0];
+          const cloggedEntry = matchingLines
+            .map((l) => ({ line: l, flow: diagnoseLineCargoFlow(this.state, l) }))
+            .find((x) => !x.flow.ok);
           const trainsOnLines = Object.values(this.state.trains).filter(
             (t) => t.lineId && matchingLines.some((l) => l.id === t.lineId)
           );
+          if (cloggedEntry) {
+            return `
+              <div class="card" style="border-color:var(--accent-red);background:rgba(164,48,34,0.12);">
+                <div style="font-weight:700;margin-bottom:3px;color:#8f2217;">⚠ Route Clogged: ${cloggedEntry.line.name}</div>
+                <div style="font-size:11px;margin-bottom:6px;color:#3d1914;">${cloggedEntry.flow.summary}</div>
+                ${
+                  cloggedEntry.flow.fixable
+                    ? `<button class="btn btn-primary" id="btn-insp-fix-clogged-line" data-line-id="${cloggedEntry.line.id}" style="width:100%;margin-bottom:5px;">🔧 Auto-Fix Clogged Line Now</button>`
+                    : ''
+                }
+                <div class="row" style="gap:4px;">
+                  <button class="btn" id="btn-open-lines" style="flex:1;">Edit Lines (L)</button>
+                  ${trainsOnLines[0] ? `<button class="btn" id="btn-insp-open-train" data-train-id="${trainsOnLines[0].id}" style="flex:1;">🚂 Train</button>` : ''}
+                </div>
+              </div>`;
+          }
           return `
             <div class="card" style="border-color:var(--accent-green);">
               <div style="font-weight:700;margin-bottom:3px;color:var(--accent-green);">✓ Served by ${matchingLines.map((l) => l.name).join(', ')}</div>
@@ -3227,7 +3406,7 @@ export class GameHud {
               <button class="btn ${idleTrains.length === 0 ? 'btn-primary' : ''}" id="btn-send-another-train" data-line-id="${primaryLine.id}" style="width:100%;margin-bottom:5px;" ${!trainCheck.ok ? 'disabled' : ''}>
                 ${trainCheck.ok ? `🚂 ${trainsOnLines.length === 0 ? 'Manufacture & Send Train' : 'Manufacture Extra Train'} (${this.formatCost(trainCost)})` : trainCheck.reason}
               </button>
-              ${!trainCheck.ok ? this.renderUnblockAdviceHtml(getTrainBuildAdvice(this.state, depotId, starterLoco, rec.wagons), 'How to Launch Train') : ''}
+              ${!trainCheck.ok && trainsOnLines.length === 0 ? this.renderUnblockAdviceHtml(getTrainBuildAdvice(this.state, depotId, starterLoco, rec.wagons), 'How to Launch Train') : ''}
               <div class="row" style="gap:4px;">
                 <button class="btn" id="btn-open-lines" style="flex:1;">Edit Lines (L)</button>
                 ${otherLines.length > 0 ? `<button class="btn" id="btn-add-stop-toggle" style="flex:1;" data-line-id="${otherLines[0].id}">+ Add to ${otherLines[0].name}</button>` : ''}
@@ -3431,6 +3610,29 @@ export class GameHud {
                             </button>`;
                   })
                   .join('');
+                const storageKind = bld.type === 'rolling_mill' ? 'plates' : bld.type === 'machine_works' ? 'parts' : null;
+                let storageCapBtn = '';
+                if (storageKind) {
+                  const net = getNetworkStock(this.state);
+                  const lv = Math.max(
+                    1,
+                    Math.min(4, storageKind === 'plates' ? (this.state.platesStorageLevel ?? 1) : (this.state.partsStorageLevel ?? 1))
+                  );
+                  const curCap = storageKind === 'plates' ? getPlatesStorageCap(this.state) : getPartsStorageCap(this.state);
+                  const curAmt = Math.floor(storageKind === 'plates' ? net.plates : net.parts);
+                  const upC = getStockStorageUpgradeCost(storageKind, lv);
+                  const nextCap = storageKind === 'plates' ? PLATES_STORAGE_CAPS[lv] : PARTS_STORAGE_CAPS[lv];
+                  storageCapBtn = `
+                    <div class="muted" style="font-size:10px;margin-top:4px;">${storageKind === 'plates' ? 'Plates' : 'Parts'} Stock Limit: <strong>${curAmt}/${curCap}</strong> (Lv ${lv}/4)</div>
+                    ${
+                      upC
+                        ? `<button class="btn" id="btn-insp-up-cap" data-cap-kind="${storageKind}" style="width:100%;margin-top:4px;" ${!canAffordCost(this.state, upC).ok ? 'disabled' : ''}>
+                             ⬆ Expand Limit → ${nextCap} (${this.formatCost(upC)})
+                           </button>`
+                        : '<div class="muted" style="font-size:10px;">Maximum storage capacity (Lv 4)</div>'
+                    }
+                  `;
+                }
                 return `
                   <div class="card" style="border-color:${statusColor};">
                     <div class="row" style="margin-bottom:3px;">
@@ -3440,6 +3642,7 @@ export class GameHud {
                     <div class="muted" style="font-size:10px;margin-bottom:3px;">Recipe: ${diag.recipeText}</div>
                     <div style="font-size:11px;margin-bottom:4px;">${diag.summary}</div>
                     ${buyBtns}
+                    ${storageCapBtn}
                   </div>`;
               })()
             : '';
@@ -3549,6 +3752,19 @@ export class GameHud {
               this.pushToast(res.reason);
             }
           });
+        });
+        this.inspectorEl.querySelector('#btn-insp-up-cap')?.addEventListener('click', (ev) => {
+          const kind = (ev.currentTarget as HTMLElement).dataset.capKind as 'plates' | 'parts';
+          const res = upgradeStockStorage(this.state, kind);
+          if (res.ok) {
+            this.cb.onPlaySound('build');
+            this.pushToast(`${kind === 'plates' ? 'Plates' : 'Parts'} limit expanded to ${res.newCap} (Lv ${res.newLevel})!`);
+            this.renderInspector();
+            this.renderDrawer();
+            this.renderDock();
+          } else if (res.reason) {
+            this.pushToast(res.reason);
+          }
         });
         this.inspectorEl.querySelector('#btn-insp-buy-train')?.addEventListener('click', () => {
           this.composeDepotId = bld.id;
@@ -3677,6 +3893,29 @@ export class GameHud {
               this.renderInspector();
             }
           }
+        });
+        this.inspectorEl.querySelector('#btn-insp-fix-clogged-line')?.addEventListener('click', (ev) => {
+          const lid = (ev.currentTarget as HTMLElement).dataset.lineId!;
+          const line = this.state.lines[lid];
+          const prevLinesJson = JSON.stringify(this.state.lines);
+          const res = fixLineCargoFlow(this.state, lid);
+          if (res.ok) {
+            this.cb.onRecordUndo({
+              kind: 'lines_change',
+              label: `Auto-fix ${line?.name ?? 'line'} cargo flow`,
+              prevLinesJson,
+            });
+            this.cb.onPlaySound('whistle');
+            this.pushToast(res.changes[0] ?? 'Fixed clogged line!');
+            this.cb.onFocusLine(lid);
+          }
+          this.renderHint();
+          this.renderDrawer();
+          this.renderInspector();
+        });
+        this.inspectorEl.querySelector('#btn-insp-open-train')?.addEventListener('click', (ev) => {
+          const tid = (ev.currentTarget as HTMLElement).dataset.trainId!;
+          this.selectTrain(tid);
         });
         this.inspectorEl.querySelector('#btn-open-lines')?.addEventListener('click', () => {
           this.activeDrawer = 'lines';

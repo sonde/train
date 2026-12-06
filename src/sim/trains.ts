@@ -4,6 +4,7 @@ import {
   getAdjacentBuildings,
   getCargoCashValue,
   getHubStopBuilding,
+  getPlatesStorageCap,
   getStationCargoProfile,
 } from './economy';
 import {
@@ -15,6 +16,7 @@ import {
   sampleRailBezier,
 } from './hex';
 import { BlockOccupancy, SignalIndex, canTrainEnterHex, reserveBlockForTrain } from './signaling';
+import { getNetworkStock } from './trackBuilder';
 import {
   Building,
   CargoType,
@@ -314,7 +316,7 @@ export function diagnoseLineCargoFlow(state: GameState, line: TrainLine): LineCa
     }
     return false;
   };
-  if (maxHoppers === 1 && coalLoadIdxs.length > 0 && ironLoadIdxs.length > 0) {
+  if (maxHoppers >= 1 && coalLoadIdxs.length > 0 && ironLoadIdxs.length > 0) {
     for (const ci of coalLoadIdxs) {
       for (const ii of ironLoadIdxs) {
         if (!hasUnloadBetween(ci, ii, 'coal') || !hasUnloadBetween(ii, ci, 'iron')) {
@@ -325,7 +327,7 @@ export function diagnoseLineCargoFlow(state: GameState, line: TrainLine): LineCa
             blockedCargo: ['iron'],
             fixable: hubAvail,
             summary:
-              'Train has 1 Hopper visiting both Coal & Iron Mines without unloading at Millbrook between them — Iron never gets loaded!',
+              'Train visits both Coal & Iron Mines without unloading at Millbrook between them — Hoppers fill with Coal and never load Iron!',
           };
         }
       }
@@ -391,14 +393,14 @@ export function fixLineCargoFlow(state: GameState, lineId: string): { ok: boolea
     changes.push(`Added ${hubBld.name} unload stop`);
   }
 
-  // 3. Separate Coal & Iron mine stops with a Millbrook hub unload if a 1-hopper train visits both consecutively
+  // 3. Separate Coal & Iron mine stops with a Millbrook hub unload if hoppers visit both consecutively
   if (hubBld) {
     const lineTrains = Object.values(state.trains).filter((t) => t.lineId === line.id);
     const maxHoppers =
       lineTrains.length > 0
         ? Math.max(...lineTrains.map((t) => t.wagons.filter((w) => w.type === 'hopper').length))
         : 0;
-    if (maxHoppers === 1) {
+    if (maxHoppers >= 1) {
       const findMineStopIdxs = (cargo: 'coal' | 'iron'): number[] => {
         const out: number[] = [];
         for (let i = 0; i < line.stops.length; i++) {
@@ -942,13 +944,16 @@ function processStopCargo(state: GameState, train: TrainState, stop: LineStop, l
           if (src.type === 'rolling_mill' && cargo !== 'plates') continue;
           if (src.type === 'machine_works' && cargo !== 'parts') continue;
 
-          // Keep a coal reserve on Millbrook Railworks so locomotives don't get starved of fuel
-          const reserve =
-            src.id === state.railworksId && cargo === 'coal'
-              ? stop.cargoFilter === 'coal'
-                ? 6
-                : LOCO_COAL_RESERVE
-              : 0;
+          // Keep Coal reserve on Millbrook Railworks, and preserve Ingots when Plates/Parts are already stocked
+          let reserve = 0;
+          if (src.id === state.railworksId && cargo === 'coal') {
+            reserve = stop.cargoFilter === 'coal' ? 6 : LOCO_COAL_RESERVE;
+          } else if (cargo === 'ingots' && (src.id === state.railworksId || src.type === 'storage_yard')) {
+            const net = getNetworkStock(state);
+            if (net.plates >= getPlatesStorageCap(state) || (net.plates >= 20 && net.parts >= 20)) {
+              reserve = 12;
+            }
+          }
           const available = Math.max(0, (src.storage[cargo] ?? 0) - reserve);
           if (available <= 0.2) continue;
           const take = Math.min(w.capacity - w.amount, available);

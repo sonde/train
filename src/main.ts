@@ -603,6 +603,9 @@ const labels = new LabelOverlay(labelContainer, {
   onClickHex: (hexKey) => {
     hud.selectHex(hexKey);
   },
+  onClickConductor: () => {
+    hud.triggerActiveConductorCue();
+  },
 });
 
 function rebuildWorldFromState(newState: GameState): void {

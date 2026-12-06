@@ -22,6 +22,7 @@ export class LabelOverlay {
   private onClickTrain?: (trainId: string) => void;
   private onClickBuilding?: (buildingId: string) => void;
   private onClickHex?: (hexKey: string) => void;
+  private onClickConductor?: () => void;
   private badgeEls = new Map<string, HTMLButtonElement>();
   private badgeHandlers = new Map<string, () => void>();
   private popupEls = new Map<number, HTMLDivElement>();
@@ -32,12 +33,14 @@ export class LabelOverlay {
       onClickTrain?: (id: string) => void;
       onClickBuilding?: (id: string) => void;
       onClickHex?: (hexKey: string) => void;
+      onClickConductor?: () => void;
     }
   ) {
     this.container = container;
     this.onClickTrain = callbacks.onClickTrain;
     this.onClickBuilding = callbacks.onClickBuilding;
     this.onClickHex = callbacks.onClickHex;
+    this.onClickConductor = callbacks.onClickConductor;
   }
 
   private upsertBadge(
@@ -242,7 +245,8 @@ export class LabelOverlay {
               pos.x,
               pos.y,
               () => {
-                if (ct.trainId) this.onClickTrain?.(ct.trainId);
+                if (this.onClickConductor) this.onClickConductor();
+                else if (ct.trainId) this.onClickTrain?.(ct.trainId);
                 else if (ct.hexKey) this.onClickHex?.(ct.hexKey);
               },
               seenBadges
