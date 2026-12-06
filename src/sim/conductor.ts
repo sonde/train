@@ -96,11 +96,17 @@ const GUIDE_STEP_NARRATION: Record<string, { headline: string; message: string; 
       'Build an Iron Mine on the highlighted deposit right next to your new Iron siding.',
     pointer: '👇 Build Iron Mine',
   },
-  ch2_iron_line: {
-    headline: 'Put Iron Ore onto the timetable!',
+  ch2_unveil_1825: {
+    headline: 'Unveil the 1825 Locomotion No. 1 first!',
     message:
-      'Add the Iron Station to a Freight Line (or create a dedicated Iron route) with an active locomotive.',
-    pointer: '👇 Route Iron Freight',
+      'Before building a 2nd train for Iron Ore, ring the brass bell to unveil Stephenson’s Locomotion No. 1 — then your Iron line gets a stronger tender engine!',
+    pointer: '👇 Grand Unveiling!',
+  },
+  ch2_iron_line: {
+    headline: 'Put Locomotion No. 1 onto the Ore run!',
+    message:
+      'Open Workshop (W) to commission Locomotion No. 1 for your Iron Station (or assign a line) so two distinct steam types haul freight.',
+    pointer: '👇 Commission Ore Train',
   },
   ch2_timber_stop: {
     headline: 'Reach the Timberlands!',
@@ -120,23 +126,23 @@ const GUIDE_STEP_NARRATION: Record<string, { headline: string; message: string; 
       'Keep Coal, Ore, and Wood rolling into Millbrook Station until 50 cargo units raise it to Level 2.',
     pointer: '👇 Deliver to Millbrook',
   },
-  ch3_unveil_1825: {
-    headline: 'Unveil the 1825 Locomotion No. 1!',
-    message:
-      'Your Era goals are nearly complete! Ring the brass bell in the Top Bar to hold the Grand Unveiling and unlock tender locomotives.',
-    pointer: '👇 Grand Unveiling!',
-  },
   ch3_second_train: {
-    headline: 'Double your iron horse fleet!',
+    headline: 'Double your fleet with Locomotion No. 1!',
     message:
-      'With Coin, Ore, Wood & Coal stocked, open the Workshop (W) and commission your 2nd locomotive.',
+      'Open Workshop (W) and commission your 2nd locomotive so Coal and Ore run concurrently.',
     pointer: '👇 Build 2nd Train',
   },
-  ch3_third_train: {
-    headline: 'Complete the 3-Train Charter!',
+  ch3_unveil_1829: {
+    headline: 'Unveil the 1829 Rocket & Coaches!',
     message:
-      'Commission a 3rd locomotive so Coal, Ore, Wood & Intercity routes run continuously without queues.',
-    pointer: '👇 Build 3rd Train',
+      'All Rainhill prerequisites are met! Hold the 1829 Grand Unveiling before commissioning your 3rd train.',
+    pointer: '👇 Grand Unveiling!',
+  },
+  ch3_third_train: {
+    headline: 'Commission Stephenson’s Rocket!',
+    message:
+      'Open Workshop (W) and build the newly unveiled 1829 Rocket to complete a 3-era steam fleet.',
+    pointer: '👇 Build Rocket',
   },
 };
 

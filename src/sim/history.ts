@@ -167,14 +167,14 @@ export function evaluateEraProgress(state: GameState): EraProgressSnapshot {
     ).length;
     checks.push(
       { label: 'Operate an active Freight Line', met: runningTrains >= 1, current: runningTrains, target: 1 },
-      { label: 'Deliver 25 cargo', met: delivered >= 25, current: Math.min(25, delivered), target: 25 },
+      { label: 'Deliver 20 cargo', met: delivered >= 20, current: Math.min(20, delivered), target: 20 },
       { label: 'Build 2 mines/camps', met: extractors >= 2, current: Math.min(2, extractors), target: 2 }
     );
   } else if (idx === 1) {
     const trainCount = allTrains.length;
     checks.push(
       { label: 'Grow Millbrook to Lv 2', met: maxTownLv >= 2, current: maxTownLv >= 2 ? 1 : 0, target: 1 },
-      { label: 'Deliver 70 total cargo', met: delivered >= 70, current: Math.min(70, delivered), target: 70 },
+      { label: 'Deliver 55 total cargo', met: delivered >= 55, current: Math.min(55, delivered), target: 55 },
       { label: 'Operate 2 locomotives', met: trainCount >= 2, current: Math.min(2, trainCount), target: 2 }
     );
   } else if (idx === 2) {
@@ -253,6 +253,11 @@ export function syncHistoricalProgress(state: GameState): void {
   if (date.utcMs > (state.highestDateUtcMs ?? EPOCH_UTC_MS)) {
     state.highestDateUtcMs = date.utcMs;
   }
+}
+
+export function getBestUnlockedLoco(state: GameState): LocoType {
+  const idx = Math.max(0, Math.min(HISTORICAL_ERAS.length - 1, state.currentEraIndex ?? 0));
+  return HISTORICAL_ERAS[idx].unveilsLoco;
 }
 
 export function performEraUnveiling(state: GameState): { ok: boolean; era?: HistoricalEra; reason?: string } {

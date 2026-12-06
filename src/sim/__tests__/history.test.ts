@@ -57,16 +57,16 @@ describe('Progress Calendar, Grand Unveiling & Offline Catch-Up', () => {
     placeBuilding(state, 'coal_mine', '4,-2');
     placeBuilding(state, 'iron_mine', '-3,-2');
 
-    // Before 25 deliveries -> between Feb 1804 and Sep 1825, not yet ready for Grand Unveiling
-    state.stats.totalDeliveredAll = 12;
+    // Before 20 deliveries -> between Feb 1804 and Sep 1825, not yet ready for Grand Unveiling
+    state.stats.totalDeliveredAll = 10;
     const midSnap = evaluateEraProgress(state);
     expect(midSnap.readyForUnveiling).toBe(false);
     const midDate = getGameDate(state);
     expect(midDate.year).toBeGreaterThan(1804);
     expect(midDate.year).toBeLessThan(1825);
 
-    // Complete 25 deliveries -> Grand Unveiling becomes ready
-    state.stats.totalDeliveredAll = 25;
+    // Complete 20 deliveries -> Grand Unveiling becomes ready
+    state.stats.totalDeliveredAll = 20;
     const readySnap = evaluateEraProgress(state);
     expect(readySnap.readyForUnveiling).toBe(true);
 

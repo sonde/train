@@ -142,9 +142,18 @@ describe('end-to-end guide playthrough (commissioning first 3 trains)', () => {
           placeBuilding(state, 'iron_mine', nextStep.focusHexKey);
         }
       } else if (nextStep.id === 'ch2_iron_line') {
+        const hub = getHubStop();
         const ironStop = getStopAdjacentToType('iron_mine');
         const line = Object.values(state.lines)[0];
-        if (ironStop && line) {
+        if (Object.keys(state.trains).length < 2 && (state.currentEraIndex ?? 0) >= 1 && hub && ironStop) {
+          const line2 = createTrainLine(state, 'Iron Express');
+          addStopToExistingLine(state, line2.id, ironStop.id);
+          addStopToExistingLine(state, line2.id, hub.id);
+          const built = buildTrainAtDepot(state, hub.id, 'locomotion_1825', ['hopper', 'hopper'], line2.id);
+          if (!built.ok) {
+            delete state.lines[line2.id];
+          }
+        } else if (ironStop && line) {
           if (!line.stops.some((s) => s.buildingId === ironStop.id)) {
             addStopToExistingLine(state, line.id, ironStop.id);
             optimizeLineStopOrder(state, line.id);
@@ -240,6 +249,7 @@ describe('end-to-end guide playthrough (commissioning first 3 trains)', () => {
     expect(trains.length, JSON.stringify(diagInfo)).toBeGreaterThanOrEqual(3);
     expect(trains.some((t) => t.locoType === 'penydarren_1804'), JSON.stringify(diagInfo)).toBe(true);
     expect(trains.some((t) => t.locoType === 'locomotion_1825'), JSON.stringify(diagInfo)).toBe(true);
+    expect(trains.some((t) => t.locoType === 'rocket_1829'), JSON.stringify(diagInfo)).toBe(true);
     expect(trains.every((t) => t.status !== 'stalled_coal' && t.status !== 'stalled_water'), JSON.stringify(diagInfo)).toBe(true);
     expect(state.buildings[state.railworksId]?.level).toBeGreaterThanOrEqual(2);
   }, 30000);

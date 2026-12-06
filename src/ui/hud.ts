@@ -84,7 +84,7 @@ import { renderBuildingIcon, renderDockIcon } from './dockIcons';
 import { renderConsistStripSvg, renderLocoSvg, renderWagonSvg } from './trainVisualSvg';
 import { ConductorCue, ConductorMood, evaluateConductorCue } from '../sim/conductor';
 import { GuideStep, evaluateGuide } from '../sim/guide';
-import { evaluateEraProgress, getGameDate, isLocoUnlockedByHistory } from '../sim/history';
+import { evaluateEraProgress, getBestUnlockedLoco, getGameDate, isLocoUnlockedByHistory } from '../sim/history';
 import { hexNeighbors } from '../sim/hex';
 import { hasSavedGame } from '../sim/persistence';
 import { OfflineCatchUpSummary } from '../sim/simulation';
@@ -461,6 +461,10 @@ export class GameHud {
     this.activeCityTownId = null;
     this.lastSeenEventId = 0;
     this.renderAll(0.20, false);
+  }
+
+  selectComposeLoco(loco: LocoType): void {
+    this.composeLoco = loco;
   }
 
   setCityView(townId: string | null): void {
@@ -1023,6 +1027,7 @@ export class GameHud {
       }
     }
     if (step.actionKind === 'fleet_flatbed') {
+      this.composeLoco = getBestUnlockedLoco(this.state);
       this.composeWagons = ['hopper', 'flatbed'];
       this.workshopTab = 'quick';
       this.activeDrawer = 'workshop';
@@ -1032,8 +1037,14 @@ export class GameHud {
       return;
     }
     if (step.actionKind === 'fleet') {
+      this.composeLoco = getBestUnlockedLoco(this.state);
       this.workshopTab = 'quick';
-      this.activeDrawer = Object.keys(this.state.trains).length > 0 ? 'fleet' : 'workshop';
+      const buildingNew =
+        Object.keys(this.state.trains).length === 0 ||
+        step.id === 'ch2_iron_line' ||
+        step.id === 'ch3_second_train' ||
+        step.id === 'ch3_third_train';
+      this.activeDrawer = buildingNew ? 'workshop' : 'fleet';
       this.renderHint();
       this.renderDrawer();
       this.renderDock();
@@ -1224,6 +1235,7 @@ export class GameHud {
       return;
     }
     if (cue.actionKind === 'fleet') {
+      this.composeLoco = getBestUnlockedLoco(this.state);
       this.workshopTab = 'quick';
       this.activeDrawer = Object.keys(this.state.trains).length > 0 ? 'fleet' : 'workshop';
       this.renderHint();
@@ -2062,9 +2074,9 @@ export class GameHud {
       return;
     }
 
-    const starterLoco: LocoType = 'penydarren_1804';
-    const cost = computeTrainComposeCost(starterLoco, rec.wagons);
-    const res = buildTrainAtDepot(this.state, depotId, starterLoco, [...rec.wagons], lineId);
+    const bestLoco: LocoType = getBestUnlockedLoco(this.state);
+    const cost = computeTrainComposeCost(bestLoco, rec.wagons);
+    const res = buildTrainAtDepot(this.state, depotId, bestLoco, [...rec.wagons], lineId);
     if (res.ok && res.train) {
       this.cb.onRecordUndo({
         kind: 'build_train',
@@ -2089,10 +2101,13 @@ export class GameHud {
   private openFleetForLine(lineId: string): void {
     const line = this.state.lines[lineId];
     this.composeLineId = lineId;
+    this.composeLoco = getBestUnlockedLoco(this.state);
     if (line) {
       const needsFlatbed = line.stops.some((s) => s.cargoFilter === 'timber' || s.cargoFilter === 'ingots');
       const hasWater = line.stops.some((s) => s.cargoFilter === 'water');
-      if (needsFlatbed) this.composeWagons = ['flatbed', 'flatbed'];
+      const hasPass = line.stops.some((s) => s.cargoFilter === 'passengers');
+      if (hasPass && (this.state.currentEraIndex ?? 0) >= 2) this.composeWagons = ['coach', 'coach'];
+      else if (needsFlatbed) this.composeWagons = ['flatbed', 'flatbed'];
       else if (hasWater) this.composeWagons = ['tanker', 'tanker'];
       else this.composeWagons = ['hopper', 'hopper'];
     }
@@ -2474,9 +2489,9 @@ export class GameHud {
             : hasWater
               ? ['tanker', 'tanker']
               : ['hopper', 'hopper'];
-        const starterLoco: LocoType = 'penydarren_1804';
-        const cost = computeTrainComposeCost(starterLoco, wagons);
-        const res = buildTrainAtDepot(this.state, this.findDispatchDepotId() ?? this.state.railworksId, starterLoco, wagons, line.id);
+        const bestLoco: LocoType = getBestUnlockedLoco(this.state);
+        const cost = computeTrainComposeCost(bestLoco, wagons);
+        const res = buildTrainAtDepot(this.state, this.findDispatchDepotId() ?? this.state.railworksId, bestLoco, wagons, line.id);
         if (res.ok && res.train) {
           this.cb.onRecordUndo({
             kind: 'build_train',
@@ -4041,10 +4056,10 @@ export class GameHud {
         const renderConnectedStopActions = (stopBld: Building, labelPrefix: string): string => {
           stopForDispatch = stopBld;
           const rec = getRecommendedStopRoute(this.state, stopBld);
-          const starterLoco: LocoType = 'penydarren_1804';
-          const trainCost = computeTrainComposeCost(starterLoco, rec.wagons);
+          const bestLoco: LocoType = getBestUnlockedLoco(this.state);
+          const trainCost = computeTrainComposeCost(bestLoco, rec.wagons);
           const depotId = this.findDispatchDepotId() ?? stopBld.id;
-          const trainCheck = canBuildTrain(this.state, depotId, starterLoco, rec.wagons);
+          const trainCheck = canBuildTrain(this.state, depotId, bestLoco, rec.wagons);
           const matchingLines = allLines.filter((l) => l.stops.some((s) => s.buildingId === stopBld.id));
           const otherLines = allLines.filter((l) => !l.stops.some((s) => s.buildingId === stopBld.id));
 
@@ -4064,7 +4079,7 @@ export class GameHud {
                          ${trainCheck.ok ? `🚂 Create Route & Send Train (${this.formatCost(trainCost)})` : trainCheck.reason}
                        </button>`
                 }
-                ${!trainCheck.ok ? this.renderUnblockAdviceHtml(getTrainBuildAdvice(this.state, depotId, starterLoco, rec.wagons), 'How to Launch Train') : ''}
+                ${!trainCheck.ok ? this.renderUnblockAdviceHtml(getTrainBuildAdvice(this.state, depotId, bestLoco, rec.wagons), 'How to Launch Train') : ''}
                 <button class="btn" id="btn-quick-line" style="width:100%;">+ Create Route Only</button>
                 ${
                   otherLines.length > 0
@@ -4116,7 +4131,7 @@ export class GameHud {
               <button class="btn ${idleTrains.length === 0 ? 'btn-primary' : ''}" id="btn-send-another-train" data-line-id="${primaryLine.id}" style="width:100%;margin-bottom:5px;" ${!trainCheck.ok ? 'disabled' : ''}>
                 ${trainCheck.ok ? `🚂 ${trainsOnLines.length === 0 ? 'Manufacture & Send Train' : 'Manufacture Extra Train'} (${this.formatCost(trainCost)})` : trainCheck.reason}
               </button>
-              ${!trainCheck.ok && trainsOnLines.length === 0 ? this.renderUnblockAdviceHtml(getTrainBuildAdvice(this.state, depotId, starterLoco, rec.wagons), 'How to Launch Train') : ''}
+              ${!trainCheck.ok && trainsOnLines.length === 0 ? this.renderUnblockAdviceHtml(getTrainBuildAdvice(this.state, depotId, bestLoco, rec.wagons), 'How to Launch Train') : ''}
               <div class="row" style="gap:4px;">
                 <button class="btn" id="btn-open-lines" style="flex:1;">Edit Lines (L)</button>
                 ${otherLines.length > 0 ? `<button class="btn" id="btn-add-stop-toggle" style="flex:1;" data-line-id="${otherLines[0].id}">+ Add to ${otherLines[0].name}</button>` : ''}
@@ -4498,9 +4513,9 @@ export class GameHud {
           const hasWater = line.stops.some((s) => s.cargoFilter === 'water');
           const hasPass = line.stops.some((s) => s.cargoFilter === 'passengers');
           const wagons: WagonType[] = hasPass ? ['coach', 'coach'] : needsFlatbed ? ['flatbed', 'flatbed'] : hasWater ? ['tanker', 'tanker'] : ['hopper', 'hopper'];
-          const starterLoco: LocoType = 'penydarren_1804';
-          const cost = computeTrainComposeCost(starterLoco, wagons);
-          const res = buildTrainAtDepot(this.state, bld.id, starterLoco, wagons, line.id);
+          const bestLoco: LocoType = getBestUnlockedLoco(this.state);
+          const cost = computeTrainComposeCost(bestLoco, wagons);
+          const res = buildTrainAtDepot(this.state, bld.id, bestLoco, wagons, line.id);
           if (res.ok && res.train) {
             this.cb.onRecordUndo({ kind: 'build_train', label: `Launch ${res.train.name}`, trainId: res.train.id, cost });
             this.cb.onPlaySound('whistle');

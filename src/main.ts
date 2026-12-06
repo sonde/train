@@ -417,6 +417,7 @@ const hud = new GameHud(hudRoot, state, {
       return;
     }
     const era = res.era;
+    hud.selectComposeLoco(era.unveilsLoco);
     sound.unlock();
     sound.playCashChime();
     hud.pushToast(`${era.dateLabel} — ${era.title} Unveiled!`);

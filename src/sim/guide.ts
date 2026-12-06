@@ -66,7 +66,8 @@ export const STEP_REWARDS: Record<string, { cash: number; iron?: number; timber?
   ch2_iron_line: { cash: 65, timber: 10, label: 'Ore Freight Contract' },
   ch2_timber_stop: { cash: 60, iron: 8, label: 'Forest Siding Grant' },
   ch2_lumber_line: { cash: 75, coal: 6, label: 'Wood Supply Contract' },
-  ch3_unveil_1825: { cash: 90, iron: 8, timber: 8, label: 'Locomotion Era Bonus' },
+  ch2_unveil_1825: { cash: 90, iron: 8, timber: 8, label: 'Locomotion Era Bonus' },
+  ch3_unveil_1829: { cash: 100, iron: 8, timber: 8, coal: 6, label: 'Rainhill Trials Bonus' },
   ch3_second_train: { cash: 95, label: 'Second Locomotive Grant' },
 };
 
@@ -341,12 +342,14 @@ export function evaluateGuide(state: GameState): GuideSnapshot {
   const timberServedByLine = isDepositServedByRunningLine(state, rwHexes, linesWithTrains, 'lumber_camp');
   const maxTownLv = getHighestTownLevel(state);
 
+  const eraIdx = state.currentEraIndex ?? 0;
   const ch2Steps: GuideStep[] = [
     {
       id: 'ch2_iron_stop',
       label: 'Lay track past Iron Ore & build Train Station',
       done: ironStopDone,
       focusHexKey: ironTargetHex,
+      highlightTool: 'track',
       actionKind: 'focus',
       actionLabel: 'Go Ore',
     },
@@ -361,12 +364,24 @@ export function evaluateGuide(state: GameState): GuideSnapshot {
       actionLabel: 'Build Mine',
     },
     {
+      id: 'ch2_unveil_1825',
+      label: 'Hold 1825 Grand Unveiling (unlocks Locomotion No. 1)',
+      done: eraIdx >= 1,
+      focusHexKey: millbrook?.hexKey,
+      actionKind: 'trigger_unveiling',
+      actionLabel: 'Grand Unveiling',
+    },
+    {
       id: 'ch2_iron_line',
-      label: 'Add Ore Station to a Freight Line',
+      label:
+        allTrains.length < 2 && eraIdx >= 1
+          ? 'Commission Locomotion No. 1 onto your Iron Ore Line'
+          : 'Add Ore Station to a Freight Line',
       done: ironServedByLine,
       focusHexKey: ironStopHex ?? ironTargetHex,
-      actionKind: ironStopHex ? 'focus' : 'lines',
-      actionLabel: ironStopHex ? 'Go Station' : 'Open Lines',
+      highlightTool: allTrains.length < 2 && eraIdx >= 1 ? 'workshop' : ironStopHex ? undefined : 'lines',
+      actionKind: allTrains.length < 2 && eraIdx >= 1 ? 'fleet' : ironStopHex ? 'focus' : 'lines',
+      actionLabel: allTrains.length < 2 && eraIdx >= 1 ? 'Build Locomotion' : ironStopHex ? 'Go Station' : 'Open Lines',
     },
     {
       id: 'ch2_timber_stop',
@@ -394,30 +409,31 @@ export function evaluateGuide(state: GameState): GuideSnapshot {
     },
   ];
 
-  // --- Chapter 3: New Eras & Expanding Fleet (Coin, Ore, Wood & Coal) ---
-  const eraIdx = state.currentEraIndex ?? 0;
+  // --- Chapter 3: Rainhill Express & 3-Loco Fleet ---
   const ch3Steps: GuideStep[] = [
     {
-      id: 'ch3_unveil_1825',
-      label: 'Hold 1825 Grand Unveiling (unlocks Locomotion No. 1)',
-      done: eraIdx >= 1,
+      id: 'ch3_second_train',
+      label: 'Operate 2 Distinct Steam Trains (Pen-y-darren + Locomotion No. 1)',
+      done: allTrains.length >= 2,
+      highlightTool: 'workshop',
+      actionKind: 'fleet',
+      actionLabel: 'Workshop',
+    },
+    {
+      id: 'ch3_unveil_1829',
+      label: 'Hold 1829 Rainhill Trials Unveiling (unlocks Rocket & Coaches)',
+      done: eraIdx >= 2,
       focusHexKey: millbrook?.hexKey,
       actionKind: 'trigger_unveiling',
       actionLabel: 'Grand Unveiling',
     },
     {
-      id: 'ch3_second_train',
-      label: 'Commission a 2nd Train from Coin, Ore, Wood & Coal',
-      done: allTrains.length >= 2,
-      actionKind: 'fleet',
-      actionLabel: 'Workshop',
-    },
-    {
       id: 'ch3_third_train',
-      label: 'Commission a 3rd Train to expand Coal, Ore & Wood lines',
+      label: 'Commission 1829 Rocket as your 3rd Train',
       done: allTrains.length >= 3,
+      highlightTool: 'workshop',
       actionKind: 'fleet',
-      actionLabel: 'Workshop',
+      actionLabel: 'Build Rocket',
     },
   ];
 
