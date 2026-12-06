@@ -80,6 +80,7 @@ import {
   upgradeBuilding,
   upgradeTrain,
 } from '../sim/economy';
+import { renderBuildingIcon, renderDockIcon } from './dockIcons';
 import { renderConsistStripSvg, renderLocoSvg, renderWagonSvg } from './trainVisualSvg';
 import { ConductorCue, ConductorMood, evaluateConductorCue } from '../sim/conductor';
 import { GuideStep, evaluateGuide } from '../sim/guide';
@@ -1570,15 +1571,15 @@ export class GameHud {
                 : !afford.ok
                   ? `${afford.reason ?? 'Short on supplies'} — click any hex to unblock`
                   : s.description;
-              return `<button class="btn ${act}${pulseCls}" data-build="${bt}" data-build-locked="${tierLocked ? '1' : '0'}" title="${title}" style="${tierLocked || !afford.ok ? 'opacity:0.72;' : ''}">${lockBadge}${s.label} (${this.formatCost(s.cost)})</button>`;
+              return `<button class="btn dock-btn ${act}${pulseCls}" data-build="${bt}" data-build-locked="${tierLocked ? '1' : '0'}" title="${title}" style="${tierLocked || !afford.ok ? 'opacity:0.72;' : ''}">${renderBuildingIcon(bt)}<span>${lockBadge}${s.label}</span><span class="dock-cost">(${this.formatCost(s.cost)})</span></button>`;
             }).join('')}
           </div>`
         : '';
 
     const gradeBtn =
       this.activeTool === 'track'
-        ? `<button class="btn ${this.preferGentleGrades ? 'active' : ''}" id="btn-grade-toggle" title="Gentle: 2-hex ramps (faster climb, less coal/water) vs Steep: 1-hex ramps (compact, slows heavy trains) (G)">Ramp: ${this.preferGentleGrades ? 'Gentle (2-hex)' : 'Steep (1-hex)'}</button>
-           <button class="btn ${this.trackDrawMode === 'follow' ? 'active' : ''}" id="btn-track-mode" title="Toggle Auto (avoids buildings & resources) vs Follow Mouse (draw hex-by-hex, pull back to erase) (M)">Mode: ${this.trackDrawMode === 'auto' ? 'Auto' : 'Follow Mouse'} (M)</button>`
+        ? `<button class="btn dock-btn ${this.preferGentleGrades ? 'active' : ''}" id="btn-grade-toggle" title="Gentle: 2-hex ramps (faster climb, less coal/water) vs Steep: 1-hex ramps (compact, slows heavy trains) (G)">${renderDockIcon('ramp')}<span>Ramp: ${this.preferGentleGrades ? 'Gentle' : 'Steep'}</span></button>
+           <button class="btn dock-btn ${this.trackDrawMode === 'follow' ? 'active' : ''}" id="btn-track-mode" title="Toggle Auto (avoids buildings & resources) vs Follow Mouse (draw hex-by-hex, pull back to erase) (M)">${renderDockIcon('mode')}<span>${this.trackDrawMode === 'auto' ? 'Auto' : 'Follow'} (M)</span></button>`
         : '';
 
     const trainCount = Object.keys(this.state.trains).length;
@@ -1588,17 +1589,17 @@ export class GameHud {
     this.dockEl.innerHTML = `
       ${buildSub}
       <div class="panel main-dock hud-interactive">
-        <button class="btn ${this.activeTool === 'select' ? 'active' : ''}" data-tool="select">Select (1)</button>
-        <button class="btn ${this.activeTool === 'track' ? 'active' : ''}${hlTool === 'track' ? ' btn-guide-pulse' : ''}" data-tool="track">Lay Track (2)</button>
+        <button class="btn dock-btn ${this.activeTool === 'select' ? 'active' : ''}" data-tool="select">${renderDockIcon('select')}<span>Select (1)</span></button>
+        <button class="btn dock-btn ${this.activeTool === 'track' ? 'active' : ''}${hlTool === 'track' ? ' btn-guide-pulse' : ''}" data-tool="track">${renderDockIcon('track')}<span>Lay Track (2)</span></button>
         ${gradeBtn}
-        ${steelLocked ? '' : `<button class="btn ${this.activeTool === 'steel' ? 'active' : ''}" data-tool="steel" title="Upgrade iron track to Steel Rail (+35% speed)">Steel Rail (3)</button>`}
-        <button class="btn ${this.activeTool === 'demolish' ? 'active' : ''}" data-tool="demolish">Demolish (4)</button>
-        <button class="btn ${this.activeTool === 'build' ? 'active' : ''}${hlTool === 'build' ? ' btn-guide-pulse' : ''}" data-tool="build">Build (5)</button>
+        ${steelLocked ? '' : `<button class="btn dock-btn ${this.activeTool === 'steel' ? 'active' : ''}" data-tool="steel" title="Upgrade iron track to Steel Rail (+35% speed)">${renderDockIcon('steel')}<span>Steel Rail (3)</span></button>`}
+        <button class="btn dock-btn ${this.activeTool === 'demolish' ? 'active' : ''}" data-tool="demolish">${renderDockIcon('demolish')}<span>Demolish (4)</span></button>
+        <button class="btn dock-btn ${this.activeTool === 'build' ? 'active' : ''}${hlTool === 'build' ? ' btn-guide-pulse' : ''}" data-tool="build">${renderDockIcon('build')}<span>Build (5)</span></button>
         <span style="width:1px;height:20px;background:var(--border-subtle);margin:0 2px;"></span>
-        <button class="btn ${this.activeDrawer === 'lines' ? 'active' : ''}${hlTool === 'lines' ? ' btn-guide-pulse' : ''}" id="btn-drawer-lines">Lines (L)</button>
-        <button class="btn ${this.activeDrawer === 'fleet' ? 'active' : ''}" id="btn-drawer-fleet">🚂 Trains${trainBtnBadge} (T)</button>
-        <button class="btn ${this.activeDrawer === 'workshop' ? 'active' : ''}${hlTool === 'workshop' ? ' btn-guide-pulse' : ''}" id="btn-drawer-workshop">🏭 Workshop (W)</button>
-        <button class="btn ${this.activeDrawer === 'bank' ? 'active' : ''}" id="btn-drawer-bank">${bankUnlocked ? 'Bank & Market (B)' : 'Supply Market (B)'}</button>
+        <button class="btn dock-btn ${this.activeDrawer === 'lines' ? 'active' : ''}${hlTool === 'lines' ? ' btn-guide-pulse' : ''}" id="btn-drawer-lines">${renderDockIcon('lines')}<span>Lines (L)</span></button>
+        <button class="btn dock-btn ${this.activeDrawer === 'fleet' ? 'active' : ''}" id="btn-drawer-fleet">${renderDockIcon('fleet')}<span>Trains${trainBtnBadge} (T)</span></button>
+        <button class="btn dock-btn ${this.activeDrawer === 'workshop' ? 'active' : ''}${hlTool === 'workshop' ? ' btn-guide-pulse' : ''}" id="btn-drawer-workshop">${renderDockIcon('workshop')}<span>Workshop (W)</span></button>
+        <button class="btn dock-btn ${this.activeDrawer === 'bank' ? 'active' : ''}" id="btn-drawer-bank">${renderDockIcon('bank')}<span>${bankUnlocked ? 'Bank & Market' : 'Market'} (B)</span></button>
       </div>
     `;
 

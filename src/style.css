@@ -370,6 +370,27 @@ body,
   align-items: center;
 }
 
+.dock-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.dock-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+
+.dock-cost {
+  font-size: 10px;
+  opacity: 0.82;
+  font-weight: 500;
+}
+
 /* City View Banner */
 .city-banner {
   position: absolute;
