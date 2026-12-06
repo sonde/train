@@ -7,7 +7,7 @@ describe('worldGen', () => {
     const r1 = mulberry32(12345);
     const r2 = mulberry32(12345);
     expect([r1(), r1(), r1()]).toEqual([r2(), r2(), r2()]);
-    expect(emptyStorage()).toEqual({ coal: 0, iron: 0, timber: 0, water: 0, ingots: 0, plates: 0, parts: 0 });
+    expect(emptyStorage()).toEqual({ coal: 0, iron: 0, timber: 0, water: 0, ingots: 0, plates: 0, parts: 0, passengers: 0 });
   });
 
   it('creates initial milestones with progressive targets and unlocks', () => {
@@ -49,10 +49,11 @@ describe('worldGen', () => {
       expect(m.buildingId).toBeNull();
     }
 
-    expect(g1.cash).toBe(360);
-    expect(g1.cash).toBeLessThan(65 + 2 * 220);
-    expect(g1.buildings[g1.railworksId].storage.plates).toBe(8);
-    expect(g1.buildings[g1.railworksId].storage.parts).toBe(6);
+    expect(g1.cash).toBe(420);
+    expect(g1.buildings[g1.railworksId].storage.iron).toBe(60);
+    expect(g1.buildings[g1.railworksId].storage.timber).toBe(60);
+    expect(g1.buildings[g1.railworksId].storage.coal).toBe(60);
+    expect(g1.buildings[g1.railworksId].storage.passengers).toBe(12);
 
     const yards = Object.values(g1.buildings).filter((b) => b.type === 'storage_yard');
     expect(yards.some((y) => y.name === 'Iron Rail Storage' && y.hexKey === '-1,-2')).toBe(true);

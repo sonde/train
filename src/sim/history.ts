@@ -24,7 +24,7 @@ export const HISTORICAL_ERAS: HistoricalEra[] = [
     dateLabel: '21 Feb 1804',
     title: 'Pen-y-darren Tramway Trial',
     eraTitle: 'Dawn of Steam (1804)',
-    summary: 'Richard Trevithick proves high-pressure steam can haul iron & passengers on iron rails.',
+    summary: 'Richard Trevithick proves high-pressure steam can haul ore, timber, and coal on iron rails.',
     unveilsLoco: 'penydarren_1804',
   },
   {
@@ -35,7 +35,7 @@ export const HISTORICAL_ERAS: HistoricalEra[] = [
     dateLabel: '27 Sep 1825',
     title: 'Stockton & Darlington Railway',
     eraTitle: 'Public Steam Freight (1825)',
-    summary: 'George & Robert Stephenson’s Locomotion No. 1 launches public steam freight with coupled drivers.',
+    summary: 'George & Robert Stephenson’s Locomotion No. 1 launches tender-equipped freight with coupled drivers.',
     unveilsLoco: 'locomotion_1825',
   },
   {
@@ -45,41 +45,52 @@ export const HISTORICAL_ERAS: HistoricalEra[] = [
     releaseUtcMs: Date.UTC(1829, 9, 6),
     dateLabel: '6 Oct 1829',
     title: 'The Rainhill Trials',
-    eraTitle: 'Rainhill & Blast Pipe (1829)',
-    summary: 'Stephenson’s canary-yellow Rocket triumphs at Rainhill with multi-tube boiler & angled cylinders.',
+    eraTitle: 'Rainhill & Passenger Steam (1829)',
+    summary: 'Stephenson’s canary-yellow Rocket triumphs at Rainhill — unlocking fast Passenger Coaches!',
     unveilsLoco: 'rocket_1829',
   },
   {
-    id: 'era_1850',
+    id: 'era_1845',
     index: 3,
-    year: 1850,
-    releaseUtcMs: Date.UTC(1850, 4, 1),
-    dateLabel: '1 May 1850',
+    year: 1845,
+    releaseUtcMs: Date.UTC(1845, 5, 10),
+    dateLabel: '10 Jun 1845',
+    title: 'Branch & Shunter Steam',
+    eraTitle: 'Branch Network Era (1845)',
+    summary: 'Nimble 0-4-0 Tank engines take over local mine shuttles and crowded junction yards.',
+    unveilsLoco: 'tank_040',
+  },
+  {
+    id: 'era_1855',
+    index: 4,
+    year: 1855,
+    releaseUtcMs: Date.UTC(1855, 4, 1),
+    dateLabel: '1 May 1855',
     title: 'Victorian Trunk Lines',
-    eraTitle: 'Trunk Line Boom (1850)',
-    summary: '4-4-0 Mixed locomotives and iron trunk lines link rapidly growing foundry towns.',
+    eraTitle: 'Trunk Line Boom (1855)',
+    summary: '4-4-0 American Mixed locomotives link growing towns on fast intercity passenger & freight runs.',
     unveilsLoco: 'american_440',
   },
   {
     id: 'era_1880',
-    index: 4,
+    index: 5,
     year: 1880,
     releaseUtcMs: Date.UTC(1880, 5, 15),
     dateLabel: '15 Jun 1880',
-    title: 'Bessemer Steel & Heavy Freight',
+    title: 'Bessemer Steel & Heavy Grades',
     eraTitle: 'Steel & Mountain Steam (1880)',
-    summary: 'Heavy 2-8-0 Consolidation freight haulers conquer steep mountain grades on steel rails.',
+    summary: 'Heavy 2-8-0 Consolidation freight haulers & high-speed Steel Rails conquer steep mountain grades.',
     unveilsLoco: 'freight_280',
   },
   {
     id: 'era_1901',
-    index: 5,
+    index: 6,
     year: 1901,
     releaseUtcMs: Date.UTC(1901, 3, 12),
     dateLabel: '12 Apr 1901',
     title: 'Golden Age of Express Steam',
     eraTitle: 'Express Metropolis Era (1901)',
-    summary: 'High-speed 4-6-2 Pacific expresses crown the continent’s industrial railway network.',
+    summary: 'High-speed 4-6-2 Pacific expresses crown the continent’s thriving metropolitan railway network.',
     unveilsLoco: 'pacific_462',
   },
 ];
@@ -141,60 +152,54 @@ export function evaluateEraProgress(state: GameState): EraProgressSnapshot {
   const allTrains = Object.values(state.trains);
   const maxTownLv = getHighestTownLv(state);
   const delivered = Math.floor(state.stats.totalDeliveredAll ?? 0);
-  const ingots = Math.floor(state.stats.ingotsProduced ?? 0);
+  const townsServed = allBlds.filter((b) => b.type === 'town' && b.totalDelivered > 0).length;
 
   const checks: EraCheckItem[] = [];
 
   if (idx === 0) {
     const runningTrains = allTrains.some((t) => Boolean(t.lineId)) ? 1 : 0;
-    const industries = allBlds.filter(
+    const extractors = allBlds.filter(
       (b) =>
         b.type === 'coal_mine' ||
         b.type === 'iron_mine' ||
         b.type === 'lumber_camp' ||
-        b.type === 'water_pump' ||
-        b.type === 'smelter'
+        b.type === 'water_pump'
     ).length;
     checks.push(
       { label: 'Operate an active Freight Line', met: runningTrains >= 1, current: runningTrains, target: 1 },
-      { label: 'Deliver 25 cargo units', met: delivered >= 25, current: Math.min(25, delivered), target: 25 },
-      { label: 'Build 2 mines or workshops', met: industries >= 2, current: Math.min(2, industries), target: 2 }
+      { label: 'Deliver 25 cargo', met: delivered >= 25, current: Math.min(25, delivered), target: 25 },
+      { label: 'Build 2 mines/camps', met: extractors >= 2, current: Math.min(2, extractors), target: 2 }
     );
   } else if (idx === 1) {
-    const hasSmelter = allBlds.some((b) => b.type === 'smelter') ? 1 : 0;
-    const town = allBlds.find((b) => b.type === 'town');
-    const growthCur = maxTownLv >= 2 ? 60 : Math.min(59, Math.floor(town?.totalDelivered ?? 0));
-    const lvProg = maxTownLv >= 2 ? 1 : growthCur / 60;
+    const trainCount = allTrains.length;
     checks.push(
-      { label: 'Grow Millbrook to Lv 2 Foundry Town', met: maxTownLv >= 2, current: lvProg, target: 1 },
-      { label: 'Build an Ingot Smelter', met: hasSmelter >= 1, current: hasSmelter, target: 1 },
-      { label: 'Smelt 8 Steel Ingots', met: ingots >= 8, current: Math.min(8, ingots), target: 8 }
+      { label: 'Grow Millbrook to Lv 2', met: maxTownLv >= 2, current: maxTownLv >= 2 ? 1 : 0, target: 1 },
+      { label: 'Deliver 70 total cargo', met: delivered >= 70, current: Math.min(70, delivered), target: 70 },
+      { label: 'Operate 2 locomotives', met: trainCount >= 2, current: Math.min(2, trainCount), target: 2 }
     );
   } else if (idx === 2) {
-    const hasMill = allBlds.some((b) => b.type === 'rolling_mill') ? 1 : 0;
-    const hasWorks = allBlds.some((b) => b.type === 'machine_works') ? 1 : 0;
-    const delivRel = Math.max(0, delivered - 25);
     checks.push(
-      { label: 'Build a Steel Rolling Mill', met: hasMill >= 1, current: hasMill, target: 1 },
-      { label: 'Build a Machine Works', met: hasWorks >= 1, current: hasWorks, target: 1 },
-      { label: 'Deliver 100 total cargo', met: delivered >= 100, current: Math.min(75, delivRel), target: 75 }
+      { label: 'Serve 2 Towns by rail', met: townsServed >= 2, current: Math.min(2, townsServed), target: 2 },
+      { label: 'Deliver 140 total cargo', met: delivered >= 140, current: Math.min(140, delivered), target: 140 }
     );
   } else if (idx === 3) {
-    const townsServed = allBlds.filter((b) => b.type === 'town' && b.totalDelivered > 0).length;
-    const steelOrMultiTown = townsServed >= 2 || state.unlocked.steelRails ? 1 : 0;
-    const lvProg = Math.max(0, maxTownLv - 2);
-    const delivRel = Math.max(0, delivered - 100);
+    const trainCount = allTrains.length;
     checks.push(
-      { label: 'Reach Town Lv 3 Steel City', met: maxTownLv >= 3, current: Math.min(1, lvProg), target: 1 },
-      { label: 'Deliver 220 total cargo', met: delivered >= 220, current: Math.min(120, delivRel), target: 120 },
-      { label: 'Serve 2 towns or unlock Steel Rails', met: steelOrMultiTown >= 1, current: steelOrMultiTown, target: 1 }
+      { label: 'Reach Town Lv 3 Hub City', met: maxTownLv >= 3, current: maxTownLv >= 3 ? 1 : 0, target: 1 },
+      { label: 'Deliver 240 total cargo', met: delivered >= 240, current: Math.min(240, delivered), target: 240 },
+      { label: 'Operate 3 locomotives', met: trainCount >= 3, current: Math.min(3, trainCount), target: 3 }
+    );
+  } else if (idx === 4) {
+    const upgradedOrFleet = allTrains.some((t) => t.boilerLevel >= 2 || t.tenderLevel >= 2) || allTrains.length >= 4 ? 1 : 0;
+    checks.push(
+      { label: 'Deliver 380 total cargo', met: delivered >= 380, current: Math.min(380, delivered), target: 380 },
+      { label: 'Upgrade a loco or run 4 trains', met: upgradedOrFleet >= 1, current: upgradedOrFleet, target: 1 }
     );
   } else {
-    const lvProg = Math.max(0, maxTownLv - 3);
-    const delivRel = Math.max(0, delivered - 220);
     checks.push(
-      { label: 'Reach Town Lv 4 Railway Metropolis', met: maxTownLv >= 4, current: Math.min(1, lvProg), target: 1 },
-      { label: 'Deliver 400 total cargo', met: delivered >= 400, current: Math.min(180, delivRel), target: 180 }
+      { label: 'Reach Town Lv 4 Metropolis', met: maxTownLv >= 4, current: maxTownLv >= 4 ? 1 : 0, target: 1 },
+      { label: 'Deliver 600 total cargo', met: delivered >= 600, current: Math.min(600, delivered), target: 600 },
+      { label: 'Serve 3 Towns by rail', met: townsServed >= 3, current: Math.min(3, townsServed), target: 3 }
     );
   }
 
@@ -267,12 +272,24 @@ export function performEraUnveiling(state: GameState): { ok: boolean; era?: Hist
   if (!state.unlockedHistoryMilestones.includes(next.id)) {
     state.unlockedHistoryMilestones.push(next.id);
   }
+  if (next.index >= 5) {
+    state.unlocked.steelRails = true;
+    state.unlocked.freight280 = true;
+  }
+  // Celebratory Unveiling Charter Grant so player can build & run the newly unlocked train!
+  state.cash += 120;
+  const rw = state.buildings[state.railworksId];
+  if (rw) {
+    rw.storage.iron = Math.min(rw.capacity, (rw.storage.iron ?? 0) + 10);
+    rw.storage.timber = Math.min(rw.capacity, (rw.storage.timber ?? 0) + 10);
+    rw.storage.coal = Math.min(rw.capacity, (rw.storage.coal ?? 0) + 8);
+  }
   const nextEvId = (state.events[state.events.length - 1]?.id ?? 0) + 1;
   state.events.push({
     id: nextEvId,
     time: state.time,
     type: 'milestone',
-    text: `${next.dateLabel} — Grand Unveiling: ${next.title}!`,
+    text: `${next.dateLabel} — Grand Unveiling: ${next.title}! (+$120, +10 Ore, +10 Wood, +8 Coal)`,
   });
   return { ok: true, era: next };
 }
@@ -280,52 +297,59 @@ export function performEraUnveiling(state: GameState): { ok: boolean; era?: Hist
 export function isLocoUnlockedByHistory(
   state: GameState,
   locoType: LocoType,
-  maxTownLv: 1 | 2 | 3 | 4
+  _maxTownLv: 1 | 2 | 3 | 4
 ): { ok: boolean; reason?: string; waitingForEraIndex?: number } {
   const eraIdx = state.currentEraIndex ?? 0;
 
-  if (locoType === 'penydarren_1804' || locoType === 'tank_040') {
+  if (locoType === 'penydarren_1804') {
     return { ok: true };
   }
   if (locoType === 'locomotion_1825') {
-    if (eraIdx >= 1 || maxTownLv >= 2) return { ok: true };
+    if (eraIdx >= 1) return { ok: true };
     return {
       ok: false,
       waitingForEraIndex: 1,
-      reason: 'Hold the 27 Sep 1825 Grand Unveiling (complete Era 1 goals) or reach Town Lv 2',
+      reason: 'Unlocks in Era 2 (27 Sep 1825 — Complete Era 1 goals & hold Grand Unveiling)',
     };
   }
   if (locoType === 'rocket_1829') {
-    const hasSmelter = Object.values(state.buildings).some((b) => b.type === 'smelter' || b.type === 'rolling_mill');
-    if (eraIdx >= 2 || (maxTownLv >= 2 && hasSmelter)) return { ok: true };
+    if (eraIdx >= 2) return { ok: true };
     return {
       ok: false,
       waitingForEraIndex: 2,
-      reason: 'Hold the 6 Oct 1829 Grand Unveiling (complete Era 2 goals) or reach Town Lv 2 + Ingot Smelter',
+      reason: 'Unlocks in Era 3 (6 Oct 1829 — Rainhill Trials Grand Unveiling)',
     };
   }
-  if (locoType === 'freight_280') {
-    if (state.unlocked.freight280 || maxTownLv >= 3 || eraIdx >= 4) return { ok: true };
-    return {
-      ok: false,
-      waitingForEraIndex: 4,
-      reason: 'Requires Town Lv 3 (Steel City), Milestone 2, or the 1880 Grand Unveiling',
-    };
-  }
-  if (locoType === 'american_440') {
-    if (maxTownLv >= 2 || eraIdx >= 3) return { ok: true };
+  if (locoType === 'tank_040') {
+    if (eraIdx >= 3) return { ok: true };
     return {
       ok: false,
       waitingForEraIndex: 3,
-      reason: 'Requires Town Lv 2 (Foundry Town) or the 1850 Grand Unveiling',
+      reason: 'Unlocks in Era 4 (10 Jun 1845 — Branch & Shunter Grand Unveiling)',
     };
   }
-  if (locoType === 'pacific_462') {
-    if (maxTownLv >= 4 || eraIdx >= 5) return { ok: true };
+  if (locoType === 'american_440') {
+    if (eraIdx >= 4) return { ok: true };
+    return {
+      ok: false,
+      waitingForEraIndex: 4,
+      reason: 'Unlocks in Era 5 (1 May 1855 — Victorian Trunk Lines Grand Unveiling)',
+    };
+  }
+  if (locoType === 'freight_280') {
+    if (state.unlocked.freight280 || eraIdx >= 5) return { ok: true };
     return {
       ok: false,
       waitingForEraIndex: 5,
-      reason: 'Requires Town Lv 4 (Railway Metropolis) or the 1901 Grand Unveiling',
+      reason: 'Unlocks in Era 6 (15 Jun 1880 — Bessemer Steel Grand Unveiling)',
+    };
+  }
+  if (locoType === 'pacific_462') {
+    if (eraIdx >= 6) return { ok: true };
+    return {
+      ok: false,
+      waitingForEraIndex: 6,
+      reason: 'Unlocks in Era 7 (12 Apr 1901 — Express Metropolis Grand Unveiling)',
     };
   }
   return { ok: true };

@@ -142,8 +142,8 @@ describe('UndoStack', () => {
     undo.push({ kind: 'lines_change', label: 'Create Line', prevLinesJson });
 
     // 3. Build train
-    const trainCost = computeTrainComposeCost('tank_040', ['hopper']);
-    const tr = buildTrainAtDepot(state, rw.id, 'tank_040', ['hopper'], line.id);
+    const trainCost = computeTrainComposeCost('penydarren_1804', ['hopper']);
+    const tr = buildTrainAtDepot(state, rw.id, 'penydarren_1804', ['hopper'], line.id);
     expect(tr.ok).toBe(true);
     undo.push({ kind: 'build_train', label: 'Build Train', trainId: tr.train!.id, cost: trainCost });
 

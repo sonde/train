@@ -661,21 +661,36 @@ function processStopCargo(state: GameState, train: TrainState, stop: LineStop, l
         continue;
       }
 
-      // At Millbrook Hub, deliver non-water cargo to Millbrook town FIRST (workshops pull automatically from it)
+      // At Millbrook Hub, deliver non-water cargo to Millbrook town FIRST
       if (isAtMillbrookHub && w.cargo && w.cargo !== 'water' && w.amount > 0.01) {
         const hubTown = adj.find((a) => a.id === state.railworksId && a.type === 'town');
         if (hubTown) {
           const cargoKey = w.cargo;
           const townTile = state.tiles[hubTown.hexKey];
           const drop = w.amount;
-          const cashEarned = Math.round(drop * getCargoCashValue(cargoKey, townTile?.elevation ?? 1));
+          const demandMult = state.worldEconomy?.freightDemandMultiplier ?? 1;
+          const speedBonus =
+            cargoKey === 'passengers' ? 1 + Math.max(0, train.maxSpeed - 1.2) * 0.65 : 1.0;
+          const cashEarned = Math.round(
+            drop * getCargoCashValue(cargoKey, townTile?.elevation ?? 1, demandMult) * speedBonus
+          );
           w.amount = 0;
           w.cargo = null;
           unloadedHere.add(cargoKey);
           const growthWeight =
-            cargoKey === 'parts' ? 4.5 : cargoKey === 'plates' ? 3.5 : cargoKey === 'ingots' ? 2.5 : 1.0;
+            cargoKey === 'parts'
+              ? 4.5
+              : cargoKey === 'plates'
+                ? 3.5
+                : cargoKey === 'ingots'
+                  ? 2.5
+                  : cargoKey === 'passengers'
+                    ? 1.5
+                    : 1.0;
           hubTown.totalDelivered += drop * growthWeight;
-          hubTown.storage[cargoKey] = Math.min(hubTown.capacity, hubTown.storage[cargoKey] + drop);
+          if (cargoKey !== 'passengers') {
+            hubTown.storage[cargoKey] = Math.min(hubTown.capacity, hubTown.storage[cargoKey] + drop);
+          }
           state.cash += cashEarned;
           state.stats.deliveredToTowns[cargoKey] += drop;
           state.stats.deliveredToRailworks[cargoKey] += drop;
@@ -804,7 +819,7 @@ function processStopCargo(state: GameState, train: TrainState, stop: LineStop, l
         }
       }
 
-      // Deliver Coal / Iron / Timber / Steel Ingots / Plates / Parts to adjacent Towns for Cash & Growth!
+      // Deliver Coal / Ore / Wood / Passengers / Legacy Goods to adjacent Towns for Coin & Growth!
       if (w.cargo && w.cargo !== 'water' && w.amount > 0.01) {
         const towns = adj.filter((b) => b.type === 'town');
         for (const town of towns) {
@@ -813,14 +828,29 @@ function processStopCargo(state: GameState, train: TrainState, stop: LineStop, l
           if (!cargoKey) break;
           const townTile = state.tiles[town.hexKey];
           const drop = w.amount;
-          const cashEarned = Math.round(drop * getCargoCashValue(cargoKey, townTile?.elevation ?? 1));
+          const demandMult = state.worldEconomy?.freightDemandMultiplier ?? 1;
+          const speedBonus =
+            cargoKey === 'passengers' ? 1 + Math.max(0, train.maxSpeed - 1.2) * 0.65 : 1.0;
+          const cashEarned = Math.round(
+            drop * getCargoCashValue(cargoKey, townTile?.elevation ?? 1, demandMult) * speedBonus
+          );
           w.amount = 0;
           w.cargo = null;
           unloadedHere.add(cargoKey);
           const growthWeight =
-            cargoKey === 'parts' ? 4.5 : cargoKey === 'plates' ? 3.5 : cargoKey === 'ingots' ? 2.5 : 1.0;
+            cargoKey === 'parts'
+              ? 4.5
+              : cargoKey === 'plates'
+                ? 3.5
+                : cargoKey === 'ingots'
+                  ? 2.5
+                  : cargoKey === 'passengers'
+                    ? 1.5
+                    : 1.0;
           town.totalDelivered += drop * growthWeight;
-          town.storage[cargoKey] = Math.min(town.capacity, town.storage[cargoKey] + drop);
+          if (cargoKey !== 'passengers') {
+            town.storage[cargoKey] = Math.min(town.capacity, town.storage[cargoKey] + drop);
+          }
           state.cash += cashEarned;
           state.stats.deliveredToTowns[cargoKey] += drop;
           if (town.id === state.railworksId) {
@@ -881,6 +911,7 @@ function processStopCargo(state: GameState, train: TrainState, stop: LineStop, l
         a.type === 'machine_works' ||
         a.type === 'storage_yard' ||
         a.type === 'railworks' ||
+        a.type === 'town' ||
         a.id === state.railworksId
       ) {
         loadSources.push(a);
@@ -943,6 +974,16 @@ function processStopCargo(state: GameState, train: TrainState, stop: LineStop, l
           if (src.type === 'smelter' && cargo !== 'ingots') continue;
           if (src.type === 'rolling_mill' && cargo !== 'plates') continue;
           if (src.type === 'machine_works' && cargo !== 'parts') continue;
+          if (src.type === 'town' && src.id !== state.railworksId && cargo !== 'passengers') continue;
+          if (cargo === 'passengers') {
+            const townStops = line
+              ? line.stops.filter((st) => {
+                  const pr = getStationCargoProfile(state, st.hexKey);
+                  return pr.role === 'town' || pr.role === 'hub';
+                }).length
+              : 0;
+            if (townStops < 2) continue;
+          }
 
           // Keep Coal reserve on Millbrook Railworks, and preserve Ingots when Plates/Parts are already stocked
           let reserve = 0;

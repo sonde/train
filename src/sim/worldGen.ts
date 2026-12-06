@@ -55,7 +55,7 @@ function fbm(x: number, y: number, seed: number): number {
 }
 
 export function emptyStorage(): Record<CargoType, number> {
-  return { coal: 0, iron: 0, timber: 0, water: 0, ingots: 0, plates: 0, parts: 0 };
+  return { coal: 0, iron: 0, timber: 0, water: 0, ingots: 0, plates: 0, parts: 0, passengers: 0 };
 }
 
 export function createInitialMilestones(): Milestone[] {
@@ -293,7 +293,7 @@ export function createNewGame(seed = 4207): GameState {
 
   const buildings: Record<string, Building> = {};
 
-  // Starter Town & Logistics Hub: Millbrook at (0,0) with imported starter locomotive kit (8 Plates, 6 Parts)
+  // Starter Town & Logistics Hub: Millbrook at (0,0) stocked with Coin, Ore, Wood & Coal
   const railworksId = genId('bld');
   buildings[railworksId] = {
     id: railworksId,
@@ -301,7 +301,7 @@ export function createNewGame(seed = 4207): GameState {
     hexKey: '0,0',
     name: 'Millbrook',
     level: 1,
-    storage: { coal: 60, iron: 60, timber: 60, water: 120, ingots: 0, plates: 8, parts: 6 },
+    storage: { coal: 60, iron: 60, timber: 60, water: 120, ingots: 0, plates: 0, parts: 0, passengers: 12 },
     capacity: 400,
     totalDelivered: 0,
   };
@@ -316,7 +316,7 @@ export function createNewGame(seed = 4207): GameState {
     hexKey: '-1,-2',
     name: 'Iron Rail Storage',
     level: 1,
-    storage: { coal: 0, iron: 40, timber: 0, water: 0, ingots: 0, plates: 0, parts: 0 },
+    storage: { ...emptyStorage(), iron: 40 },
     capacity: 240,
     totalDelivered: 0,
   };
@@ -329,7 +329,7 @@ export function createNewGame(seed = 4207): GameState {
     hexKey: '1,0',
     name: 'Railway Sleepers Yard',
     level: 1,
-    storage: { coal: 0, iron: 0, timber: 40, water: 0, ingots: 0, plates: 0, parts: 0 },
+    storage: { ...emptyStorage(), timber: 40 },
     capacity: 240,
     totalDelivered: 0,
   };
@@ -400,7 +400,7 @@ export function createNewGame(seed = 4207): GameState {
     mapRadius,
     time: 0,
     speedMultiplier: 1,
-    cash: 360,
+    cash: 420,
     railworksId,
     tiles,
     buildings,
@@ -433,6 +433,12 @@ export function createNewGame(seed = 4207): GameState {
     currentEraIndex: 0,
     highestDateUtcMs: Date.UTC(1804, 1, 21),
     yardWagons: [],
+    worldEconomy: {
+      priceMultiplier: 1,
+      freightDemandMultiplier: 1,
+      constructionCostMultiplier: 1,
+      activeEvents: [],
+    },
     introCompleted: false,
     lastSavedAtMs: 0,
     nextId,

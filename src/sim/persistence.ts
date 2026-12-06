@@ -11,17 +11,20 @@ export function migrateGameState(state: GameState): GameState {
     if (bld.storage.ingots === undefined) bld.storage.ingots = 0;
     if (bld.storage.plates === undefined) bld.storage.plates = 0;
     if (bld.storage.parts === undefined) bld.storage.parts = 0;
+    if (bld.storage.passengers === undefined) bld.storage.passengers = 0;
   }
   if (state.stats) {
     if (state.stats.deliveredToRailworks) {
       if (state.stats.deliveredToRailworks.ingots === undefined) state.stats.deliveredToRailworks.ingots = 0;
       if (state.stats.deliveredToRailworks.plates === undefined) state.stats.deliveredToRailworks.plates = 0;
       if (state.stats.deliveredToRailworks.parts === undefined) state.stats.deliveredToRailworks.parts = 0;
+      if (state.stats.deliveredToRailworks.passengers === undefined) state.stats.deliveredToRailworks.passengers = 0;
     }
     if (state.stats.deliveredToTowns) {
       if (state.stats.deliveredToTowns.ingots === undefined) state.stats.deliveredToTowns.ingots = 0;
       if (state.stats.deliveredToTowns.plates === undefined) state.stats.deliveredToTowns.plates = 0;
       if (state.stats.deliveredToTowns.parts === undefined) state.stats.deliveredToTowns.parts = 0;
+      if (state.stats.deliveredToTowns.passengers === undefined) state.stats.deliveredToTowns.passengers = 0;
     }
     if (state.stats.ingotsProduced === undefined) state.stats.ingotsProduced = 0;
     if (state.stats.platesProduced === undefined) state.stats.platesProduced = 0;
@@ -63,6 +66,14 @@ export function migrateGameState(state: GameState): GameState {
   }
   if (!Array.isArray(state.yardWagons)) {
     state.yardWagons = [];
+  }
+  if (!state.worldEconomy) {
+    state.worldEconomy = {
+      priceMultiplier: 1,
+      freightDemandMultiplier: 1,
+      constructionCostMultiplier: 1,
+      activeEvents: [],
+    };
   }
   if (state.trains) {
     for (const train of Object.values(state.trains)) {

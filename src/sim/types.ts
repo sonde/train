@@ -1,4 +1,4 @@
-export type CargoType = 'coal' | 'iron' | 'timber' | 'water' | 'ingots' | 'plates' | 'parts';
+export type CargoType = 'coal' | 'iron' | 'timber' | 'water' | 'ingots' | 'plates' | 'parts' | 'passengers';
 
 export type Elevation = 0 | 1 | 2 | 3;
 
@@ -29,7 +29,7 @@ export type LocoType =
   | 'freight_280'
   | 'pacific_462';
 
-export type WagonType = 'hopper' | 'flatbed' | 'boxcar' | 'tanker';
+export type WagonType = 'hopper' | 'flatbed' | 'coach' | 'boxcar' | 'tanker';
 
 export type RailTier = 'iron' | 'steel';
 
@@ -193,9 +193,17 @@ export interface ResourceCost {
   cash: number;
   iron: number;
   timber: number;
+  coal?: number;
   ingots?: number;
   plates?: number;
   parts?: number;
+}
+
+export interface WorldEconomyState {
+  priceMultiplier: number;
+  freightDemandMultiplier: number;
+  constructionCostMultiplier: number;
+  activeEvents: Array<{ id: string; label: string; expiresAt?: number }>;
 }
 
 export interface SimStats {
@@ -241,6 +249,7 @@ export interface GameState {
   platesStorageLevel?: number;
   partsStorageLevel?: number;
   yardWagons?: WagonType[];
+  worldEconomy?: WorldEconomyState;
   introCompleted: boolean;
   lastSavedAtMs: number;
   nextId: number;
@@ -275,7 +284,7 @@ export const LOCO_SPECS: Record<
       'Feb 21, 1804 — Richard Trevithick’s high-pressure cast-iron engine with side flywheel & spur gears.',
     requiredTownLevel: 1,
     hasTender: false,
-    cost: { cash: 115, iron: 6, timber: 6, plates: 2, parts: 2 },
+    cost: { cash: 120, iron: 8, timber: 6, coal: 4 },
     mass: 11,
     tractivePower: 26,
     baseMaxSpeed: 1.15,
@@ -293,7 +302,7 @@ export const LOCO_SPECS: Record<
       'Sep 27, 1825 — George & Robert Stephenson’s twin vertical-cylinder engine with overhead crosshead rods & coupling rods.',
     requiredTownLevel: 1,
     hasTender: true,
-    cost: { cash: 165, iron: 8, timber: 6, ingots: 2, plates: 3, parts: 3 },
+    cost: { cash: 190, iron: 12, timber: 8, coal: 8 },
     mass: 15,
     tractivePower: 38,
     baseMaxSpeed: 1.42,
@@ -311,7 +320,7 @@ export const LOCO_SPECS: Record<
       'Oct 1829 — Multi-tube boiler, blast pipe, canary-yellow livery & angled cylinders that defined modern steam.',
     requiredTownLevel: 1,
     hasTender: true,
-    cost: { cash: 230, iron: 8, timber: 6, ingots: 4, plates: 4, parts: 3 },
+    cost: { cash: 270, iron: 14, timber: 10, coal: 10 },
     mass: 14,
     tractivePower: 46,
     baseMaxSpeed: 1.85,
@@ -321,72 +330,72 @@ export const LOCO_SPECS: Record<
     waterBurnRate: 0.64,
   },
   tank_040: {
-    label: '0-4-0 Tank Engine',
-    eraLabel: '1850 · Era 1 Starter Steam',
-    year: 1850,
-    unlockYear: 1804,
+    label: '1845 0-4-0 Tank Engine',
+    eraLabel: '1845 · Branch & Shunter Steam',
+    year: 1845,
+    unlockYear: 1845,
     historicalBlurb:
-      'Compact side-tank industrial engine with crisp brass trim and enclosed cab.',
+      'Compact side-tank industrial engine with crisp brass trim and enclosed cab, ideal for nimble branch traffic.',
     requiredTownLevel: 1,
     hasTender: false,
-    cost: { cash: 150, iron: 4, timber: 4, plates: 5, parts: 4 },
+    cost: { cash: 240, iron: 16, timber: 8, coal: 12 },
     mass: 18,
-    tractivePower: 38,
-    baseMaxSpeed: 1.55,
-    baseCoal: 42,
-    baseWater: 60,
+    tractivePower: 42,
+    baseMaxSpeed: 1.62,
+    baseCoal: 48,
+    baseWater: 66,
     coalBurnRate: 0.42,
     waterBurnRate: 0.65,
   },
   american_440: {
-    label: '4-4-0 American Mixed',
-    eraLabel: '1855 · Foundry Town (Lv 2)',
+    label: '1855 4-4-0 American Mixed',
+    eraLabel: '1855 · Victorian Trunk Lines',
     year: 1855,
     unlockYear: 1855,
     historicalBlurb:
       'Classic 19th-century diamond-stack 4-4-0 passenger and fast-freight workhorse.',
     requiredTownLevel: 2,
     hasTender: true,
-    cost: { cash: 360, iron: 8, timber: 6, plates: 10, parts: 8 },
+    cost: { cash: 390, iron: 22, timber: 14, coal: 16 },
     mass: 24,
-    tractivePower: 60,
-    baseMaxSpeed: 1.95,
+    tractivePower: 64,
+    baseMaxSpeed: 2.0,
     baseCoal: 65,
     baseWater: 90,
     coalBurnRate: 0.56,
     waterBurnRate: 0.84,
   },
   freight_280: {
-    label: '2-8-0 Mountain Freight',
-    eraLabel: '1880 · Steel City (Lv 3)',
+    label: '1880 2-8-0 Mountain Freight',
+    eraLabel: '1880 · Bessemer Steel & Grades',
     year: 1880,
     unlockYear: 1880,
     historicalBlurb:
       'Heavy Consolidation 2-8-0 freight hauler built to conquer highland grades.',
     requiredTownLevel: 3,
     hasTender: true,
-    cost: { cash: 520, iron: 12, timber: 8, plates: 16, parts: 12 },
+    cost: { cash: 560, iron: 32, timber: 16, coal: 24 },
     mass: 32,
-    tractivePower: 104,
-    baseMaxSpeed: 1.42,
+    tractivePower: 108,
+    baseMaxSpeed: 1.48,
     baseCoal: 90,
     baseWater: 130,
     coalBurnRate: 0.72,
     waterBurnRate: 1.05,
   },
   pacific_462: {
-    label: '4-6-2 Pacific Express',
-    eraLabel: '1901 · Metropolis (Lv 4)',
+    label: '1901 4-6-2 Pacific Express',
+    eraLabel: '1901 · Express Metropolis',
     year: 1901,
     unlockYear: 1901,
     historicalBlurb:
-      'High-speed Victorian-turn express flagship built for continental trunk routes.',
+      'High-speed Victorian-turn express flagship built for continental passenger & trunk routes.',
     requiredTownLevel: 4,
     hasTender: true,
-    cost: { cash: 760, iron: 16, timber: 8, plates: 24, parts: 18 },
+    cost: { cash: 820, iron: 42, timber: 20, coal: 32 },
     mass: 30,
-    tractivePower: 88,
-    baseMaxSpeed: 2.35,
+    tractivePower: 92,
+    baseMaxSpeed: 2.4,
     baseCoal: 100,
     baseWater: 145,
     coalBurnRate: 0.8,
@@ -399,6 +408,7 @@ export const WAGON_SPECS: Record<
   {
     label: string;
     requiredTownLevel: 1 | 2;
+    requiredEraIndex?: number;
     cost: ResourceCost;
     emptyMass: number;
     capacity: number;
@@ -406,33 +416,42 @@ export const WAGON_SPECS: Record<
   }
 > = {
   hopper: {
-    label: 'Open Hopper',
+    label: 'Ore & Coal Hopper',
     requiredTownLevel: 1,
-    cost: { cash: 35, iron: 2, timber: 2, plates: 1, parts: 1 },
+    cost: { cash: 35, iron: 3, timber: 2, coal: 1 },
     emptyMass: 5,
     capacity: 20,
     allowedCargo: ['coal', 'iron'],
   },
   flatbed: {
-    label: 'Flatbed (Timber/Ingots/Plates)',
+    label: 'Wood Flatbed',
     requiredTownLevel: 1,
-    cost: { cash: 35, iron: 1, timber: 3, plates: 1, parts: 1 },
+    cost: { cash: 35, iron: 2, timber: 4, coal: 1 },
     emptyMass: 4,
     capacity: 20,
     allowedCargo: ['timber', 'ingots', 'plates'],
   },
+  coach: {
+    label: 'Passenger Coach',
+    requiredTownLevel: 1,
+    requiredEraIndex: 2,
+    cost: { cash: 65, iron: 3, timber: 6, coal: 2 },
+    emptyMass: 5,
+    capacity: 20,
+    allowedCargo: ['passengers'],
+  },
   boxcar: {
-    label: 'Industrial Boxcar (Ingots/Plates/Parts)',
+    label: 'General Freight Boxcar',
     requiredTownLevel: 2,
-    cost: { cash: 70, iron: 2, timber: 4, plates: 2, parts: 2 },
+    cost: { cash: 60, iron: 4, timber: 5, coal: 2 },
     emptyMass: 5,
     capacity: 25,
-    allowedCargo: ['ingots', 'plates', 'parts'],
+    allowedCargo: ['coal', 'iron', 'timber', 'ingots', 'plates', 'parts'],
   },
   tanker: {
     label: 'Water Tanker',
     requiredTownLevel: 1,
-    cost: { cash: 50, iron: 2, timber: 2, plates: 2, parts: 1 },
+    cost: { cash: 45, iron: 3, timber: 2, coal: 1 },
     emptyMass: 6,
     capacity: 30,
     allowedCargo: ['water'],
@@ -554,12 +573,12 @@ export const BUILDING_SPECS: Record<
 
 export const RAIL_COSTS: Record<RailKind, ResourceCost> = {
   flat: { cash: 10, iron: 1, timber: 1 },
-  ramp: { cash: 18, iron: 1, timber: 2 },
-  bridge: { cash: 45, iron: 3, timber: 4 },
-  tunnel: { cash: 75, iron: 5, timber: 2 },
+  ramp: { cash: 18, iron: 1, timber: 2, coal: 1 },
+  bridge: { cash: 45, iron: 3, timber: 4, coal: 1 },
+  tunnel: { cash: 75, iron: 5, timber: 2, coal: 3 },
 };
 
-export const STEEL_UPGRADE_COST: ResourceCost = { cash: 25, iron: 1, timber: 0, plates: 1 };
+export const STEEL_UPGRADE_COST: ResourceCost = { cash: 25, iron: 2, timber: 0, coal: 2 };
 
 export const LINE_COLORS = [
   '#d9534f',

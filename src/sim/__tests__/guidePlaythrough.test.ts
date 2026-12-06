@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import { findBestWorkshopPlot } from '../advisor';
 import {
   addStopToExistingLine,
   buildFirstStationBeside,
@@ -166,24 +165,6 @@ describe('end-to-end guide playthrough (commissioning first 3 trains)', () => {
             optimizeLineStopOrder(state, line.id);
           }
         }
-      } else if (nextStep.id === 'ch3_found_smelter') {
-        const hasSmelter = Object.values(state.buildings).some((b) => b.type === 'smelter');
-        if (!hasSmelter && canAffordCost(state, BUILDING_SPECS.smelter.cost).ok) {
-          const plot = findBestWorkshopPlot(state) ?? nextStep.focusHexKey;
-          if (plot) placeBuilding(state, 'smelter', plot);
-        }
-      } else if (nextStep.id === 'ch3_rolling_mill') {
-        const hasMill = Object.values(state.buildings).some((b) => b.type === 'rolling_mill');
-        if (!hasMill && canAffordCost(state, BUILDING_SPECS.rolling_mill.cost).ok) {
-          const plot = findBestWorkshopPlot(state) ?? nextStep.focusHexKey;
-          if (plot) placeBuilding(state, 'rolling_mill', plot);
-        }
-      } else if (nextStep.id === 'ch3_machine_works') {
-        const hasWorks = Object.values(state.buildings).some((b) => b.type === 'machine_works');
-        if (!hasWorks && canAffordCost(state, BUILDING_SPECS.machine_works.cost).ok) {
-          const plot = findBestWorkshopPlot(state) ?? nextStep.focusHexKey;
-          if (plot) placeBuilding(state, 'machine_works', plot);
-        }
       } else if (nextStep.id === 'ch3_second_train') {
         const hub = getHubStop();
         const ironStop = getStopAdjacentToType('iron_mine');
@@ -194,7 +175,6 @@ describe('end-to-end guide playthrough (commissioning first 3 trains)', () => {
           const loco2 = state.unlockedHistoryMilestones.includes('era_1825') ? 'locomotion_1825' : 'penydarren_1804';
           const built = buildTrainAtDepot(state, hub.id, loco2, ['hopper', 'hopper'], line2.id);
           if (!built.ok) {
-            // Undo unused empty line if build could not afford yet
             delete state.lines[line2.id];
           }
         }
@@ -240,9 +220,6 @@ describe('end-to-end guide playthrough (commissioning first 3 trains)', () => {
         .filter((t) => t.rails.length > 0)
         .map((t) => `${t.key}:[${t.rails.map((r) => `${r.portA}-${r.portB}(${r.kind})`).join(',')}]`),
       stats: {
-        ingots: Math.round(state.stats.ingotsProduced),
-        plates: Math.round(state.stats.platesProduced),
-        parts: Math.round(state.stats.partsProduced),
         deliveredAll: Math.round(state.stats.totalDeliveredAll),
       },
       trainStatuses: trains.map((t) => `${t.locoType}:${t.status}@${t.lastHexKey}(coal=${Math.round(t.coal)},p=${t.path.length})`),
@@ -254,10 +231,7 @@ describe('end-to-end guide playthrough (commissioning first 3 trains)', () => {
     expect(trains.length, JSON.stringify(diagInfo)).toBeGreaterThanOrEqual(3);
     expect(trains.some((t) => t.locoType === 'penydarren_1804'), JSON.stringify(diagInfo)).toBe(true);
     expect(trains.some((t) => t.locoType === 'locomotion_1825'), JSON.stringify(diagInfo)).toBe(true);
-    expect(trains.some((t) => t.locoType === 'rocket_1829'), JSON.stringify(diagInfo)).toBe(true);
     expect(trains.every((t) => t.status !== 'stalled_coal' && t.status !== 'stalled_water'), JSON.stringify(diagInfo)).toBe(true);
-    expect(state.stats.ingotsProduced).toBeGreaterThanOrEqual(8);
-    expect(state.stats.platesProduced).toBeGreaterThanOrEqual(8);
-    expect(state.stats.partsProduced).toBeGreaterThanOrEqual(6);
+    expect(state.buildings[state.railworksId]?.level).toBeGreaterThanOrEqual(2);
   }, 30000);
 });

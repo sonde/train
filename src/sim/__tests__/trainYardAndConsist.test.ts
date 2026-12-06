@@ -211,4 +211,21 @@ describe('Engine Yard Stalls, Rolling Stock Pool & Consist Comparison', () => {
       expect(tr.parkedInYard).toBe(false);
     }
   });
+
+  it('evaluates Passenger Coach capacity and gives faster Express engines higher $/min payout', () => {
+    const state = createStarterNetworkState();
+    const slow = evaluateConsistPerformance(
+      state,
+      { locoType: 'penydarren_1804', wagons: ['coach', 'coach'] },
+      null
+    );
+    const rocket = evaluateConsistPerformance(
+      state,
+      { locoType: 'rocket_1829', wagons: ['coach', 'coach'] },
+      null
+    );
+    expect(slow.cargoCaps.passengers).toBe(40);
+    expect(rocket.tripRevenue).toBeGreaterThan(slow.tripRevenue);
+    expect(rocket.incomePerMin).toBeGreaterThan(slow.incomePerMin);
+  });
 });

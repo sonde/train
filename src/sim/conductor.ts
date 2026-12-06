@@ -1,4 +1,4 @@
-import { diagnoseWorkshopProduction, getAdjacentBuildings, getHubStopBuilding, getSurplusStockSalePreview } from './economy';
+import { getAdjacentBuildings, getHubStopBuilding } from './economy';
 import { GuideActionKind, GuideSnapshot, GuideStep, evaluateGuide } from './guide';
 import { evaluateEraProgress } from './history';
 import { getNetworkStock } from './trackBuilder';
@@ -103,104 +103,26 @@ const GUIDE_STEP_NARRATION: Record<string, { headline: string; message: string; 
   ch2_town_lv2: {
     headline: 'Grow Millbrook into a Foundry Town!',
     message:
-      'Keep Coal, Iron, and Timber rolling into Millbrook Station until 60 cargo unites raise it to Level 2.',
+      'Keep Coal, Ore, and Wood rolling into Millbrook Station until 50 cargo units raise it to Level 2.',
     pointer: '👇 Deliver to Millbrook',
   },
-  ch3_found_smelter: {
-    headline: 'Fire the Ingot Smelter!',
+  ch3_unveil_1825: {
+    headline: 'Unveil the 1825 Locomotion No. 1!',
     message:
-      'Build an Ingot Smelter beside Millbrook or its stations to turn 2 Iron + 1 Coal into Steel Ingots.',
-    pointer: '👇 Build / Check Smelter',
-  },
-  ch3_rolling_mill: {
-    headline: 'Roll Steel Plates at the Mill!',
-    message:
-      'Build a Steel Rolling Mill nearby (or beside a hub station) to press Steel Ingots + Coal into Steel Plates.',
-    pointer: '👇 Build / Check Rolling Mill',
-  },
-  ch3_machine_works: {
-    headline: 'Open the Machine Works!',
-    message:
-      'Construct a Machine Works beside your Millbrook industrial hub to craft Plates & Timber into Machined Parts.',
-    pointer: '👇 Build / Check Works',
+      'Your Era goals are nearly complete! Ring the brass bell in the Top Bar to hold the Grand Unveiling and unlock tender locomotives.',
+    pointer: '👇 Grand Unveiling!',
   },
   ch3_second_train: {
     headline: 'Double your iron horse fleet!',
     message:
-      'With Steel Plates and Machined Parts stocked, open the Fleet Workshop and commission your 2nd locomotive.',
+      'With Coin, Ore, Wood & Coal stocked, open the Workshop (W) and commission your 2nd locomotive.',
     pointer: '👇 Build 2nd Train',
   },
   ch3_third_train: {
     headline: 'Complete the 3-Train Charter!',
     message:
-      'Commission a 3rd trainset (try the brisk 1829 Rocket!) so Coal, Iron, and Timber flow continuously without queues.',
+      'Commission a 3rd locomotive so Coal, Ore, Wood & Intercity routes run continuously without queues.',
     pointer: '👇 Build 3rd Train',
-  },
-  ch4_village_rail: {
-    headline: 'Link our neighboring villages!',
-    message:
-      'Lay rails out toward the next emerging town and greet its square with a proper Train Station.',
-    pointer: '👇 Connect Village',
-  },
-  ch4_village_facility: {
-    headline: 'Establish a Village Yard!',
-    message:
-      'Place a Station and a nearby Storage Yard beside the village so trade freight can be buffered and distributed.',
-    pointer: '👇 Village Station & Yard',
-  },
-  ch4_village_supply: {
-    headline: 'Send goods to the Village!',
-    message:
-      'Add this village station to an active Freight Line and deliver at least 15 cargo to spur its growth.',
-    pointer: '👇 Supply Village',
-  },
-  ch5_town_lv3: {
-    headline: 'Raise a Lv 3 Steel City!',
-    message:
-      'Keep smelting Steel Ingots and delivering town freight until your leading hub reaches 160 delivered cargo.',
-    pointer: '👇 Grow Steel City',
-  },
-  ch5_steel_heavy: {
-    headline: 'Lay heavy Steel Rails or a 2-8-0 Freight!',
-    message:
-      'Use the Steel Rail upgrade tool along busy grades, or build a mighty 2-8-0 Heavy Freight locomotive.',
-    pointer: '👇 Heavy Steam & Steel',
-  },
-  ch5_tower: {
-    headline: 'Erect wayside Coaling or Water Towers!',
-    message:
-      'Build a Coaling or Water Tower directly astride a track tile on long hauls so engines refill on the fly.',
-    pointer: '👇 Service Tower',
-  },
-  ch6_town_lv4: {
-    headline: 'Crown a Lv 4 Railway Metropolis!',
-    message:
-      'Keep Steel Plates, Machined Parts, and regional cargo flowing until a city reaches 340 deliveries.',
-    pointer: '👇 Build Metropolis',
-  },
-  ch6_pacific: {
-    headline: 'Commission the 4-6-2 Pacific Express!',
-    message:
-      'Open the Fleet Workshop and construct your flagship 4-6-2 Pacific Express locomotive.',
-    pointer: '👇 Build Pacific Express',
-  },
-  ch6_upgrade_bld: {
-    headline: 'Modernize a Railway Facility!',
-    message:
-      'Inspect a busy Mine, Workshop, or Station and upgrade it to Level 2 to boost output and capacity.',
-    pointer: '👇 Upgrade Facility',
-  },
-  ch6_upgrade_train: {
-    headline: 'Refit a Locomotive in the Workshop!',
-    message:
-      'Select any active locomotive to upgrade its Boiler pressure or Tender capacity at the Train Workshop.',
-    pointer: '👇 Refit Locomotive',
-  },
-  ch6_three_towns: {
-    headline: 'Unite three Towns by rail!',
-    message:
-      'Ensure at least three Towns across the valley are receiving regular train deliveries on active lines.',
-    pointer: '👇 Connect 3rd Town',
   },
 };
 
@@ -299,32 +221,6 @@ export function evaluateConductorCue(state: GameState): ConductorCue {
     };
   }
 
-  // Priority 4: Stalled industrial workshop (missing inputs / disconnected)
-  for (const bld of buildings) {
-    if (bld.type !== 'smelter' && bld.type !== 'rolling_mill' && bld.type !== 'machine_works') continue;
-    const diag = diagnoseWorkshopProduction(state, bld);
-    if (diag.status === 'missing_inputs' || diag.status === 'disconnected') {
-      return {
-        id: `workshop:${bld.id}:${diag.status}:${diag.summary}`,
-        mood: 'tip',
-        badge: diag.status === 'disconnected' ? 'Workshop Off-Grid' : 'Workshop Needs Stock',
-        headline: `${bld.name} sits idle (${diag.summary})`,
-        message:
-          diag.status === 'disconnected'
-            ? `${bld.name} is outside your Railworks supply pool and lacks an adjacent Train Station. Build a station beside it or supply it directly.`
-            : `${bld.name} needs ${diag.missing
-                .map((m) => `${m.need - Math.floor(m.have)} more ${m.cargo}`)
-                .join(' & ')}. Deliver inputs by rail — or open it to purchase supplies directly for Cash.`,
-        actionLabel: `Check ${bld.name}`,
-        actionKind: 'focus',
-        focusHexKey: bld.hexKey,
-        guideSnapshot,
-        mapPointerLabel: `👇 Check ${bld.type === 'smelter' ? 'Smelter' : bld.type === 'rolling_mill' ? 'Rolling Mill' : 'Machine Works'}`,
-        isAlert: true,
-      };
-    }
-  }
-
   // Priority 5: Idle train waiting without orders when a line exists
   const readyLine = lines.find((l) => l.stops.length >= 2 && diagnoseLineConnectivity(state, l).ok);
   const idleTrain = trains.find((t) => !t.lineId);
@@ -333,8 +229,8 @@ export function evaluateConductorCue(state: GameState): ConductorCue {
       id: `idle_train:${idleTrain.id}:${readyLine.id}`,
       mood: 'tip',
       badge: 'Steam Up · Idle Engine',
-      headline: `${idleTrain.name} is waiting in the yard!`,
-      message: `She has steam in the boiler and no timetable! Open Lines and assign ${idleTrain.name} to "${readyLine.name}" (or a new route).`,
+      headline: `${idleTrain.name} is waiting for a route!`,
+      message: `She has steam in the boiler and no timetable! Open Trains (T) or Lines (L) to assign ${idleTrain.name} to "${readyLine.name}" or define a new line.`,
       actionLabel: 'Assign to Line',
       actionKind: 'open_lines',
       focusHexKey: idleTrain.lastHexKey,
@@ -346,11 +242,10 @@ export function evaluateConductorCue(state: GameState): ConductorCue {
     };
   }
 
-  // Priority 5.5: Active railway short on Iron or Ingots -> point directly to the bottleneck & Market
+  // Priority 5.5: Active railway short on Ore or Coal -> point directly to the mine or Market
   const hasRunningLine = lines.some((l) => l.stops.length >= 2 && trains.some((t) => t.lineId === l.id));
   if (hasRunningLine) {
     const stock = getNetworkStock(state);
-    const surplus = getSurplusStockSalePreview(state, 15);
 
     const ironMines = buildings.filter((b) => b.type === 'iron_mine');
     const unservedFullIronMine = ironMines.find((m) => {
@@ -364,51 +259,30 @@ export function evaluateConductorCue(state: GameState): ConductorCue {
       return {
         id: `iron_unserved:${unservedFullIronMine.id}`,
         mood: 'tip',
-        badge: 'Iron Ore Waiting!',
+        badge: 'Ore Waiting!',
         headline: `${unservedFullIronMine.name} has ${Math.floor(unservedFullIronMine.storage.iron)} Ore waiting!`,
         message: 'Your Iron Mine has no active train line hauling ore back to Millbrook. Connect a station & assign a train!',
         actionLabel: 'Inspect Iron Mine',
         actionKind: 'focus',
         focusHexKey: unservedFullIronMine.hexKey,
         guideSnapshot,
-        mapPointerLabel: '👇 Unhauled Iron Ore',
+        mapPointerLabel: '👇 Unhauled Ore',
         isAlert: true,
       };
     }
 
     if (stock.iron < 10) {
-      const shouldCashOut = surplus.revenue > 0 && state.cash < 180;
       return {
-        id: `low_iron:${Math.floor(stock.iron)}:${shouldCashOut ? 1 : 0}`,
+        id: `low_iron:${Math.floor(stock.iron)}`,
         mood: 'tip',
-        badge: 'Iron Shortage!',
-        headline: `Only ${Math.floor(stock.iron)} Iron in storage — let's stock up!`,
-        message: shouldCashOut
-          ? `Millbrook only trickles up to 6 Iron on its own. Sell surplus stock (+$${surplus.revenue}) and buy Iron at the Exchange, or dedicate a Hopper train to Iron Mine!`
-          : `Millbrook's emergency trickle caps at 6 Iron. Buy Iron directly at the Supply Market ($12/u) or check your Iron Mine train.`,
-        actionLabel: shouldCashOut ? `Sell Surplus (+$${surplus.revenue}) & Buy Iron` : 'Buy Iron in Market (B)',
-        actionKind: shouldCashOut ? 'sell_surplus_and_market' : 'open_market',
+        badge: 'Low Ore Supply!',
+        headline: `Only ${Math.floor(stock.iron)} Ore in storage`,
+        message: 'Haul Ore from an Iron Mine or purchase emergency Ore at the Supply Market ($12/u).',
+        actionLabel: 'Buy Ore in Market (B)',
+        actionKind: 'open_market',
         focusHexKey: ironMines[0]?.hexKey ?? state.buildings[state.railworksId]?.hexKey,
         guideSnapshot,
-        mapPointerLabel: '👇 Low Iron Supply',
-        isAlert: true,
-      };
-    }
-
-    const smelter = buildings.find((b) => b.type === 'smelter');
-    if (smelter && stock.ingots < 4) {
-      const shouldCashOut = surplus.revenue > 0 && state.cash < 150;
-      return {
-        id: `low_ingots:${Math.floor(stock.ingots)}:${shouldCashOut ? 1 : 0}`,
-        mood: 'tip',
-        badge: 'Low Steel Ingots!',
-        headline: `Only ${Math.floor(stock.ingots)} Steel Ingots in stock`,
-        message: `Buy Steel Ingots directly in the Market for instant building, or keep Iron & Coal flowing into ${smelter.name}.`,
-        actionLabel: shouldCashOut ? `Sell Surplus (+$${surplus.revenue}) & Buy Ingots` : 'Buy Ingots in Market (B)',
-        actionKind: shouldCashOut ? 'sell_surplus_and_market' : 'open_market',
-        focusHexKey: smelter.hexKey,
-        guideSnapshot,
-        mapPointerLabel: '👇 Low Steel Ingots',
+        mapPointerLabel: '👇 Low Ore Supply',
         isAlert: true,
       };
     }
@@ -421,10 +295,10 @@ export function evaluateConductorCue(state: GameState): ConductorCue {
     return {
       id: 'guide:complete',
       mood: 'celebrate',
-      badge: 'Chief Conductor · All Chapters Complete!',
-      headline: 'The Valley Railway stands in full glory!',
+      badge: 'Chief Conductor · Charter Complete!',
+      headline: 'The Valley Railway Charter is complete!',
       message:
-        'Splendid work, Guv’nor! All six Railway Charter chapters are complete. Expand your fleet, polish express locos, and link every town.',
+        'Splendid work! Follow the Era Roadmap in the top bar to unlock Passenger Coaches (1829 Rocket), Trunk Lines (1855), Mountain Freight (1880), and the Pacific Express (1901).',
       actionLabel: 'Inspect Fleet',
       actionKind: 'fleet',
       focusHexKey: state.buildings[state.railworksId]?.hexKey,

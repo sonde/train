@@ -33,28 +33,28 @@ export function getTownTierInfo(level: 1 | 2 | 3 | 4): { title: string; nextGoal
   if (level === 1) {
     return {
       title: 'Rural Settlement',
-      nextGoal: 60,
-      unlockSummary: 'Lv 2 unlocks Rolling Mill, Machine Works, Boxcar & 4-4-0 Mixed Loco',
+      nextGoal: 50,
+      unlockSummary: 'Lv 2 grows town population & unlocks General Boxcars',
     };
   }
   if (level === 2) {
     return {
       title: 'Foundry Town',
-      nextGoal: 160,
-      unlockSummary: 'Lv 3 unlocks 2-8-0 Mountain Freight & Superheater Boiler Lv 3',
+      nextGoal: 150,
+      unlockSummary: 'Lv 3 advances trunk demand & unlocks 1855 American Era',
     };
   }
   if (level === 3) {
     return {
-      title: 'Steel & Machine City',
-      nextGoal: 340,
-      unlockSummary: 'Lv 4 unlocks 4-6-2 Pacific Express & Grand Metropolitan Contracts',
+      title: 'Rail Hub City',
+      nextGoal: 320,
+      unlockSummary: 'Lv 4 unlocks 1901 Express Metropolis & Grand Contracts',
     };
   }
   return {
     title: 'Railway Metropolis',
     nextGoal: 600,
-    unlockSummary: 'Maximum Industrial Tier Reached',
+    unlockSummary: 'Maximum Civic & Rail Tier Reached',
   };
 }
 
@@ -65,33 +65,28 @@ export function getTownNextTierRequirements(
   if (town.type !== 'town' || town.level >= 4) {
     return { nextLevel: null, checks: [], allMet: false };
   }
-  const allBlds = Object.values(state.buildings);
   const adjStop = getAdjacentBuildings(state, town.hexKey).some((b) => b.type === 'train_stop');
 
   if (town.level === 1) {
     const checks = [
-      { label: `Deliver ${Math.min(60, Math.floor(town.totalDelivered))}/60 town freight`, met: town.totalDelivered >= 60 },
+      { label: `Deliver ${Math.min(50, Math.floor(town.totalDelivered))}/50 town freight`, met: town.totalDelivered >= 50 },
       { label: 'Train Station adjacent to Town', met: adjStop },
     ];
     return { nextLevel: 2, checks, allMet: checks.every((c) => c.met) };
   }
   if (town.level === 2) {
-    const hasSmelt = allBlds.some((b) => b.type === 'smelter' || b.type === 'rolling_mill');
-    const ingotsDone = state.stats.ingotsProduced >= 10 || (state.stats.deliveredToTowns.ingots ?? 0) >= 6;
+    const trainCount = Object.keys(state.trains).length;
     const checks = [
-      { label: `Deliver ${Math.min(160, Math.floor(town.totalDelivered))}/160 industrial freight`, met: town.totalDelivered >= 160 },
-      { label: 'Found an Ingot Smelter', met: hasSmelt },
-      { label: 'Smelt or ship 10+ Steel Ingots', met: ingotsDone },
+      { label: `Deliver ${Math.min(150, Math.floor(town.totalDelivered))}/150 regional freight`, met: town.totalDelivered >= 150 },
+      { label: `Operate 2+ locomotives (${Math.min(2, trainCount)}/2)`, met: trainCount >= 2 },
     ];
     return { nextLevel: 3, checks, allMet: checks.every((c) => c.met) };
   }
 
-  const hasMachine = allBlds.some((b) => b.type === 'machine_works');
-  const steelCrafted = (state.stats.platesProduced ?? 0) >= 10 || (state.stats.partsProduced ?? 0) >= 6;
+  const townsServed = Object.values(state.buildings).filter((b) => b.type === 'town' && b.totalDelivered > 0).length;
   const checks = [
-    { label: `Deliver ${Math.min(340, Math.floor(town.totalDelivered))}/340 metropolitan freight`, met: town.totalDelivered >= 340 },
-    { label: 'Build a Machine Works', met: hasMachine },
-    { label: 'Roll 10+ Plates or machine 6+ Parts', met: steelCrafted },
+    { label: `Deliver ${Math.min(320, Math.floor(town.totalDelivered))}/320 metropolitan freight`, met: town.totalDelivered >= 320 },
+    { label: `Serve 2+ Towns by rail (${Math.min(2, townsServed)}/2)`, met: townsServed >= 2 },
   ];
   return { nextLevel: 4, checks, allMet: checks.every((c) => c.met) };
 }
@@ -330,7 +325,7 @@ export function getBuildingUpgradeCost(bld: Building): ResourceCost | null {
     cash: Math.max(60, Math.round((base.cash || 80) * mult)),
     iron: Math.max(4, Math.round((base.iron || 4) * mult)),
     timber: Math.max(4, Math.round((base.timber || 4) * mult)),
-    plates: bld.level === 2 ? 4 : undefined,
+    coal: bld.level === 2 ? 6 : 2,
   };
 }
 
@@ -367,20 +362,34 @@ export function computeTrainComposeCost(locoType: LocoType, wagonTypes: WagonTyp
     cash: l.cash,
     iron: l.iron,
     timber: l.timber,
-    ingots: l.ingots ?? 0,
-    plates: l.plates ?? 0,
-    parts: l.parts ?? 0,
+    coal: l.coal ?? 0,
   };
   for (const w of wagonTypes) {
     const wc = WAGON_SPECS[w].cost;
     cost.cash += wc.cash;
     cost.iron += wc.iron;
     cost.timber += wc.timber;
-    cost.ingots = (cost.ingots ?? 0) + (wc.ingots ?? 0);
-    cost.plates = (cost.plates ?? 0) + (wc.plates ?? 0);
-    cost.parts = (cost.parts ?? 0) + (wc.parts ?? 0);
+    cost.coal = (cost.coal ?? 0) + (wc.coal ?? 0);
   }
   return cost;
+}
+
+export function isWagonUnlocked(state: GameState, wagonType: WagonType): { ok: boolean; reason?: string } {
+  const spec = WAGON_SPECS[wagonType];
+  const maxTownLv = getHighestTownLevel(state);
+  if (maxTownLv < spec.requiredTownLevel) {
+    return {
+      ok: false,
+      reason: `${spec.label} requires Town Lv ${spec.requiredTownLevel} (${getTownTierInfo(spec.requiredTownLevel).title})`,
+    };
+  }
+  if (spec.requiredEraIndex !== undefined && (state.currentEraIndex ?? 0) < spec.requiredEraIndex) {
+    return {
+      ok: false,
+      reason: `${spec.label} unlocks with the 1829 Rainhill Trials (Rocket Era)`,
+    };
+  }
+  return { ok: true };
 }
 
 export function canBuildTrain(
@@ -396,13 +405,8 @@ export function canBuildTrain(
   }
 
   for (const wt of wagonTypes) {
-    const req = WAGON_SPECS[wt].requiredTownLevel;
-    if (maxTownLv < req) {
-      return {
-        ok: false,
-        reason: `${WAGON_SPECS[wt].label} requires Town Lv ${req} (${getTownTierInfo(req).title})`,
-      };
-    }
+    const wUnlock = isWagonUnlocked(state, wt);
+    if (!wUnlock.ok) return wUnlock;
   }
 
   const depot = state.buildings[depotId];
@@ -584,17 +588,17 @@ export function getTrainUpgradeCost(
 ): ResourceCost | null {
   if (kind === 'brakes') {
     if (currentLevel >= 2) return null;
-    return { cash: 95, iron: 4, timber: 2, plates: 2, parts: 2 };
+    return { cash: 95, iron: 6, timber: 4, coal: 4 };
   }
   if (kind === 'tender') {
     if (currentLevel >= 2) return null;
-    return { cash: 110, iron: 6, timber: 4, plates: 3, parts: 2 };
+    return { cash: 110, iron: 8, timber: 6, coal: 4 };
   }
   if (currentLevel === 1) {
-    return { cash: 140, iron: 6, timber: 2, plates: 4, parts: 3 };
+    return { cash: 140, iron: 10, timber: 4, coal: 6 };
   }
   if (currentLevel === 2) {
-    return { cash: 260, iron: 8, timber: 2, plates: 8, parts: 6 };
+    return { cash: 260, iron: 16, timber: 6, coal: 10 };
   }
   return null;
 }
@@ -648,6 +652,7 @@ function refundMaterialsToRailworks(state: GameState, refund: ResourceCost): voi
   if (!rw) return;
   rw.storage.iron = Math.min(rw.capacity * 2, (rw.storage.iron ?? 0) + refund.iron);
   rw.storage.timber = Math.min(rw.capacity * 2, (rw.storage.timber ?? 0) + refund.timber);
+  if (refund.coal) rw.storage.coal = Math.min(rw.capacity * 2, (rw.storage.coal ?? 0) + refund.coal);
   if (refund.ingots) rw.storage.ingots = Math.min(rw.capacity * 2, (rw.storage.ingots ?? 0) + refund.ingots);
   if (refund.plates) rw.storage.plates = Math.min(rw.capacity * 2, (rw.storage.plates ?? 0) + refund.plates);
   if (refund.parts) rw.storage.parts = Math.min(rw.capacity * 2, (rw.storage.parts ?? 0) + refund.parts);
@@ -663,14 +668,9 @@ export function addWagonToTrain(
   if (train.wagons.length >= 5) {
     return { ok: false, reason: 'Maximum 5 wagons per trainset' };
   }
+  const wUnlock = isWagonUnlocked(state, wagonType);
+  if (!wUnlock.ok) return wUnlock;
   const spec = WAGON_SPECS[wagonType];
-  const maxTownLv = getHighestTownLevel(state);
-  if (maxTownLv < spec.requiredTownLevel) {
-    return {
-      ok: false,
-      reason: `${spec.label} requires Town Lv ${spec.requiredTownLevel} (${getTownTierInfo(spec.requiredTownLevel).title})`,
-    };
-  }
   const afford = canAffordCost(state, spec.cost);
   if (!afford.ok) return afford;
 
@@ -700,9 +700,7 @@ export function removeWagonFromTrain(
     cash: Math.floor(wc.cash * 0.5),
     iron: Math.floor(wc.iron * 0.5),
     timber: Math.floor(wc.timber * 0.5),
-    ingots: Math.floor((wc.ingots ?? 0) * 0.5),
-    plates: Math.floor((wc.plates ?? 0) * 0.5),
-    parts: Math.floor((wc.parts ?? 0) * 0.5),
+    coal: Math.floor((wc.coal ?? 0) * 0.5),
   };
   refundMaterialsToRailworks(state, refund);
   return { ok: true, refund };
@@ -722,14 +720,9 @@ export function replaceTrainWagon(
   const oldWagon = train.wagons[wagonIndex];
   if (oldWagon.type === newType) return { ok: true };
 
+  const wUnlock = isWagonUnlocked(state, newType);
+  if (!wUnlock.ok) return wUnlock;
   const newSpec = WAGON_SPECS[newType];
-  const maxTownLv = getHighestTownLevel(state);
-  if (maxTownLv < newSpec.requiredTownLevel) {
-    return {
-      ok: false,
-      reason: `${newSpec.label} requires Town Lv ${newSpec.requiredTownLevel} (${getTownTierInfo(newSpec.requiredTownLevel).title})`,
-    };
-  }
 
   const oldCost = WAGON_SPECS[oldWagon.type].cost;
   const nc = newSpec.cost;
@@ -737,9 +730,7 @@ export function replaceTrainWagon(
     cash: Math.max(0, nc.cash - Math.floor(oldCost.cash * 0.5)),
     iron: Math.max(0, nc.iron - Math.floor(oldCost.iron * 0.5)),
     timber: Math.max(0, nc.timber - Math.floor(oldCost.timber * 0.5)),
-    ingots: Math.max(0, (nc.ingots ?? 0) - Math.floor((oldCost.ingots ?? 0) * 0.5)),
-    plates: Math.max(0, (nc.plates ?? 0) - Math.floor((oldCost.plates ?? 0) * 0.5)),
-    parts: Math.max(0, (nc.parts ?? 0) - Math.floor((oldCost.parts ?? 0) * 0.5)),
+    coal: Math.max(0, (nc.coal ?? 0) - Math.floor((oldCost.coal ?? 0) * 0.5)),
   };
 
   const afford = canAffordCost(state, netCost);
@@ -764,9 +755,7 @@ export function getTrainDecommissionRefund(train: TrainState): ResourceCost {
     cash: Math.floor(total.cash * 0.6),
     iron: Math.floor(total.iron * 0.6),
     timber: Math.floor(total.timber * 0.6),
-    ingots: Math.floor((total.ingots ?? 0) * 0.6),
-    plates: Math.floor((total.plates ?? 0) * 0.6),
-    parts: Math.floor((total.parts ?? 0) * 0.6),
+    coal: Math.floor((total.coal ?? 0) * 0.6),
   };
 }
 
@@ -1055,13 +1044,18 @@ export function tickBuildingsProduction(state: GameState, dt: number): void {
         }
       }
     } else if (bld.type === 'railworks' || bld.id === state.railworksId) {
-      // Riverfront starter hub naturally refills its water reservoir and avoids permanent timber/iron soft-locks
+      // Riverfront starter hub naturally refills its water reservoir, passengers, and avoids permanent resource soft-locks
       bld.storage.water = Math.min(bld.capacity, bld.storage.water + 4.0 * dt);
       if (bld.storage.timber < 6) {
         bld.storage.timber = Math.min(6, bld.storage.timber + 0.35 * dt);
       }
       if (bld.storage.iron < 6) {
         bld.storage.iron = Math.min(6, bld.storage.iron + 0.25 * dt);
+      }
+      if (bld.type === 'town') {
+        const paxCap = 30 * bld.level;
+        bld.storage.passengers = Math.min(paxCap, (bld.storage.passengers ?? 0) + 1.1 * bld.level * dt);
+        evaluateTownIndustrialization(state, bld);
       }
     } else if (bld.type === 'water_tower') {
       // Water towers built right next to river slowly refill naturally
@@ -1342,6 +1336,8 @@ export function tickBuildingsProduction(state: GameState, dt: number): void {
         }
       }
     } else if (bld.type === 'town') {
+      const paxCap = 30 * bld.level;
+      bld.storage.passengers = Math.min(paxCap, (bld.storage.passengers ?? 0) + 1.1 * bld.level * dt);
       evaluateTownIndustrialization(state, bld);
     }
   }
@@ -1408,7 +1404,7 @@ export function tickVillageSpawning(state: GameState): Building | null {
   return village;
 }
 
-export function getCargoCashValue(cargo: CargoType, townElevation: number): number {
+export function getCargoCashValue(cargo: CargoType, townElevation: number, demandMultiplier = 1): number {
   const base: Record<CargoType, number> = {
     coal: 5,
     timber: 6,
@@ -1417,9 +1413,10 @@ export function getCargoCashValue(cargo: CargoType, townElevation: number): numb
     ingots: 24,
     plates: 38,
     parts: 56,
+    passengers: 14,
   };
   const elevBonus = townElevation >= 3 ? 1.65 : townElevation === 2 ? 1.3 : 1.0;
-  return base[cargo] * elevBonus;
+  return base[cargo] * elevBonus * demandMultiplier;
 }
 
 export const EMERGENCY_SUPPLY_COST = 40;
@@ -1488,8 +1485,8 @@ export function getStationCargoProfile(state: GameState, stopHexKey: string): St
   );
   if (isHub) {
     return {
-      inputs: ['coal', 'iron', 'timber', 'ingots', 'plates', 'parts'],
-      outputs: ['coal', 'iron', 'timber', 'ingots', 'plates', 'parts', 'water'],
+      inputs: ['coal', 'iron', 'timber', 'ingots', 'plates', 'parts', 'passengers'],
+      outputs: ['coal', 'iron', 'timber', 'ingots', 'plates', 'parts', 'water', 'passengers'],
       role: 'hub',
       label: state.buildings[state.railworksId]?.name ?? 'Millbrook Hub',
     };
@@ -1555,8 +1552,8 @@ export function getStationCargoProfile(state: GameState, stopHexKey: string): St
   const adjTown = adj.find((a) => a.type === 'town' && a.id !== state.railworksId);
   if (adjTown) {
     return {
-      inputs: ['coal', 'iron', 'timber', 'ingots', 'plates', 'parts'],
-      outputs: [],
+      inputs: ['coal', 'iron', 'timber', 'ingots', 'plates', 'parts', 'passengers'],
+      outputs: ['passengers'],
       role: 'town',
       label: adjTown.name,
     };
@@ -1771,7 +1768,7 @@ export function addStopToExistingLine(
     cargoFilter = 'any';
     isConsumerStop = true;
   } else if (adjTown) {
-    defaultAction = 'unload';
+    defaultAction = 'both';
     cargoFilter = 'any';
     isConsumerStop = true;
   } else if (adjYard) {
@@ -2165,7 +2162,7 @@ export function sellSurplusStockForCash(
 }
 
 export interface CashImportShortage {
-  cargo: 'iron' | 'timber' | 'ingots' | 'plates' | 'parts';
+  cargo: 'coal' | 'iron' | 'timber' | 'ingots' | 'plates' | 'parts';
   amount: number;
   unitPrice: number;
   cashCost: number;
@@ -2181,7 +2178,8 @@ export function getCashImportQuote(
   label: string;
 } {
   const pool = getIndustrialPoolBuildings(state);
-  const stock: Record<'iron' | 'timber' | 'ingots' | 'plates' | 'parts', number> = {
+  const stock: Record<'coal' | 'iron' | 'timber' | 'ingots' | 'plates' | 'parts', number> = {
+    coal: 0,
     iron: 0,
     timber: 0,
     ingots: 0,
@@ -2189,13 +2187,13 @@ export function getCashImportQuote(
     parts: 0,
   };
   for (const b of pool) {
-    for (const c of ['iron', 'timber', 'ingots', 'plates', 'parts'] as const) {
+    for (const c of ['coal', 'iron', 'timber', 'ingots', 'plates', 'parts'] as const) {
       stock[c] += b.storage[c] ?? 0;
     }
   }
 
   const shortages: CashImportShortage[] = [];
-  for (const c of ['iron', 'timber', 'ingots', 'plates', 'parts'] as const) {
+  for (const c of ['coal', 'iron', 'timber', 'ingots', 'plates', 'parts'] as const) {
     const need = c === 'iron' || c === 'timber' ? cost[c] : (cost[c] ?? 0);
     if (need > stock[c]) {
       const amount = Math.max(1, Math.ceil(need - stock[c]));
@@ -2241,13 +2239,8 @@ export function buyAndBuildTrainWithCash(
   const histUnlock = isLocoUnlockedByHistory(state, locoType, maxTownLv);
   if (!histUnlock.ok) return { ok: false, reason: histUnlock.reason };
   for (const wt of wagonTypes) {
-    const req = WAGON_SPECS[wt].requiredTownLevel;
-    if (maxTownLv < req) {
-      return {
-        ok: false,
-        reason: `${WAGON_SPECS[wt].label} requires Town Lv ${req} (${getTownTierInfo(req).title})`,
-      };
-    }
+    const wUnlock = isWagonUnlocked(state, wt);
+    if (!wUnlock.ok) return { ok: false, reason: wUnlock.reason };
   }
   const depot = state.buildings[depotId];
   const tile = depot ? state.tiles[depot.hexKey] : null;
@@ -2354,11 +2347,8 @@ export const MARKET_CATALOG: Array<{
   requiredTownLevel: 1 | 2;
 }> = [
   { cargo: 'coal', label: 'Coal', batchSize: 10, sellPrice: 5, buyPrice: 9, requiredTownLevel: 1 },
-  { cargo: 'timber', label: 'Timber', batchSize: 10, sellPrice: 6, buyPrice: 10, requiredTownLevel: 1 },
+  { cargo: 'timber', label: 'Wood / Timber', batchSize: 10, sellPrice: 6, buyPrice: 10, requiredTownLevel: 1 },
   { cargo: 'iron', label: 'Iron Ore', batchSize: 10, sellPrice: 8, buyPrice: 12, requiredTownLevel: 1 },
-  { cargo: 'ingots', label: 'Steel Ingots', batchSize: 5, sellPrice: 22, buyPrice: 36, requiredTownLevel: 1 },
-  { cargo: 'plates', label: 'Steel Plates', batchSize: 5, sellPrice: 35, buyPrice: 56, requiredTownLevel: 2 },
-  { cargo: 'parts', label: 'Machined Parts', batchSize: 5, sellPrice: 52, buyPrice: 80, requiredTownLevel: 2 },
 ];
 
 export function buyMarketGoods(
@@ -2552,14 +2542,9 @@ export function manufactureWagonToYard(
   state: GameState,
   wagonType: WagonType
 ): { ok: boolean; reason?: string } {
+  const wUnlock = isWagonUnlocked(state, wagonType);
+  if (!wUnlock.ok) return { ok: false, reason: wUnlock.reason };
   const spec = WAGON_SPECS[wagonType];
-  const maxTownLv = getHighestTownLevel(state);
-  if (maxTownLv < spec.requiredTownLevel) {
-    return {
-      ok: false,
-      reason: `${spec.label} requires Town Lv ${spec.requiredTownLevel} (${getTownTierInfo(spec.requiredTownLevel).title})`,
-    };
-  }
   const cap = getYardCapacity(state);
   if (cap.usedWagonStalls >= cap.maxWagonStalls) {
     return {
@@ -2581,14 +2566,9 @@ export function buyAndManufactureWagonToYardWithCash(
   state: GameState,
   wagonType: WagonType
 ): { ok: boolean; totalCashSpent?: number; importedSummary?: string; reason?: string } {
+  const wUnlock = isWagonUnlocked(state, wagonType);
+  if (!wUnlock.ok) return { ok: false, reason: wUnlock.reason };
   const spec = WAGON_SPECS[wagonType];
-  const maxTownLv = getHighestTownLevel(state);
-  if (maxTownLv < spec.requiredTownLevel) {
-    return {
-      ok: false,
-      reason: `${spec.label} requires Town Lv ${spec.requiredTownLevel} (${getTownTierInfo(spec.requiredTownLevel).title})`,
-    };
-  }
   const cap = getYardCapacity(state);
   if (cap.usedWagonStalls >= cap.maxWagonStalls) {
     return {
@@ -2704,9 +2684,7 @@ export function scrapYardWagon(
     cash: Math.floor(wc.cash * 0.5),
     iron: Math.floor(wc.iron * 0.5),
     timber: Math.floor(wc.timber * 0.5),
-    ingots: Math.floor((wc.ingots ?? 0) * 0.5),
-    plates: Math.floor((wc.plates ?? 0) * 0.5),
-    parts: Math.floor((wc.parts ?? 0) * 0.5),
+    coal: Math.floor((wc.coal ?? 0) * 0.5),
   };
   refundMaterialsToRailworks(state, refund);
   return { ok: true, refund, wagonType: removed };

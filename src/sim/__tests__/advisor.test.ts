@@ -73,7 +73,7 @@ describe('Advisor, Workshop Sharing & Bank/Market', () => {
 
     const trainAdvice = getTrainBuildAdvice(state, state.railworksId, 'american_440', ['hopper', 'flatbed']);
     expect(trainAdvice).not.toBeNull();
-    expect(trainAdvice!.reason).toContain('Lv 2');
+    expect(trainAdvice!.reason).toContain('Era');
     expect(trainAdvice!.shortcuts.length).toBeGreaterThan(0);
   });
 
@@ -183,23 +183,23 @@ describe('Advisor, Workshop Sharing & Bank/Market', () => {
     expect(g.chapters[1].steps.some((s) => s.id === 'ch2_lumber_line')).toBe(true);
   });
 
-  it('offers instant Cash import shortcut when short on plates/ingots with cash and keeps pedestrians clear of trains', () => {
+  it('offers instant Cash import shortcut when short on ore/coal with cash and keeps pedestrians clear of trains', () => {
     const state = createNewGame(4207);
     const mill = state.buildings[state.railworksId]!;
     state.cash = 1000;
-    mill.storage.plates = 0;
+    mill.storage.coal = 0;
 
-    // Advisor surfaces buy_missing_with_cash first whenever cash covers missing plates
-    const neededCost = { cash: 120, iron: 4, timber: 4, plates: 4 };
+    // Advisor surfaces buy_missing_with_cash first whenever cash covers missing coal/ore
+    const neededCost = { cash: 120, iron: 4, timber: 4, coal: 6 };
     const advice = getCostUnblockAdvice(state, neededCost);
     expect(advice).not.toBeNull();
     expect(advice!.shortcuts[0].kind).toBe('buy_missing_with_cash');
 
     // Direct cash purchase & missing-resource import both populate Millbrook storage immediately
     expect(buyMissingResourcesWithCash(state, neededCost).ok).toBe(true);
-    expect(mill.storage.plates).toBeGreaterThanOrEqual(4);
+    expect(mill.storage.coal).toBeGreaterThanOrEqual(6);
     expect(buyDirectSupplyCargo(state, 'coal', 5).ok).toBe(true);
-    expect(mill.storage.coal).toBeGreaterThanOrEqual(65);
+    expect(mill.storage.coal).toBeGreaterThanOrEqual(11);
 
     // Pedestrian safety resolver pushes people out of oncoming train corridor
     const trainCars = [{ x: 1.0, z: 0.0, tx: 1.0, tz: 0.0, speed: 1.2 }];

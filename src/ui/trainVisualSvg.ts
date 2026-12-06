@@ -202,6 +202,20 @@ export function renderWagonSvg(
       <line x1="16" y1="13" x2="16" y2="31" stroke="#4f2318" stroke-width="1"/>
       <line x1="50" y1="13" x2="50" y2="31" stroke="#4f2318" stroke-width="1"/>
     `;
+  } else if (wagonType === 'coach') {
+    art = `
+      <rect x="6" y="31" width="54" height="4" rx="1" fill="#3a2f27"/>
+      <rect x="7" y="13" width="52" height="18" rx="2" fill="#7d2522" stroke="#33100f" stroke-width="1.2"/>
+      <rect x="8" y="15.5" width="50" height="7" fill="#efe2c4"/>
+      <rect x="11" y="16.8" width="6" height="4.8" rx="0.8" fill="#5e7f94" stroke="#7d2522" stroke-width="0.7"/>
+      <rect x="20" y="16.8" width="6" height="4.8" rx="0.8" fill="#5e7f94" stroke="#7d2522" stroke-width="0.7"/>
+      <rect x="29" y="16.8" width="6" height="4.8" rx="0.8" fill="#5e7f94" stroke="#7d2522" stroke-width="0.7"/>
+      <rect x="38" y="16.8" width="6" height="4.8" rx="0.8" fill="#5e7f94" stroke="#7d2522" stroke-width="0.7"/>
+      <rect x="47" y="16.8" width="6" height="4.8" rx="0.8" fill="#5e7f94" stroke="#7d2522" stroke-width="0.7"/>
+      <rect x="6" y="11" width="54" height="2.8" rx="1.2" fill="#3b3f46"/>
+      <rect x="14" y="8.8" width="38" height="2.4" rx="1" fill="#4f545c"/>
+      <line x1="8" y1="29" x2="58" y2="29" stroke="#d4a644" stroke-width="1.1"/>
+    `;
   } else {
     // tanker
     art = `

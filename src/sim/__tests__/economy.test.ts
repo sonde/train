@@ -25,6 +25,7 @@ import {
   getTrainRepairCost,
   getTrainUpgradeCost,
   isAdjacentToWater,
+  isWagonUnlocked,
   moveLineStop,
   optimizeLineStopOrder,
   placeBuilding,
@@ -40,7 +41,7 @@ import {
   upgradeTrain,
 } from '../economy';
 import { SimulationRunner } from '../simulation';
-import { commitTrackPlan, demolishHex, getNetworkStock, getRailworksConnectedHexes, planTrackPath } from '../trackBuilder';
+import { commitTrackPlan, demolishHex, getRailworksConnectedHexes, planTrackPath } from '../trackBuilder';
 import { emergencyRefuelTrain } from '../trains';
 import { createNewGame } from '../worldGen';
 import { createStarterNetworkState } from './testHelpers';
@@ -58,7 +59,7 @@ describe('economy', () => {
     expect(res.building?.name).toBe('Millbrook Station');
     expect(clean.tiles['0,-1'].rails).toHaveLength(1);
 
-    const trainRes = buildTrainAtDepot(clean, res.building!.id, 'tank_040', ['flatbed', 'flatbed'], null);
+    const trainRes = buildTrainAtDepot(clean, res.building!.id, 'penydarren_1804', ['flatbed', 'flatbed'], null);
     expect(trainRes.ok).toBe(true);
     expect(trainRes.train?.lastHexKey).toBe('0,-1');
   });
@@ -155,11 +156,14 @@ describe('economy', () => {
     expect(line.stops).toEqual([]);
 
     const cost = computeTrainComposeCost('tank_040', ['hopper', 'flatbed', 'tanker']);
-    expect(cost.cash).toBe(150 + 35 + 35 + 50);
+    expect(cost.cash).toBe(260 + 25 + 25 + 45);
+    expect(cost.coal).toBeGreaterThan(0);
 
-    // 2-8-0 locked until Milestone 2
+    // 2-8-0 locked until Era 6 (1880)
     expect(buildTrainAtDepot(state, rw.id, 'freight_280', ['hopper'], line.id).ok).toBe(false);
     state.unlocked.freight280 = true;
+    state.currentEraIndex = 5;
+    rw.storage.coal = 200;
     const heavyRes = buildTrainAtDepot(state, rw.id, 'freight_280', ['hopper', 'hopper'], line.id);
     expect(heavyRes.ok).toBe(true);
     const train = heavyRes.train!;
@@ -301,84 +305,57 @@ describe('economy', () => {
     expect(state.events.some((e) => e.type === 'village')).toBe(true);
   });
 
-  it('gates 2nd trains behind Steel Plates, Machined Parts & Town Industrialization Tiers Lv 1..4', () => {
+  it('enforces 4-resource costs (Coin/Ore/Wood/Coal), grows Towns cleanly, and unlocks Passenger Coach at Era 2', () => {
     const state = createNewGame(4207);
     const millbrook = state.buildings[state.railworksId];
 
-    // 1. Starter station & Train #1 consume starter kit (8 Plates -> 1, 6 Parts -> 0)
+    // 1. Starter station & Pen-y-darren consume Coin, Ore, Wood & Coal cleanly (no Plates/Parts needed)
     const st = buildFirstStationBeside(state, millbrook.hexKey).building!;
-    const t1 = buildTrainAtDepot(state, st.id, 'tank_040', ['hopper', 'flatbed'], null, 'Starter');
+    const coalBefore = millbrook.storage.coal;
+    const t1 = buildTrainAtDepot(state, st.id, 'penydarren_1804', ['hopper', 'flatbed'], null, 'Starter');
     expect(t1.ok).toBe(true);
-    expect(millbrook.storage.parts).toBe(0);
+    expect(millbrook.storage.coal).toBeLessThan(coalBefore);
 
-    // Even with plenty of cash & iron, cannot pop out a 2nd train without Steel Plates & Machined Parts
+    // Short on Coal blocks building even with huge Cash/Ore/Wood
     state.cash = 5000;
     millbrook.storage.iron = 200;
     millbrook.storage.timber = 200;
+    millbrook.storage.coal = 2;
+    const tNoCoal = buildTrainAtDepot(state, st.id, 'penydarren_1804', ['hopper'], null, 'NoCoal');
+    expect(tNoCoal.ok).toBe(false);
+    expect(tNoCoal.reason).toContain('Coal');
     millbrook.storage.coal = 200;
-    const t2NoPlates = buildTrainAtDepot(state, st.id, 'tank_040', ['hopper'], null, 'TooEarly');
-    expect(t2NoPlates.ok).toBe(false);
-    expect(t2NoPlates.reason).toContain('Steel Plates');
 
-    millbrook.storage.plates = 10;
-    const t2NoParts = buildTrainAtDepot(state, st.id, 'tank_040', ['hopper'], null, 'TooEarly');
-    expect(t2NoParts.ok).toBe(false);
-    expect(t2NoParts.reason).toContain('Machined Parts');
-    millbrook.storage.plates = 1;
-
-    // Rolling Mill & Machine Works locked at Town Lv 1
-    expect(canPlaceBuilding(state, 'rolling_mill', '1,-2').ok).toBe(false);
-    expect(canPlaceBuilding(state, 'machine_works', '0,-2').ok).toBe(false);
-
-    // 2. Grow Millbrook Lv 1 -> Lv 2 Foundry Town
-    millbrook.totalDelivered = 65;
+    // 2. Grow Millbrook Lv 1 -> Lv 2 Foundry Town cleanly on 50+ delivered freight (no Smelter/Rolling Mill required)
+    millbrook.totalDelivered = 55;
     expect(getTownNextTierRequirements(state, millbrook).allMet).toBe(true);
     expect(evaluateTownIndustrialization(state, millbrook)).toBe(true);
     expect(millbrook.level).toBe(2);
     expect(getHighestTownLevel(state)).toBe(2);
 
-    // Now Rolling Mill & Smelter unlock!
-    expect(commitTrackPlan(state, planTrackPath(state, '0,-1', '-1,-1')).ok).toBe(true);
-    expect(commitTrackPlan(state, planTrackPath(state, '0,-1', '1,-1')).ok).toBe(true);
-    const smelter = placeBuilding(state, 'smelter', '-1,0').building!;
-    smelter.storage.iron = 80;
-    smelter.storage.coal = 80;
-    tickBuildingsProduction(state, 15);
-    expect(smelter.storage.ingots).toBeGreaterThanOrEqual(4);
+    // Passenger Coach is locked until Era 2 (1829 Rocket Unveiling)
+    expect(isWagonUnlocked(state, 'coach').ok).toBe(false);
+    expect(buildTrainAtDepot(state, st.id, 'penydarren_1804', ['coach'], null, 'TooEarly').ok).toBe(false);
 
-    // Transfer ingots into Railworks/connected storage and build Rolling Mill + Machine Works beside Millbrook
-    millbrook.storage.ingots += 30;
-    const mill = placeBuilding(state, 'rolling_mill', '0,-2').building!;
-    expect(mill.type).toBe('rolling_mill');
-    mill.storage.ingots = 40;
-    mill.storage.coal = 40;
-    tickBuildingsProduction(state, 15);
-    expect(state.stats.platesProduced).toBeGreaterThanOrEqual(8);
-    expect(getNetworkStock(state).plates).toBeGreaterThanOrEqual(8);
+    state.currentEraIndex = 2; // Unveiled 1829 Rocket Era
+    expect(isWagonUnlocked(state, 'coach').ok).toBe(true);
+    const tRocketExpress = buildTrainAtDepot(state, st.id, 'rocket_1829', ['coach', 'coach'], null, '1829 Express');
+    expect(tRocketExpress.ok).toBe(true);
 
-    // Rail-connect Machine Works beside (-1,-1) at (-1,0) — use (-2,0) & Machine Works at (-1,0) already taken by smelter, put at (1,-2) beside (1,-1)!
-    const works = placeBuilding(state, 'machine_works', '1,-2').building!;
-    works.storage.plates = 30;
-    works.storage.ingots = 30;
-    tickBuildingsProduction(state, 15);
-    expect(works.storage.parts).toBeGreaterThanOrEqual(10);
+    // Millbrook generates passengers passively on tick
+    const passBefore = millbrook.storage.passengers;
+    tickBuildingsProduction(state, 5);
+    expect(millbrook.storage.passengers).toBeGreaterThan(passBefore);
 
-    // Networked stock pools Parts & Plates from connected Machine Works / Rolling Mill, enabling 4-4-0 Mixed + Boxcar!
-    const netStock = getNetworkStock(state);
-    expect(netStock.plates).toBeGreaterThanOrEqual(12);
-    expect(netStock.parts).toBeGreaterThanOrEqual(10);
-    const t2American = buildTrainAtDepot(state, st.id, 'american_440', ['boxcar', 'flatbed'], null, 'No. 2 American');
-    expect(t2American.ok).toBe(true);
+    // 3. Advance to Lv 3 (requires 150+ freight + 2 trains) then Lv 4 Metropolis (requires 320+ freight + 2nd town served)
+    millbrook.totalDelivered = 340;
+    expect(evaluateTownIndustrialization(state, millbrook)).toBe(true);
+    expect(millbrook.level).toBe(3);
 
-    // 3. Advance to Lv 3 Steel City (unlocks 2-8-0 Freight) & Lv 4 Railway Metropolis (unlocks 4-6-2 Pacific)
-    millbrook.totalDelivered = 360;
+    const otherTown = Object.values(state.buildings).find((b) => b.type === 'town' && b.id !== millbrook.id)!;
+    otherTown.totalDelivered = 10;
     expect(evaluateTownIndustrialization(state, millbrook)).toBe(true);
     expect(millbrook.level).toBe(4);
-
-    millbrook.storage.plates += 40;
-    millbrook.storage.parts += 40;
-    const t3Pacific = buildTrainAtDepot(state, st.id, 'pacific_462', ['boxcar'], null, 'No. 3 Pacific');
-    expect(t3Pacific.ok).toBe(true);
   });
 
   it('shares Millbrook workshop inputs while preserving Coal reserve, diagnoses shortages, and runs remote Rolling Mill Auto In/Out loops', () => {

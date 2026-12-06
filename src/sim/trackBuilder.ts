@@ -701,7 +701,7 @@ export function planTrackPath(
     }
   }
 
-  const totalCost: ResourceCost = { cash: 0, iron: 0, timber: 0 };
+  const totalCost: ResourceCost = { cash: 0, iron: 0, timber: 0, coal: 0 };
   const counts: Record<RailKind, number> = { ...emptyCounts };
   let maxGradePercent = 0;
 
@@ -714,6 +714,7 @@ export function planTrackPath(
       totalCost.cash += rc.cash;
       totalCost.iron += rc.iron;
       totalCost.timber += rc.timber;
+      totalCost.coal = (totalCost.coal ?? 0) + (rc.coal ?? 0);
     }
   }
   for (const rem of segmentsToRemove) {
@@ -721,6 +722,7 @@ export function planTrackPath(
     totalCost.cash = Math.max(0, totalCost.cash - rc.cash);
     totalCost.iron = Math.max(0, totalCost.iron - rc.iron);
     totalCost.timber = Math.max(0, totalCost.timber - rc.timber);
+    totalCost.coal = Math.max(0, (totalCost.coal ?? 0) - (rc.coal ?? 0));
   }
 
   return {
@@ -807,6 +809,7 @@ export function getNetworkStock(state: GameState): Record<CargoType, number> {
     ingots: 0,
     plates: 0,
     parts: 0,
+    passengers: 0,
   };
   for (const b of getIndustrialPoolBuildings(state)) {
     for (const c of Object.keys(stock) as CargoType[]) {
@@ -823,10 +826,14 @@ export function canAffordCost(state: GameState, cost: ResourceCost): { ok: boole
 
   const stock = getNetworkStock(state);
   if (stock.iron < cost.iron) {
-    return { ok: false, reason: `Need ${cost.iron} Iron in storage (have ${Math.floor(stock.iron)})` };
+    return { ok: false, reason: `Need ${cost.iron} Ore in storage (have ${Math.floor(stock.iron)})` };
   }
   if (stock.timber < cost.timber) {
-    return { ok: false, reason: `Need ${cost.timber} Timber in storage (have ${Math.floor(stock.timber)})` };
+    return { ok: false, reason: `Need ${cost.timber} Wood in storage (have ${Math.floor(stock.timber)})` };
+  }
+  const needCoal = cost.coal ?? 0;
+  if (needCoal > 0 && stock.coal < needCoal) {
+    return { ok: false, reason: `Need ${needCoal} Coal in storage (have ${Math.floor(stock.coal)})` };
   }
   const needIngots = cost.ingots ?? 0;
   if (needIngots > 0 && stock.ingots < needIngots) {
@@ -846,7 +853,7 @@ export function canAffordCost(state: GameState, cost: ResourceCost): { ok: boole
   if (needParts > 0 && stock.parts < needParts) {
     return {
       ok: false,
-      reason: `Need ${needParts} Machined Parts in storage (have ${Math.floor(stock.parts)} — build Machine Works)`,
+      reason: `Need ${needParts} Machined Parts in storage (have ${Math.floor(stock.parts)})`,
     };
   }
   return { ok: true };
@@ -873,6 +880,7 @@ export function spendCost(state: GameState, cost: ResourceCost): boolean {
 
   spendMat('iron', cost.iron);
   spendMat('timber', cost.timber);
+  if (cost.coal) spendMat('coal', cost.coal);
   if (cost.ingots) spendMat('ingots', cost.ingots);
   if (cost.plates) spendMat('plates', cost.plates);
   if (cost.parts) spendMat('parts', cost.parts);
@@ -1123,7 +1131,7 @@ export function planTrackWaypoints(
   const seen = new Set<string>();
   const finalSegs: PlannedRailSegment[] = [];
   const counts: Record<RailKind, number> = { flat: 0, ramp: 0, bridge: 0, tunnel: 0 };
-  const totalCost: ResourceCost = { cash: 0, iron: 0, timber: 0 };
+  const totalCost: ResourceCost = { cash: 0, iron: 0, timber: 0, coal: 0 };
   let maxGradePercent = 0;
 
   for (const s of combined) {
@@ -1142,6 +1150,7 @@ export function planTrackWaypoints(
       totalCost.cash += rc.cash;
       totalCost.iron += rc.iron;
       totalCost.timber += rc.timber;
+      totalCost.coal = (totalCost.coal ?? 0) + (rc.coal ?? 0);
     }
   }
 
@@ -1298,6 +1307,7 @@ export function planTrackReshape(
       oldCost.cash += rc.cash;
       oldCost.iron += rc.iron;
       oldCost.timber += rc.timber;
+      oldCost.coal = (oldCost.coal ?? 0) + (rc.coal ?? 0);
     }
     workingTiles[k] = { ...t, rails: [] };
   }
@@ -1318,7 +1328,7 @@ export function planTrackReshape(
   }
 
   // Recompute newPlan's added cost against workingState (excluding existing anchor rails)
-  const newCost: ResourceCost = { cash: 0, iron: 0, timber: 0 };
+  const newCost: ResourceCost = { cash: 0, iron: 0, timber: 0, coal: 0 };
   const filteredNewSegs: PlannedRailSegment[] = [];
   for (const s of newPlan.segmentsToAdd) {
     const wt = workingTiles[s.hexKey];
@@ -1329,6 +1339,7 @@ export function planTrackReshape(
       newCost.cash += rc.cash;
       newCost.iron += rc.iron;
       newCost.timber += rc.timber;
+      newCost.coal = (newCost.coal ?? 0) + (rc.coal ?? 0);
     }
   }
 
@@ -1336,6 +1347,7 @@ export function planTrackReshape(
     cash: newCost.cash - oldCost.cash,
     iron: newCost.iron - oldCost.iron,
     timber: newCost.timber - oldCost.timber,
+    coal: (newCost.coal ?? 0) - (oldCost.coal ?? 0),
   };
 
   return {
@@ -1360,6 +1372,7 @@ export function commitTrackReshape(
     cash: Math.max(0, reshape.deltaCost.cash),
     iron: Math.max(0, reshape.deltaCost.iron),
     timber: Math.max(0, reshape.deltaCost.timber),
+    coal: Math.max(0, reshape.deltaCost.coal ?? 0),
   };
   const afford = canAffordCost(state, positiveSpend);
   if (!afford.ok) return afford;
@@ -1370,6 +1383,7 @@ export function commitTrackReshape(
   if (rw) {
     rw.storage.iron = Math.max(0, Math.min(rw.capacity, rw.storage.iron - reshape.deltaCost.iron));
     rw.storage.timber = Math.max(0, Math.min(rw.capacity, rw.storage.timber - reshape.deltaCost.timber));
+    rw.storage.coal = Math.max(0, Math.min(rw.capacity, rw.storage.coal - (reshape.deltaCost.coal ?? 0)));
   }
 
   // Remove old intermediate rails
@@ -1850,7 +1864,7 @@ export function buildExactHexChainPlan(
   if (startRem) segmentsToRemove.push(startRem);
   if (bestEnd.endRem) segmentsToRemove.push(bestEnd.endRem);
 
-  const totalCost: ResourceCost = { cash: 0, iron: 0, timber: 0 };
+  const totalCost: ResourceCost = { cash: 0, iron: 0, timber: 0, coal: 0 };
   const counts: Record<RailKind, number> = { ...emptyCounts };
   let maxGradePercent = 0;
 
@@ -1863,6 +1877,7 @@ export function buildExactHexChainPlan(
       totalCost.cash += rc.cash;
       totalCost.iron += rc.iron;
       totalCost.timber += rc.timber;
+      totalCost.coal = (totalCost.coal ?? 0) + (rc.coal ?? 0);
     }
   }
   for (const rem of segmentsToRemove) {
@@ -1870,6 +1885,7 @@ export function buildExactHexChainPlan(
     totalCost.cash = Math.max(0, totalCost.cash - rc.cash);
     totalCost.iron = Math.max(0, totalCost.iron - rc.iron);
     totalCost.timber = Math.max(0, totalCost.timber - rc.timber);
+    totalCost.coal = Math.max(0, (totalCost.coal ?? 0) - (rc.coal ?? 0));
   }
 
   return {

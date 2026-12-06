@@ -42,6 +42,7 @@ export interface ConsistPerformance {
     timberSteel: number;
     parts: number;
     water: number;
+    passengers: number;
   };
   coalBurnPerMin: number;
   waterBurnPerMin: number;
@@ -83,10 +84,8 @@ export function computeRouteMetrics(state: GameState, lineId?: string | null): R
         { cargo: 'coal', destElev: 1 },
         { cargo: 'iron', destElev: 1 },
         { cargo: 'timber', destElev: 1 },
-        { cargo: 'ingots', destElev: 1 },
-        { cargo: 'plates', destElev: 1 },
-        { cargo: 'parts', destElev: 1 },
         { cargo: 'water', destElev: 2 },
+        { cargo: 'passengers', destElev: 1 },
       ],
     };
   }
@@ -223,7 +222,7 @@ export function evaluateConsistPerformance(
 
   let emptyMass = spec.mass;
   let totalCapacity = 0;
-  const cargoCaps = { bulk: 0, timberSteel: 0, parts: 0, water: 0 };
+  const cargoCaps = { bulk: 0, timberSteel: 0, parts: 0, water: 0, passengers: 0 };
 
   for (const wt of consist.wagons) {
     const ws = WAGON_SPECS[wt];
@@ -233,6 +232,7 @@ export function evaluateConsistPerformance(
     else if (wt === 'flatbed') cargoCaps.timberSteel += ws.capacity;
     else if (wt === 'boxcar') cargoCaps.parts += ws.capacity;
     else if (wt === 'tanker') cargoCaps.water += ws.capacity;
+    else if (wt === 'coach') cargoCaps.passengers += ws.capacity;
   }
 
   const loadedMass = emptyMass + totalCapacity * 0.55;
@@ -300,16 +300,18 @@ export function evaluateConsistPerformance(
   const warnings: string[] = [];
 
   if (consist.wagons.length === 0) {
-    warnings.push('No wagons coupled — couple Hoppers, Flatbeds, Boxcars, or Tankers to haul freight.');
+    warnings.push('No wagons coupled — couple Hoppers, Flatbeds, Coaches, or Tankers to haul freight & passengers.');
   }
 
+  const expressSpeedBonus = 1 + Math.max(0, maxSpeed - 1.2) * 0.65;
   for (const wt of consist.wagons) {
     const ws = WAGON_SPECS[wt];
     let bestUnitVal = 0;
     for (const allowedCargo of ws.allowedCargo) {
       const match = metrics.deliverableCargos.find((dc) => dc.cargo === allowedCargo);
       if (match) {
-        const val = getCargoCashValue(allowedCargo, match.destElev);
+        let val = getCargoCashValue(allowedCargo, match.destElev);
+        if (allowedCargo === 'passengers') val *= expressSpeedBonus;
         if (val > bestUnitVal) bestUnitVal = val;
       }
     }

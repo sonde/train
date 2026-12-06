@@ -190,31 +190,6 @@ export function getTownTierUnblockAdvice(
         hexKey: mainTown.hexKey,
       });
     } else {
-      const hasSmelter = Object.values(state.buildings).some((b) => b.type === 'smelter' || b.type === 'rolling_mill');
-      if (requiredLevel >= 3 && !hasSmelter) {
-        const plot = findBestWorkshopPlot(state);
-        pushUniqueShortcut(shortcuts, {
-          id: 'build_smelter_tier',
-          label: 'Build Ingot Smelter',
-          hint: 'Required for Lv 3 Steel City & melts Iron + Coal into Ingots.',
-          kind: 'build_at_plot',
-          hexKey: plot ?? mainTown.hexKey,
-          buildingType: 'smelter',
-        });
-      }
-      const hasWorks = Object.values(state.buildings).some((b) => b.type === 'machine_works');
-      if (requiredLevel >= 4 && !hasWorks && maxLv >= 2) {
-        const plot = findBestWorkshopPlot(state);
-        pushUniqueShortcut(shortcuts, {
-          id: 'build_machine_tier',
-          label: 'Build Machine Works',
-          hint: 'Required for Lv 4 Railway Metropolis.',
-          kind: 'build_at_plot',
-          hexKey: plot ?? mainTown.hexKey,
-          buildingType: 'machine_works',
-        });
-      }
-
       const hasRunningLine = Object.values(state.trains).some((t) => Boolean(t.lineId));
       if (hasRunningLine && state.speedMultiplier < 2) {
         pushUniqueShortcut(shortcuts, {
@@ -227,7 +202,7 @@ export function getTownTierUnblockAdvice(
       pushUniqueShortcut(shortcuts, {
         id: 'open_lines_town',
         label: 'Open Freight Lines (L)',
-        hint: 'Deliver Coal, Iron, Timber, or Ingots to a Town stop to earn growth & cash.',
+        hint: 'Deliver Coal, Ore, Wood, or Passengers to Towns for growth & Coin.',
         kind: 'open_lines',
       });
     }
@@ -263,141 +238,11 @@ export function getCostUnblockAdvice(state: GameState, cost: ResourceCost): Unbl
     });
   }
 
-  const addIngotsShortcut = () => {
-    const smelter = Object.values(state.buildings).find((b) => b.type === 'smelter');
-    if (smelter) {
-      const canSmelt = smelter.storage.iron >= 2 && smelter.storage.coal >= 1;
-      pushUniqueShortcut(shortcuts, {
-        id: `inspect_smelter_${smelter.id}`,
-        label: `Inspect ${smelter.name}`,
-        hint: canSmelt
-          ? smelter.level < 3
-            ? 'Smelting Steel Ingots — upgrade Lv +75% speed or speed up sim.'
-            : 'Actively smelting Steel Ingots — connect or wait a few seconds.'
-          : 'Needs Iron Ore & Coal at an adjacent town/station/mine to smelt Ingots.',
-        kind: 'focus_hex',
-        hexKey: smelter.hexKey,
-      });
-      if (canSmelt && state.speedMultiplier < 2) {
-        pushUniqueShortcut(shortcuts, {
-          id: 'speed_2x_smelt',
-          label: 'Speed Up Smelting (2x)',
-          hint: 'Ingot Smelter is running — speed up production.',
-          kind: 'speed_boost',
-        });
-      }
-    } else {
-      const plot = findBestWorkshopPlot(state);
-      pushUniqueShortcut(shortcuts, {
-        id: 'build_smelter_plot',
-        label: 'Build Ingot Smelter ($160 · 10Fe · 8T)',
-        hint: 'Smelts 2 Iron + 1 Coal into Steel Ingots.',
-        kind: 'build_at_plot',
-        hexKey: plot ?? state.buildings[state.railworksId]?.hexKey ?? '0,0',
-        buildingType: 'smelter',
-      });
-    }
-  };
-
-  const addPlatesShortcut = () => {
-    if (maxTownLv < 2) {
-      const tv = getTownTierUnblockAdvice(state, 2, 'Steel Rolling Mill');
-      if (tv) for (const s of tv.shortcuts) pushUniqueShortcut(shortcuts, s);
-      return;
-    }
-    const mill = Object.values(state.buildings).find((b) => b.type === 'rolling_mill');
-    if (mill) {
-      const hasStock = mill.storage.ingots >= 2 && mill.storage.coal >= 1;
-      pushUniqueShortcut(shortcuts, {
-        id: `inspect_mill_${mill.id}`,
-        label: `Inspect ${mill.name}`,
-        hint: hasStock
-          ? mill.level < 3
-            ? 'Rolling Steel Plates — upgrade Lv for +75% output speed.'
-            : 'Rolling Steel Plates — check storage or speed up sim.'
-          : 'Needs Steel Ingots + Coal to roll Steel Plates.',
-        kind: 'focus_hex',
-        hexKey: mill.hexKey,
-      });
-      if (!hasStock && stock.ingots < 4) addIngotsShortcut();
-      else if (hasStock && state.speedMultiplier < 2) {
-        pushUniqueShortcut(shortcuts, {
-          id: 'speed_2x_mill',
-          label: 'Speed Up Rolling (2x)',
-          hint: 'Rolling Mill is producing Steel Plates.',
-          kind: 'speed_boost',
-        });
-      }
-    } else {
-      const plot = findBestWorkshopPlot(state);
-      pushUniqueShortcut(shortcuts, {
-        id: 'build_rolling_mill_plot',
-        label: 'Build Steel Rolling Mill',
-        hint: 'Rolls 2 Steel Ingots + 1 Coal into Steel Plates.',
-        kind: 'build_at_plot',
-        hexKey: plot ?? state.buildings[state.railworksId]?.hexKey ?? '0,0',
-        buildingType: 'rolling_mill',
-      });
-      if (stock.ingots < (BUILDING_SPECS.rolling_mill.cost.ingots ?? 4)) {
-        addIngotsShortcut();
-      }
-    }
-  };
-
-  const addPartsShortcut = () => {
-    if (maxTownLv < 2) {
-      const tv = getTownTierUnblockAdvice(state, 2, 'Machine Works');
-      if (tv) for (const s of tv.shortcuts) pushUniqueShortcut(shortcuts, s);
-      return;
-    }
-    const works = Object.values(state.buildings).find((b) => b.type === 'machine_works');
-    if (works) {
-      const hasStock = works.storage.plates >= 2 && works.storage.ingots >= 1;
-      pushUniqueShortcut(shortcuts, {
-        id: `inspect_works_${works.id}`,
-        label: `Inspect ${works.name}`,
-        hint: hasStock
-          ? works.level < 3
-            ? 'Machining Parts — upgrade Lv for +75% output speed.'
-            : 'Machining Parts — speed up sim to fill storage.'
-          : 'Needs Steel Plates + Steel Ingots to machine Parts.',
-        kind: 'focus_hex',
-        hexKey: works.hexKey,
-      });
-      if (!hasStock && stock.plates < 4) addPlatesShortcut();
-      else if (hasStock && state.speedMultiplier < 2) {
-        pushUniqueShortcut(shortcuts, {
-          id: 'speed_2x_works',
-          label: 'Speed Up Machining (2x)',
-          hint: 'Machine Works is producing Machined Parts.',
-          kind: 'speed_boost',
-        });
-      }
-    } else {
-      const plot = findBestWorkshopPlot(state);
-      pushUniqueShortcut(shortcuts, {
-        id: 'build_machine_works_plot',
-        label: 'Build Machine Works',
-        hint: 'Machines 2 Steel Plates + 1 Ingot into Machined Parts.',
-        kind: 'build_at_plot',
-        hexKey: plot ?? state.buildings[state.railworksId]?.hexKey ?? '0,0',
-        buildingType: 'machine_works',
-      });
-      if (stock.plates < (BUILDING_SPECS.machine_works.cost.plates ?? 4)) {
-        addPlatesShortcut();
-      }
-    }
-  };
-
-  if ((cost.parts ?? 0) > stock.parts) addPartsShortcut();
-  if ((cost.plates ?? 0) > stock.plates) addPlatesShortcut();
-  if ((cost.ingots ?? 0) > stock.ingots) addIngotsShortcut();
-
-  if (cost.iron > stock.iron || cost.timber > stock.timber) {
+  if (cost.iron > stock.iron || cost.timber > stock.timber || (cost.coal ?? 0) > stock.coal) {
     if (state.cash >= EMERGENCY_SUPPLY_COST) {
       pushUniqueShortcut(shortcuts, {
         id: 'order_supply',
-        label: `Order Supply Wagon ($${EMERGENCY_SUPPLY_COST} → +10 Fe, +10 T)`,
+        label: `Order Supply Wagon ($${EMERGENCY_SUPPLY_COST} → +10 Ore, +10 Wood)`,
         hint: 'Immediate delivery to Central Railworks.',
         kind: 'order_supply',
       });
@@ -411,7 +256,7 @@ export function getCostUnblockAdvice(state: GameState, cost: ResourceCost): Unbl
           label: existingIron ? 'Inspect Iron Mine & Connect Line' : 'Go to Iron Ore Deposit',
           hint: existingIron
             ? 'Ensure a connected Train Station sits beside Iron Mine on a Freight Line.'
-            : 'Build an Iron Mine & Station to supply ore to Millbrook.',
+            : 'Build an Iron Mine & Station to supply Ore to Millbrook.',
           kind: 'focus_hex',
           hexKey: ironHex,
         });
@@ -423,19 +268,34 @@ export function getCostUnblockAdvice(state: GameState, cost: ResourceCost): Unbl
       if (forestHex) {
         pushUniqueShortcut(shortcuts, {
           id: `goto_forest_${forestHex}`,
-          label: existingForest ? 'Inspect Lumber Camp & Connect Line' : 'Go to Forest Timber Deposit',
+          label: existingForest ? 'Inspect Lumber Camp & Connect Line' : 'Go to Forest Wood Deposit',
           hint: existingForest
             ? 'Ensure a connected Train Station sits beside Lumber Camp on a Freight Line (or wait a few seconds for local village woodlot trickle).'
-            : 'Build a Lumber Camp & Station to harvest Timber.',
+            : 'Build a Lumber Camp & Station to harvest Wood.',
           kind: 'focus_hex',
           hexKey: forestHex,
+        });
+      }
+    }
+    if ((cost.coal ?? 0) > stock.coal) {
+      const existingCoal = Object.values(state.buildings).find((b) => b.type === 'coal_mine');
+      const coalHex = existingCoal?.hexKey ?? findNearestUnbuiltResource(state, 'coal');
+      if (coalHex) {
+        pushUniqueShortcut(shortcuts, {
+          id: `goto_coal_${coalHex}`,
+          label: existingCoal ? 'Inspect Coal Mine & Connect Line' : 'Go to Coal Deposit',
+          hint: existingCoal
+            ? 'Ensure a connected Train Station sits beside Coal Mine on a Freight Line.'
+            : 'Build a Coal Mine & Station to harvest Coal.',
+          kind: 'focus_hex',
+          hexKey: coalHex,
         });
       }
     }
   }
 
   if (isBankMarketUnlocked(state)) {
-    const missingMarketGoods = (['iron', 'timber', 'ingots', 'plates', 'parts'] as const).some((c) => {
+    const missingMarketGoods = (['iron', 'timber', 'coal'] as const).some((c) => {
       const need = c === 'iron' || c === 'timber' ? cost[c] : (cost[c] ?? 0);
       if (need <= stock[c]) return false;
       const entry = MARKET_CATALOG.find((m) => m.cargo === c);
@@ -632,20 +492,9 @@ export function getTrainBuildAdvice(
       shortcuts.push({
         id: `lines_tier_history_${locoType}`,
         label: 'Open Freight Lines (L)',
-        hint: `Complete Era goals (${eraSnap.checks.filter((c) => !c.met).map((c) => c.label).join(', ') || 'check Top Bar'}) or grow Millbrook to Lv 2.`,
+        hint: `Complete Era goals: ${eraSnap.checks.filter((c) => !c.met).map((c) => c.label).join(', ') || 'check Top Bar Era Roadmap'}.`,
         kind: 'open_lines',
       });
-      if (locoType === 'rocket_1829' && !Object.values(state.buildings).some((b) => b.type === 'smelter')) {
-        const plot = findBestWorkshopPlot(state);
-        shortcuts.push({
-          id: 'build_smelter_rocket',
-          label: 'Build Ingot Smelter ($160 · 10Fe · 8T)',
-          hint: 'Required for the 1829 Rainhill era & smelting Ingots.',
-          kind: 'build_at_plot',
-          hexKey: plot ?? state.buildings[state.railworksId]?.hexKey ?? '0,0',
-          buildingType: 'smelter',
-        });
-      }
       return {
         reason: histUnlock.reason ?? 'Complete era goals to unlock',
         shortcuts,

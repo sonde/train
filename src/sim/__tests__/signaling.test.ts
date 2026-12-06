@@ -44,7 +44,7 @@ describe('signaling', () => {
 
     const lineId = Object.keys(state.lines)[0];
     const t1 = Object.values(state.trains)[0];
-    const t2 = buildTrainAtDepot(state, rw.id, 'tank_040', ['hopper'], lineId, 'Train 2').train!;
+    const t2 = buildTrainAtDepot(state, rw.id, 'penydarren_1804', ['hopper'], lineId, 'Train 2').train!;
 
     // 1. Junction exclusivity: t1 occupies (2,0), t2 cannot enter (2,0)
     t1.lastHexKey = '2,0';
@@ -104,7 +104,7 @@ describe('signaling', () => {
     rw.storage.timber = 200;
 
     const lineId = Object.keys(state.lines)[0];
-    const t2Res = buildTrainAtDepot(state, rw.id, 'tank_040', ['hopper', 'hopper'], lineId, 'No. 2 Follower');
+    const t2Res = buildTrainAtDepot(state, rw.id, 'penydarren_1804', ['hopper', 'hopper'], lineId, 'No. 2 Follower');
     expect(t2Res.ok).toBe(true);
     const t1 = Object.values(state.trains)[0];
     const t2 = t2Res.train!;

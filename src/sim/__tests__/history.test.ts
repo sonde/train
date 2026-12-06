@@ -78,31 +78,37 @@ describe('Progress Calendar, Grand Unveiling & Offline Catch-Up', () => {
     const unveilRes = performEraUnveiling(state);
     expect(unveilRes.ok).toBe(true);
     expect(state.currentEraIndex).toBe(1);
-    expect(getGameDate(state).formatted).toBe('27 Sep 1825');
+    expect(getGameDate(state).year).toBeGreaterThanOrEqual(1825);
     expect(isLocoUnlockedByHistory(state, 'locomotion_1825', 1).ok).toBe(true);
+    expect(isLocoUnlockedByHistory(state, 'rocket_1829', 1).ok).toBe(false);
+    // Unveiling grants Coin, Ore, Wood, and Coal
+    expect(mill.storage.coal).toBeGreaterThan(60);
   });
 
   it('allows Pen-y-darren day one at low material cost and gives Locomotion/Rocket tenders', () => {
     const state = createNewGame(4207);
-    expect(LOCO_SPECS.penydarren_1804.cost.plates!).toBeLessThan(LOCO_SPECS.tank_040.cost.plates!);
+    expect(LOCO_SPECS.penydarren_1804.cost.iron).toBeLessThan(LOCO_SPECS.tank_040.cost.iron);
+    expect(LOCO_SPECS.penydarren_1804.cost.coal ?? 0).toBeGreaterThan(0);
 
     const mill = state.buildings[state.railworksId]!;
-    mill.storage.plates = 80;
-    mill.storage.parts = 80;
-    mill.storage.ingots = 80;
-    mill.storage.iron = 80;
-    mill.storage.timber = 80;
-    state.cash = 2000;
-    state.currentEraIndex = 2; // Unveiled through 1829
+    mill.storage.iron = 120;
+    mill.storage.timber = 120;
+    mill.storage.coal = 120;
+    state.cash = 2500;
+    state.currentEraIndex = 2; // Unveiled through 1829 Rocket (Era 2)
 
     const st = buildFirstStationBeside(state, mill.hexKey).building!;
     const tPen = buildTrainAtDepot(state, st.id, 'penydarren_1804', ['hopper'], null).train!;
     const tLoc = buildTrainAtDepot(state, st.id, 'locomotion_1825', ['hopper'], null).train!;
-    const tRoc = buildTrainAtDepot(state, st.id, 'rocket_1829', ['hopper'], null).train!;
+    const tRoc = buildTrainAtDepot(state, st.id, 'rocket_1829', ['coach'], null).train!;
 
     expect(getTrainCarTransforms(state, tPen).some((c) => c.kind === 'tender')).toBe(false);
     expect(getTrainCarTransforms(state, tLoc).some((c) => c.kind === 'tender')).toBe(true);
     expect(getTrainCarTransforms(state, tRoc).some((c) => c.kind === 'tender')).toBe(true);
+    // Tank 0-4-0 stays locked until Era 3 (1845)
+    expect(isLocoUnlockedByHistory(state, 'tank_040', 3).ok).toBe(false);
+    state.currentEraIndex = 6;
+    expect(isLocoUnlockedByHistory(state, 'pacific_462', 4).ok).toBe(true);
   });
 
   it('simulates offline catch-up capped at 8 hours and flags full storage without penalty', () => {

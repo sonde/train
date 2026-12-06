@@ -516,6 +516,37 @@ input[type='text'] {
   color: var(--accent-gold);
 }
 
+.era-pill {
+  padding: 5px 11px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  border-color: var(--border-brass);
+  cursor: pointer;
+  max-width: 430px;
+}
+
+.era-pill-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 118px;
+}
+
+.era-pill-date {
+  font-family: 'Playfair Display', Georgia, serif;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--accent-gold);
+  line-height: 1.15;
+}
+
+.era-pill-next {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .rollout-banner {
   position: absolute;
   bottom: 84px;

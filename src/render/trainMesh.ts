@@ -861,6 +861,40 @@ export class TrainRenderer {
       );
       cargoMesh.position.set(0, 0.125, 0);
       g.add(cargoMesh);
+    } else if (wagon.type === 'coach') {
+      // Victorian mahogany & cream passenger coach with clerestory roof
+      const bodyMat = new THREE.MeshStandardMaterial({ color: '#7d2522', roughness: 0.55 });
+      const body = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.125, 0.34), bodyMat);
+      body.position.set(0, 0.128, 0);
+      body.castShadow = true;
+      g.add(body);
+
+      const creamMat = new THREE.MeshStandardMaterial({ color: '#efe2c4', roughness: 0.65 });
+      const windowBand = new THREE.Mesh(new THREE.BoxGeometry(0.164, 0.052, 0.31), creamMat);
+      windowBand.position.set(0, 0.145, 0);
+      g.add(windowBand);
+
+      const roof = new THREE.Mesh(
+        new THREE.BoxGeometry(0.172, 0.02, 0.36),
+        new THREE.MeshStandardMaterial({ color: '#3b3f46', roughness: 0.72 })
+      );
+      roof.position.set(0, 0.198, 0);
+      roof.castShadow = true;
+      g.add(roof);
+
+      const clerestory = new THREE.Mesh(
+        new THREE.BoxGeometry(0.09, 0.018, 0.26),
+        new THREE.MeshStandardMaterial({ color: '#4f545c', roughness: 0.68 })
+      );
+      clerestory.position.set(0, 0.215, 0);
+      g.add(clerestory);
+
+      cargoMesh = new THREE.Mesh(
+        new THREE.BoxGeometry(0.168, 0.036, 0.28),
+        new THREE.MeshStandardMaterial({ color: '#ffd97d', emissive: '#e09b2d', emissiveIntensity: 0.65, roughness: 0.35 })
+      );
+      cargoMesh.position.set(0, 0.146, 0);
+      g.add(cargoMesh);
     } else {
       // Water tanker
       const tankMat = new THREE.MeshStandardMaterial({ color: '#798691', metalness: 0.45, roughness: 0.4 });
@@ -1252,6 +1286,8 @@ export class TrainRenderer {
             }
           } else if (wagon?.type === 'tanker') {
             carVis.cargoMesh.scale.set(1, Math.max(0.2, fill), 1);
+          } else if (wagon?.type === 'coach') {
+            carVis.cargoMesh.scale.set(1, 1, Math.max(0.25, fill));
           }
         }
 

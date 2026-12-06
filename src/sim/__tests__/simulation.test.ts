@@ -86,7 +86,7 @@ describe('simulation', () => {
       { buildingId: rw.id, hexKey: rw.hexKey, action: 'load', cargoFilter: 'water', waitMode: 'brief' },
       { buildingId: tower.id, hexKey: tower.hexKey, action: 'unload', cargoFilter: 'water', waitMode: 'brief' }
     );
-    const spawned = buildTrainAtDepot(state, rw.id, 'tank_040', ['tanker'], wLine.id, 'Water Carrier');
+    const spawned = buildTrainAtDepot(state, rw.id, 'penydarren_1804', ['tanker'], wLine.id, 'Water Carrier');
     expect(spawned.ok).toBe(true);
 
     for (let i = 0; i < 180; i++) {
@@ -106,7 +106,7 @@ describe('simulation', () => {
 
     // Starter train is at 1,0 moving east along corridor 1,0 -> 2,0 -> 3,0
     const lineId = Object.keys(state.lines)[0];
-    const train2Res = buildTrainAtDepot(state, rw.id, 'tank_040', ['hopper'], lineId, 'Train 2');
+    const train2Res = buildTrainAtDepot(state, rw.id, 'penydarren_1804', ['hopper'], lineId, 'Train 2');
     expect(train2Res.ok).toBe(true);
     const train2 = train2Res.train!;
     // Place train2 at 4,0 heading west into 3,0 (opposite direction to train1 at 1,0)
@@ -155,7 +155,7 @@ describe('simulation', () => {
     );
     expect(diagnoseLineConnectivity(state, line).ok).toBe(false);
 
-    const trainRes = buildTrainAtDepot(state, rw.id, 'tank_040', ['hopper'], line.id, 'West Runner');
+    const trainRes = buildTrainAtDepot(state, rw.id, 'penydarren_1804', ['hopper'], line.id, 'West Runner');
     expect(trainRes.ok).toBe(true);
     const train = trainRes.train!;
 
@@ -211,7 +211,7 @@ describe('simulation', () => {
       { buildingId: rw.id, hexKey: rw.hexKey, action: 'load', cargoFilter: 'coal', waitMode: 'brief' },
       { buildingId: townStop.id, hexKey: townStop.hexKey, action: 'unload', cargoFilter: 'coal', waitMode: 'brief' }
     );
-    const tTown = buildTrainAtDepot(state, rw.id, 'tank_040', ['hopper', 'hopper', 'hopper'], townLine.id)!.train!;
+    const tTown = buildTrainAtDepot(state, rw.id, 'penydarren_1804', ['hopper', 'hopper', 'hopper'], townLine.id)!.train!;
     rw.storage.coal = 120;
     const cashBefore = state.cash;
 
@@ -236,8 +236,10 @@ describe('simulation', () => {
     state.cash = 5000;
     rw.storage.iron = 250;
     rw.storage.timber = 250;
+    rw.storage.coal = 250;
     state.unlocked.steelRails = true;
     state.unlocked.freight280 = true;
+    state.currentEraIndex = 6; // Unlock Tank 0-4-0, 4-4-0, 2-8-0, and 4-6-2 for multi-era benchmark
 
     // Test pause (0x) and 2x speed
     const t0 = state.time;
@@ -352,13 +354,13 @@ describe('simulation', () => {
     expect(evaluateGuide(state).chapters[0].steps[0].done).toBe(true);
     expect(claimCompletedStepRewards(state).some((r) => r.stepId === 'ch1_millbrook_stop')).toBe(true);
 
-    // 2. Buy first Train (Hopper + Flatbed) at Millbrook Station; cannot afford a second train immediately
-    const firstTrainRes = buildTrainAtDepot(state, millStop.id, 'tank_040', ['hopper', 'flatbed'], null, 'Pioneer Mix');
+    // 2. Buy first Train (Pen-y-darren + Hopper + Flatbed) at Millbrook Station; Era 2 Rocket & Coaches stay locked until unveiled
+    const firstTrainRes = buildTrainAtDepot(state, millStop.id, 'penydarren_1804', ['hopper', 'flatbed'], null, 'Pioneer Mix');
     expect(firstTrainRes.ok).toBe(true);
     expect(evaluateGuide(state).chapters[0].steps[1].done).toBe(true);
     claimCompletedStepRewards(state);
-    const secondTrainEarly = buildTrainAtDepot(state, millStop.id, 'tank_040', ['hopper', 'flatbed'], null, 'Too Soon');
-    expect(secondTrainEarly.ok).toBe(false);
+    const futureEraEarly = buildTrainAtDepot(state, millStop.id, 'rocket_1829', ['coach'], null, 'Too Soon');
+    expect(futureEraEarly.ok).toBe(false);
 
     // 3. Connect tracks passing alongside Iron Rail Storage (-1,-2) and Railway Sleepers Yard (1,0)
     expect(commitTrackPlan(state, planTrackPath(state, '0,-1', '-1,-1')).ok).toBe(true);
@@ -408,31 +410,46 @@ describe('simulation', () => {
     expect(state.stats.deliveredToTowns.coal + state.stats.deliveredToRailworks.coal).toBeGreaterThan(0);
     expect(state.cash).toBeGreaterThan(cashBeforeFirstHaul);
 
-    // 6. Test Flatbed Smelter Ingot haulage to Millbrook Station (cash + town + hub storage refill)
+    // 6. Test Town-to-Town Passenger Coach Express with Speed Bonus (1829 Rocket vs slow baseline)
     state.cash = 2000;
     millbrook.storage.iron = 200;
     millbrook.storage.timber = 200;
+    millbrook.storage.coal = 200;
+    millbrook.storage.passengers = 20;
+    state.currentEraIndex = 2;
     state.tiles['-1,0'].elevation = 1;
     state.tiles['-1,0'].buildingId = null;
     state.tiles['-1,0'].rails = [];
-    const smelter = placeBuilding(state, 'smelter', '-1,0').building!;
-    smelter.storage.ingots = 40;
-    const smStop = placeBuilding(state, 'train_stop', '-1,-1').building!;
-    const ingotLine = createTrainLine(state, 'Ingots to Millbrook');
-    ingotLine.stops.push(
-      { buildingId: smStop.id, hexKey: smStop.hexKey, action: 'load', cargoFilter: 'ingots', waitMode: 'brief' },
-      { buildingId: millStop.id, hexKey: millStop.hexKey, action: 'unload', cargoFilter: 'ingots', waitMode: 'brief' }
+    state.tiles['-2,0'].elevation = 1;
+    state.tiles['-2,0'].buildingId = null;
+    state.tiles['-2,0'].rails = [];
+    const westTownId = `bld_${state.nextId++}`;
+    state.buildings[westTownId] = {
+      id: westTownId,
+      type: 'town',
+      hexKey: '-2,0',
+      name: 'Westbrook',
+      level: 1,
+      storage: { coal: 0, iron: 0, timber: 0, water: 0, ingots: 0, plates: 0, parts: 0, passengers: 20 },
+      capacity: 150,
+      totalDelivered: 0,
+    };
+    state.tiles['-2,0'].buildingId = westTownId;
+    expect(commitTrackPlan(state, planTrackPath(state, '-1,-1', '-1,0')).ok).toBe(true);
+    const westStop = placeBuilding(state, 'train_stop', '-1,0').building!;
+    const exprLine = createTrainLine(state, 'Passenger Express');
+    exprLine.stops.push(
+      { buildingId: millStop.id, hexKey: millStop.hexKey, action: 'both', cargoFilter: 'any', waitMode: 'brief' },
+      { buildingId: westStop.id, hexKey: westStop.hexKey, action: 'both', cargoFilter: 'any', waitMode: 'brief' }
     );
-    firstTrainRes.train!.lineId = ingotLine.id;
-    firstTrainRes.train!.path = [];
-    firstTrainRes.train!.currentStopIndex = 0;
-
-    const cashBeforeHaul = state.cash;
-    for (let i = 0; i < 240; i++) {
+    const expressTrain = buildTrainAtDepot(state, millStop.id, 'rocket_1829', ['coach'], exprLine.id, 'Rocket Express').train!;
+    const cashBeforeExpress = state.cash;
+    for (let i = 0; i < 200; i++) {
       runner.step(state, 0.1);
     }
-    expect(state.stats.deliveredToTowns.ingots).toBeGreaterThan(0);
-    expect(state.cash).toBeGreaterThan(cashBeforeHaul);
+    expect(state.stats.deliveredToTowns.passengers).toBeGreaterThan(0);
+    expect(state.cash).toBeGreaterThan(cashBeforeExpress);
+    expect(expressTrain.id).toBeTruthy();
 
     // Legacy v1 save migration backfills ingots, plates, parts, pendingVillages, guideCompletedChapters, guideCompletedSteps
     const legacyRaw = JSON.parse(serializeGame(state)) as Record<string, unknown>;
@@ -469,7 +486,7 @@ describe('simulation', () => {
     const millStop = firstSt.building!;
     claimCompletedStepRewards(state);
 
-    const tr = buildTrainAtDepot(state, millStop.id, 'tank_040', ['hopper', 'flatbed'], null, 'Starter');
+    const tr = buildTrainAtDepot(state, millStop.id, 'penydarren_1804', ['hopper', 'flatbed'], null, 'Starter');
     expect(tr.ok).toBe(true);
     claimCompletedStepRewards(state);
 

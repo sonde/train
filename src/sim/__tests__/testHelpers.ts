@@ -47,7 +47,7 @@ export function createStarterNetworkState(seed = 4207): GameState {
     hexKey: '4,-1',
     name: 'Eastseam Coal Mine',
     level: 1,
-    storage: { coal: 36, iron: 0, timber: 0, water: 0, ingots: 0, plates: 0, parts: 0 },
+    storage: { coal: 36, iron: 0, timber: 0, water: 0, ingots: 0, plates: 0, parts: 0, passengers: 0 },
     capacity: 80,
     totalDelivered: 0,
   };
@@ -62,7 +62,7 @@ export function createStarterNetworkState(seed = 4207): GameState {
     name: 'Eastseam Halt',
     level: 1,
     trackAxis: 0,
-    storage: { coal: 16, iron: 0, timber: 0, water: 0, ingots: 0, plates: 0, parts: 0 },
+    storage: { coal: 16, iron: 0, timber: 0, water: 0, ingots: 0, plates: 0, parts: 0, passengers: 0 },
     capacity: 90,
     totalDelivered: 0,
   };

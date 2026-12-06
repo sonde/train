@@ -410,7 +410,15 @@ export class BuildingRenderer {
         const wx = -0.25 + idx * 0.17;
         const wz = 0.21;
         const wColor =
-          wt === 'hopper' ? '#494e54' : wt === 'flatbed' ? '#8c5e35' : wt === 'boxcar' ? '#8b3e2f' : '#2d7ea8';
+          wt === 'hopper'
+            ? '#494e54'
+            : wt === 'flatbed'
+              ? '#8c5e35'
+              : wt === 'boxcar'
+                ? '#8b3e2f'
+                : wt === 'coach'
+                  ? '#7d2522'
+                  : '#2d7ea8';
         const wMat = new THREE.MeshStandardMaterial({ color: wColor, roughness: 0.72 });
         const wHeight = wt === 'flatbed' ? 0.035 : 0.068;
         const wMesh = new THREE.Mesh(new THREE.BoxGeometry(0.13, wHeight, 0.075), wMat);
