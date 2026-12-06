@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { elevationToY, hexNeighbors, hexToWorld, isStraightRailPair } from '../sim/hex';
+import { elevationToY, hexNeighbors, hexToWorld, isStraightRailPair, worldToHex } from '../sim/hex';
 import { getTrainCarTransforms } from '../sim/trains';
 import { Building, GameState } from '../sim/types';
 
@@ -87,7 +87,7 @@ interface PedestrianAgent {
 const COAT_COLORS = ['#2e3440', '#4a3228', '#2f4538', '#5e2c2c', '#3c4a5c', '#5b4632'];
 const SKIRT_OR_SHAWL_COLORS = ['#7c463d', '#495e57', '#6c5a46', '#3d4c63', '#8c6e4b'];
 
-function getStationRotY(state: GameState, bld: Building): number {
+function getBuildingRotY(state: GameState, bld: Building): number {
   const tile = state.tiles[bld.hexKey];
   let rotY = bld.trackAxis !== undefined ? -(bld.trackAxis * Math.PI) / 3 : 0;
   if (tile && tile.rails.length > 0 && !isStraightRailPair(tile.rails[0].portA, tile.rails[0].portB)) {
@@ -99,6 +99,83 @@ function getStationRotY(state: GameState, bld: Building): number {
     rotY = -Math.atan2(vz, vx);
   }
   return rotY;
+}
+
+/**
+ * Samples the exact walkable Y height (terrain + any raised building plaza, masonry plinth,
+ * or station platform) at world coordinate (wx, wz) so pedestrians never sink into raised geometry.
+ */
+export function samplePedestrianSurfaceY(state: GameState, wx: number, wz: number): number {
+  const centerHex = worldToHex(wx, wz);
+  const centerTile = state.tiles[centerHex.key];
+  let bestY = centerTile ? elevationToY(centerTile.elevation) : 0.45;
+
+  const checkKeys = [centerHex.key, ...hexNeighbors(centerHex.q, centerHex.r).map((n) => n.key)];
+  for (const key of checkKeys) {
+    const tile = state.tiles[key];
+    if (!tile || !tile.buildingId) continue;
+    const bld = state.buildings[tile.buildingId];
+    if (!bld) continue;
+
+    const tileY = elevationToY(tile.elevation);
+    const c = hexToWorld(tile.q, tile.r);
+    const dx = wx - c.x;
+    const dz = wz - c.z;
+    const rotY = getBuildingRotY(state, bld);
+    const cosR = Math.cos(rotY);
+    const sinR = Math.sin(rotY);
+    const lx = dx * cosR - dz * sinR;
+    const lz = dx * sinR + dz * cosR;
+
+    let candidateY = bestY;
+    switch (bld.type) {
+      case 'train_stop':
+        if (Math.abs(lx) <= 0.38 && lz >= 0.24 && lz <= 0.49) {
+          candidateY = tileY + 0.066;
+        } else if (Math.abs(lx) <= 0.41 && lz >= 0.22 && lz <= 0.51) {
+          candidateY = tileY + 0.032;
+        }
+        break;
+      case 'town':
+        if (Math.hypot(lx, lz) <= 0.54) {
+          candidateY = tileY + 0.032;
+        }
+        break;
+      case 'storage_yard':
+        if (Math.abs(lx) <= 0.36 && Math.abs(lz) <= 0.33) {
+          candidateY = tileY + 0.052;
+        }
+        break;
+      case 'smelter':
+        if (Math.abs(lx) <= 0.37 && Math.abs(lz) <= 0.33) {
+          candidateY = tileY + 0.082;
+        }
+        break;
+      case 'rolling_mill':
+        if (Math.abs(lx) <= 0.39 && Math.abs(lz) <= 0.35) {
+          candidateY = tileY + 0.072;
+        }
+        break;
+      case 'machine_works':
+        if (Math.abs(lx) <= 0.40 && Math.abs(lz) <= 0.36) {
+          candidateY = tileY + 0.072;
+        }
+        break;
+      case 'coal_mine':
+      case 'iron_mine':
+        if (Math.abs(lx) <= 0.32 && Math.abs(lz) <= 0.30) {
+          candidateY = tileY + 0.122;
+        }
+        break;
+      default:
+        break;
+    }
+    if (candidateY > bestY) {
+      bestY = candidateY;
+    }
+  }
+
+  return bestY;
 }
 
 function seededRand(seed: number): () => number {
@@ -208,15 +285,18 @@ export class PeopleRenderer {
               z: pick.z + (rng() - 0.5) * 0.2,
             });
           }
+          const sx = start.x;
+          const sz = start.z;
+          const sy = samplePedestrianSurfaceY(state, sx, sz);
           const mesh = this.buildPersonMesh('citizen', rng);
-          mesh.position.set(start.x, start.y, start.z);
+          mesh.position.set(sx, sy, sz);
           this.group.add(mesh);
           this.agents.push({
             id: `${bld.id}_cit_${i}`,
             mesh,
-            x: start.x,
-            y: start.y,
-            z: start.z,
+            x: sx,
+            y: sy,
+            z: sz,
             waypoints: wps,
             wpIdx: 0,
             pauseTimer: rng() * 1.5,
@@ -225,20 +305,24 @@ export class PeopleRenderer {
           });
         }
       } else if (bld.type === 'train_stop') {
-        // Passengers & porter strolling strictly along the wooden platform (localZ = 0.38..0.44)
-        const rotY = getStationRotY(state, bld);
+        // Passengers & porter strolling cleanly along the wooden promenade in front of the ticket kiosk
+        const rotY = getBuildingRotY(state, bld);
         const cosR = Math.cos(rotY);
         const sinR = Math.sin(rotY);
-        const toWorld = (lx: number, lz: number) => ({
-          x: w.x + lx * cosR + lz * sinR,
-          y: baseY + 0.065,
-          z: w.z - lx * sinR + lz * cosR,
-        });
+        const toWorld = (lx: number, lz: number) => {
+          const wx = w.x + lx * cosR + lz * sinR;
+          const wz = w.z - lx * sinR + lz * cosR;
+          return {
+            x: wx,
+            y: samplePedestrianSurfaceY(state, wx, wz),
+            z: wz,
+          };
+        };
 
         for (let i = 0; i < 2; i++) {
-          const lz = 0.385 + (i % 2) * 0.045;
-          const pA = toWorld(-0.24 + rng() * 0.1, lz);
-          const pB = toWorld(0.24 - rng() * 0.1, lz);
+          const lz = 0.285 + (i % 2) * 0.04;
+          const pA = toWorld(-0.26 + rng() * 0.1, lz);
+          const pB = toWorld(0.26 - rng() * 0.1, lz);
           const mesh = this.buildPersonMesh(i === 0 ? 'passenger' : 'worker', rng);
           mesh.position.set(pA.x, pA.y, pA.z);
           this.group.add(mesh);
@@ -267,9 +351,13 @@ export class PeopleRenderer {
         for (let i = 0; i < 2; i++) {
           const ang1 = rng() * Math.PI * 2;
           const ang2 = ang1 + 1.4 + rng();
-          const r = 0.34 + rng() * 0.14;
-          const pA = { x: w.x + Math.cos(ang1) * r, y: baseY, z: w.z + Math.sin(ang1) * r };
-          const pB = { x: w.x + Math.cos(ang2) * r, y: baseY, z: w.z + Math.sin(ang2) * r };
+          const r = 0.42 + rng() * 0.14;
+          const xA = w.x + Math.cos(ang1) * r;
+          const zA = w.z + Math.sin(ang1) * r;
+          const xB = w.x + Math.cos(ang2) * r;
+          const zB = w.z + Math.sin(ang2) * r;
+          const pA = { x: xA, y: samplePedestrianSurfaceY(state, xA, zA), z: zA };
+          const pB = { x: xB, y: samplePedestrianSurfaceY(state, xB, zB), z: zB };
           const mesh = this.buildPersonMesh('worker', rng);
           mesh.position.set(pA.x, pA.y, pA.z);
           this.group.add(mesh);
@@ -337,7 +425,6 @@ export class PeopleRenderer {
           const safe = avoidTrainsForPedestrian(nx, nz, safetyCars, 0.52);
           ag.x = safe.x;
           ag.z = safe.z;
-          ag.y = target.y;
           if (!safe.yielded) {
             moving = true;
             ag.mesh.rotation.y = Math.atan2(dx, dz);
@@ -351,6 +438,10 @@ export class PeopleRenderer {
       const guard = avoidTrainsForPedestrian(ag.x, ag.z, safetyCars, 0.52);
       ag.x = guard.x;
       ag.z = guard.z;
+
+      // Track the true surface height under current world (x, z) so pedestrians step smoothly up onto platforms & pads
+      const surfY = samplePedestrianSurfaceY(state, ag.x, ag.z);
+      ag.y += (surfY - ag.y) * Math.min(1, stepDt * 16);
 
       const bob = moving ? Math.abs(Math.sin(timeSec * 8 + ag.phase)) * 0.014 : 0;
       ag.mesh.position.set(ag.x, ag.y + bob, ag.z);

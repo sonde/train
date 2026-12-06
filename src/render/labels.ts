@@ -84,7 +84,12 @@ export class LabelOverlay {
     camera: THREE.Camera,
     morphT: number,
     dt: number,
-    options?: { highlightStops?: boolean; pickingStop?: boolean; hideAll?: boolean }
+    options?: {
+      highlightStops?: boolean;
+      pickingStop?: boolean;
+      hideAll?: boolean;
+      conductorTarget?: { hexKey?: string; trainId?: string; label: string; mood: string } | null;
+    }
   ): void {
     const highlightStops = Boolean(options?.highlightStops);
     const pickingStop = Boolean(options?.pickingStop);
@@ -201,6 +206,46 @@ export class LabelOverlay {
             ? `⏸ ${train.name}: Waiting / Full`
             : `🚂 ${train.name}`;
         this.upsertBadge(`trn:${train.id}`, className, text, pos.x, pos.y, () => this.onClickTrain?.(train.id), seenBadges);
+      }
+
+      // 3b. Chief Conductor Pointing Beacon
+      const ct = options?.conductorTarget;
+      if (ct) {
+        let wx: number | null = null;
+        let wy = 0;
+        let wz = 0;
+        if (ct.trainId && state.trains[ct.trainId]) {
+          const cars = getTrainCarTransforms(state, state.trains[ct.trainId]);
+          if (cars[0]) {
+            wx = cars[0].x;
+            wy = cars[0].y + 0.82;
+            wz = cars[0].z;
+          }
+        }
+        if (wx === null && ct.hexKey && state.tiles[ct.hexKey]) {
+          const tile = state.tiles[ct.hexKey];
+          const w = hexToWorld(tile.q, tile.r);
+          wx = w.x;
+          wy = elevationToY(tile.elevation) + 0.82;
+          wz = w.z;
+        }
+        if (wx !== null) {
+          const pos = this.project(wx, wy, wz, camera);
+          if (pos.visible && pos.x >= -80 && pos.x <= window.innerWidth + 80 && pos.y >= -40 && pos.y <= window.innerHeight + 40) {
+            this.upsertBadge(
+              'conductor:target',
+              `map-badge badge-conductor badge-conductor-${ct.mood}`,
+              ct.label,
+              pos.x,
+              pos.y,
+              () => {
+                if (ct.trainId) this.onClickTrain?.(ct.trainId);
+                else if (ct.hexKey) this.onClickHex?.(ct.hexKey);
+              },
+              seenBadges
+            );
+          }
+        }
       }
 
       // 4. Floating +$XX popups

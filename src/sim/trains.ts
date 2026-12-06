@@ -745,11 +745,46 @@ const REVERSE_DURATION = 1.1;
 function triggerTrainReverse(train: TrainState): void {
   train.status = 'reversing';
   train.waitTimer = REVERSE_DURATION;
+  train.path = [];
+  train.pathIndex = 0;
+  train.segProgress = 0.5;
   const tmpIn = train.lastInPort;
   train.lastInPort = train.lastOutPort;
   train.lastOutPort = tmpIn;
   // Discard prior forward trail so tail cars align behind the flipped locomotive rather than overlapping
   train.trail = [];
+}
+
+function assignDeparturePath(state: GameState, train: TrainState, path: PathStep[]): boolean {
+  if (path[0].reverseBefore) {
+    path[0].reverseBefore = false;
+    triggerTrainReverse(train);
+    return true;
+  }
+  // Include current station hex so forward departure glides smoothly 0.5 -> 1.0 instead of snapping
+  train.path = path[0].hexKey !== train.lastHexKey ? [getParkedStep(state, train), ...path] : path;
+  train.pathIndex = 0;
+  train.segProgress = 0.5;
+  train.status = 'running';
+  return false;
+}
+
+function completeStopArrival(state: GameState, train: TrainState, step: PathStep, line: TrainLine): void {
+  train.lastHexKey = step.hexKey;
+  train.lastInPort = step.inPort;
+  train.lastOutPort = step.outPort;
+  train.segProgress = 0.5;
+  train.speed = 0;
+  train.effort = 0.08;
+  train.path = [];
+  train.pathIndex = 0;
+  train.status = 'loading';
+  train.waitTimer = (train.brakeLevel ?? 1) >= 2 ? 0.85 : 1.4;
+  refuelTrainAtHex(state, train, step.hexKey);
+  const stop = line.stops[train.currentStopIndex];
+  if (stop) {
+    processStopCargo(state, train, stop, line);
+  }
 }
 
 export function tickTrains(state: GameState, dt: number, signalIndex: SignalIndex, occ: BlockOccupancy): void {
@@ -818,15 +853,7 @@ export function tickTrains(state: GameState, dt: number, signalIndex: SignalInde
           train.status = 'loading';
           train.waitTimer = (train.brakeLevel ?? 1) >= 2 ? 0.85 : 1.4;
         } else {
-          train.path = path;
-          train.pathIndex = 0;
-          train.segProgress = 0;
-          if (path[0].reverseBefore) {
-            path[0].reverseBefore = false;
-            triggerTrainReverse(train);
-          } else {
-            train.status = 'running';
-          }
+          assignDeparturePath(state, train, path);
         }
       }
       continue;
@@ -850,12 +877,7 @@ export function tickTrains(state: GameState, dt: number, signalIndex: SignalInde
         processStopCargo(state, train, targetStop, line);
         continue;
       }
-      train.path = path;
-      train.pathIndex = 0;
-      train.segProgress = 0;
-      if (path[0].reverseBefore) {
-        path[0].reverseBefore = false;
-        triggerTrainReverse(train);
+      if (assignDeparturePath(state, train, path)) {
         continue;
       }
     }
@@ -865,7 +887,16 @@ export function tickTrains(state: GameState, dt: number, signalIndex: SignalInde
     const tile = state.tiles[step.hexKey];
     if (!tile) continue;
 
-    // Station / block departure gate: wait in station until corridor ahead is free
+    // Station / block departure gate: wait at platform until corridor ahead is free
+    const departNext = train.pathIndex === 0 && step.hexKey === train.lastHexKey ? train.path[1] : undefined;
+    if (departNext && train.segProgress <= 0.52 && train.speed < 0.05) {
+      if (!canTrainEnterHex(state, signalIndex, occ, train, departNext.hexKey)) {
+        train.status = 'waiting_signal';
+        train.speed = 0;
+        train.effort = 0.05;
+        continue;
+      }
+    }
     if (train.segProgress === 0 && step.hexKey !== train.lastHexKey) {
       if (!canTrainEnterHex(state, signalIndex, occ, train, step.hexKey)) {
         train.status = 'waiting_signal';
@@ -926,7 +957,16 @@ export function tickTrains(state: GameState, dt: number, signalIndex: SignalInde
     const condMult = 0.78 + 0.22 * ((train.condition ?? 100) / 100);
     const polishMult = train.polished ? 1.06 : 1.0;
     const accelRate = (train.brakeLevel ?? 1) >= 2 ? 5.2 : 3.5;
-    const targetSpeed = ((train.maxSpeed * railSpeedMult) / (1 + gradeLoad + overloadPenalty)) * condMult * polishMult;
+    let targetSpeed = ((train.maxSpeed * railSpeedMult) / (1 + gradeLoad + overloadPenalty)) * condMult * polishMult;
+
+    const isFinalStopStep = train.pathIndex === train.path.length - 1;
+    const isMidRouteReverseStep = Boolean(train.path[train.pathIndex + 1]?.reverseBefore);
+    if ((isFinalStopStep || isMidRouteReverseStep) && train.segProgress < 0.5) {
+      // Gently decelerate into station/turntable center (0.5) instead of overshooting
+      const approachDist = Math.max(0, 0.5 - train.segProgress) * step.length;
+      const brakeCap = Math.max(0.32, Math.min(targetSpeed, approachDist * 2.4 + 0.22));
+      if (targetSpeed > brakeCap) targetSpeed = brakeCap;
+    }
 
     train.speed += (targetSpeed - train.speed) * Math.min(1, dt * accelRate);
     train.effort = Math.min(1.6, Math.max(0.2, 0.28 + upSlope * 2.0 + (totalMass / tractivePower) * 0.35));
@@ -965,6 +1005,20 @@ export function tickTrains(state: GameState, dt: number, signalIndex: SignalInde
     train.wheelAngle += ds * 5.2;
     train.segProgress += ds / Math.max(0.5, step.length);
 
+    if (isFinalStopStep && train.segProgress >= 0.5) {
+      completeStopArrival(state, train, step, line);
+      continue;
+    }
+    if (isMidRouteReverseStep && train.segProgress >= 0.5) {
+      train.lastHexKey = step.hexKey;
+      train.lastInPort = step.inPort;
+      train.lastOutPort = step.outPort;
+      train.speed = 0;
+      train.effort = 0.08;
+      triggerTrainReverse(train);
+      continue;
+    }
+
     while (train.segProgress >= 1) {
       const peekNext = train.path[train.pathIndex + 1];
       if (peekNext && !canTrainEnterHex(state, signalIndex, occ, train, peekNext.hexKey)) {
@@ -996,20 +1050,12 @@ export function tickTrains(state: GameState, dt: number, signalIndex: SignalInde
 
       train.pathIndex++;
       if (train.pathIndex >= train.path.length) {
-        // Arrived at target stop!
-        train.segProgress = 0.5;
-        train.status = 'loading';
-        train.waitTimer = (train.brakeLevel ?? 1) >= 2 ? 0.85 : 1.4;
-        const stop = line.stops[train.currentStopIndex];
-        if (stop) {
-          processStopCargo(state, train, stop, line);
-        }
+        completeStopArrival(state, train, step, line);
         break;
       } else {
         const nextS = train.path[train.pathIndex];
         if (nextS.reverseBefore) {
           nextS.reverseBefore = false;
-          train.segProgress = 0;
           triggerTrainReverse(train);
           break;
         }
@@ -1018,6 +1064,16 @@ export function tickTrains(state: GameState, dt: number, signalIndex: SignalInde
         train.lastInPort = nextS.inPort;
         train.lastOutPort = nextS.outPort;
         train.segProgress = overflow / Math.max(0.5, nextS.length);
+        if (train.pathIndex === train.path.length - 1 && train.segProgress >= 0.5) {
+          completeStopArrival(state, train, nextS, line);
+          break;
+        }
+        if (Boolean(train.path[train.pathIndex + 1]?.reverseBefore) && train.segProgress >= 0.5) {
+          train.speed = 0;
+          train.effort = 0.08;
+          triggerTrainReverse(train);
+          break;
+        }
       }
     }
   }

@@ -1195,6 +1195,7 @@ function frame(now: number): void {
     highlightStops: showLinesOverlay,
     pickingStop: Boolean(hud.addingStopToLineId),
     hideAll: rolloutShowcase.isActive() || sceneMgr.cameraCtrl.zoomT < 0.09,
+    conductorTarget: hud.getConductorMapTarget(),
   });
 
   // Live HUD refresh at ~8 Hz

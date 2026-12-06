@@ -603,3 +603,124 @@ input[type='text'] {
   color: #2e2015;
   text-align: left;
 }
+
+/* Chief Railway Conductor */
+.hint-banner.conductor-minimized {
+  width: auto;
+  max-width: 260px;
+  padding: 5px 9px;
+}
+
+.conductor-pill-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: var(--text-cream);
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.conductor-header {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 5px;
+  background: rgba(125, 83, 32, 0.11);
+  border: 1px solid rgba(125, 83, 32, 0.34);
+}
+
+.conductor-header.conductor-urgent {
+  background: rgba(164, 48, 34, 0.14);
+  border-color: rgba(178, 52, 34, 0.55);
+}
+
+.conductor-header.conductor-celebrate {
+  background: rgba(43, 102, 63, 0.14);
+  border-color: rgba(43, 102, 63, 0.52);
+}
+
+.conductor-header.conductor-tip {
+  background: rgba(188, 128, 32, 0.14);
+  border-color: rgba(188, 128, 32, 0.48);
+}
+
+.conductor-avatar {
+  flex-shrink: 0;
+  line-height: 0;
+}
+
+.conductor-svg.conductor-wave {
+  animation: conductor-bob 1.2s ease-in-out infinite;
+}
+
+.conductor-speech {
+  flex: 1;
+  min-width: 0;
+}
+
+.conductor-tag {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--accent-gold);
+}
+
+.conductor-headline {
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.25;
+  margin-top: 2px;
+  color: #2c1e12;
+}
+
+.conductor-msg {
+  font-size: 11px;
+  line-height: 1.35;
+  margin-top: 2px;
+  color: #463322;
+}
+
+.badge-conductor {
+  background: #233040;
+  color: #f9e6b3;
+  border: 1px solid #d4a644;
+  font-weight: 700;
+  z-index: 4;
+  box-shadow: 0 3px 10px rgba(20, 12, 5, 0.45);
+  animation: conductor-pointer-bounce 1.3s ease-in-out infinite;
+}
+
+.badge-conductor-urgent {
+  background: #8f261b;
+  color: #fff3eb;
+  border-color: #f5b999;
+}
+
+.badge-conductor-celebrate {
+  background: #255a37;
+  color: #f7f0d2;
+  border-color: #e6c667;
+}
+
+@keyframes conductor-bob {
+  0%, 100% {
+    transform: translateY(0) rotate(0deg);
+  }
+  50% {
+    transform: translateY(-2px) rotate(-3deg);
+  }
+}
+
+@keyframes conductor-pointer-bounce {
+  0%, 100% {
+    transform: translate(-50%, -100%) translateY(0);
+  }
+  50% {
+    transform: translate(-50%, -100%) translateY(-5px);
+  }
+}

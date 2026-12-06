@@ -61,7 +61,8 @@ import {
   upgradeBuilding,
   upgradeTrain,
 } from '../sim/economy';
-import { GuideStep, evaluateGuide } from '../sim/guide';
+import { ConductorCue, ConductorMood, evaluateConductorCue } from '../sim/conductor';
+import { GuideStep } from '../sim/guide';
 import { evaluateEraProgress, getGameDate, isLocoUnlockedByHistory } from '../sim/history';
 import { hexNeighbors } from '../sim/hex';
 import { hasSavedGame } from '../sim/persistence';
@@ -158,6 +159,8 @@ export class GameHud {
   public addingStopToLineId: string | null = null;
   public activeCityTownId: string | null = null;
   private showHint = true;
+  private showMapPointer = true;
+  private dismissedAlertId: string | null = null;
   private introFlowActive = false;
   private shortcutRegistry = new Map<string, UnblockShortcut>();
   private confirmDecommissionTrainId: string | null = null;
@@ -748,7 +751,7 @@ export class GameHud {
           <input type="range" class="zoom-slider" id="hud-zoom-slider" min="0" max="100" value="14" />
           <span style="width:1px;height:18px;background:var(--border-subtle);margin:0 2px;"></span>
           <button class="btn" id="btn-undo" title="Undo (Ctrl/Cmd+Z)">Undo</button>
-          <button class="btn" id="btn-guide" title="Toggle Step-by-Step Guide">? Guide</button>
+          <button class="btn" id="btn-guide" title="Toggle Chief Conductor & Charter Guide">🎩 Conductor</button>
           <button class="btn" id="btn-city-view" title="Zoom into Town / City View (C)">🏘 City</button>
           <button class="btn" id="btn-mute"></button>
           <button class="btn" id="btn-save" title="Autosaves automatically every 10s and on actions">Save</button>
@@ -972,22 +975,176 @@ export class GameHud {
     }
   }
 
+  private renderConductorPortraitSvg(mood: ConductorMood, compact = false): string {
+    const lanternGlow =
+      mood === 'urgent' ? '#e85a3c' : mood === 'celebrate' ? '#f6d25a' : mood === 'tip' ? '#f0a640' : '#f4cf70';
+    const coatHex = mood === 'urgent' ? '#2c3747' : '#243040';
+    const size = compact ? 30 : 48;
+    return `
+      <svg class="conductor-svg ${mood === 'urgent' ? 'conductor-wave' : ''}" viewBox="0 0 64 64" width="${size}" height="${size}" aria-hidden="true">
+        <defs>
+          <radialGradient id="lanternGlow-${mood}" cx="50%" cy="50%" r="50%">
+            <stop offset="0%" stop-color="${lanternGlow}" stop-opacity="0.95"/>
+            <stop offset="100%" stop-color="${lanternGlow}" stop-opacity="0"/>
+          </radialGradient>
+        </defs>
+        <circle cx="32" cy="32" r="30" fill="#ede0c2" stroke="#7d5320" stroke-width="2.2"/>
+        <!-- Shoulders / Coat -->
+        <path d="M12 60 C13 46, 20 42, 32 42 C44 42, 51 46, 52 60 Z" fill="${coatHex}"/>
+        <path d="M27 42 L32 51 L37 42 Z" fill="#f7eed8"/>
+        <!-- Brass Buttons -->
+        <circle cx="29" cy="52" r="1.4" fill="#d4a644"/>
+        <circle cx="35" cy="52" r="1.4" fill="#d4a644"/>
+        <!-- Head & Sideburns -->
+        <circle cx="32" cy="29" r="10.5" fill="#ebc6a2"/>
+        <path d="M21.5 27 C20 31, 21 35, 24 36" fill="#6f6358"/>
+        <path d="M42.5 27 C44 31, 43 35, 40 36" fill="#6f6358"/>
+        <!-- Expressive Eyes & Spectacles -->
+        <circle cx="28" cy="28" r="1.4" fill="#231b15"/>
+        <circle cx="36" cy="28" r="1.4" fill="#231b15"/>
+        <path d="M25 25 L30 25.5 M34 25.5 L39 25" stroke="#5a4431" stroke-width="1.3" stroke-linecap="round"/>
+        <!-- Victorian Handlebar Mustache -->
+        <path d="M22 33 C26 30, 30 32, 32 33 C34 32, 38 30, 42 33 C39 36, 35 35.5, 32 34.5 C29 35.5, 25 36, 22 33 Z" fill="#6f6358"/>
+        <!-- Conductor Peaked Cap + Winged Brass Badge -->
+        <path d="M20 22 L23 11 L41 11 L44 22 Z" fill="#1e2836"/>
+        <rect x="20" y="20" width="24" height="3.2" rx="1.2" fill="#b4832c"/>
+        <ellipse cx="32" cy="23.5" rx="13.5" ry="2.4" fill="#171d26"/>
+        <circle cx="32" cy="16" r="2.6" fill="#e0b54c"/>
+        <!-- Raised Signal Lantern / Pointing Hand -->
+        <circle cx="51" cy="36" r="9" fill="url(#lanternGlow-${mood})"/>
+        <rect x="47.5" y="31" width="7" height="9" rx="1.5" fill="#4f3b26" stroke="#c89a42" stroke-width="1"/>
+        <rect x="49" y="33" width="4" height="5" rx="0.8" fill="${lanternGlow}"/>
+        <circle cx="47" cy="43" r="3" fill="#ebc6a2"/>
+      </svg>
+    `;
+  }
+
+  private executeConductorCue(cue: ConductorCue): void {
+    if (cue.actionKind === 'inspect_train' && cue.trainId) {
+      this.selectTrain(cue.trainId);
+      this.cb.onCloseUpTrain(cue.trainId);
+      return;
+    }
+    if (cue.actionKind === 'open_lines') {
+      this.activeDrawer = 'lines';
+      this.renderHint();
+      this.renderDrawer();
+      this.renderDock();
+      if (cue.focusHexKey) {
+        this.cb.onFocusHex(cue.focusHexKey, true);
+      }
+      return;
+    }
+    if (cue.actionKind === 'trigger_unveiling') {
+      this.cb.onTriggerEraUnveiling();
+      return;
+    }
+    if (cue.guideStep) {
+      this.runGuideStepAction(cue.guideStep);
+      return;
+    }
+    if (cue.actionKind === 'fleet') {
+      this.activeDrawer = 'fleet';
+      this.renderHint();
+      this.renderDrawer();
+      this.renderDock();
+      return;
+    }
+    if (cue.focusHexKey) {
+      this.selectHex(cue.focusHexKey);
+      this.cb.onFocusHex(cue.focusHexKey, true);
+    }
+  }
+
+  public getConductorMapTarget(): { hexKey?: string; trainId?: string; label: string; mood: ConductorMood } | null {
+    if (this.introFlowActive || !this.showMapPointer) return null;
+    const cue = evaluateConductorCue(this.state);
+    if (!cue.focusHexKey && !cue.trainId) return null;
+    const isUrgentActive = cue.isAlert && this.dismissedAlertId !== cue.id;
+    if (!this.showHint && !isUrgentActive) return null;
+    return {
+      hexKey: cue.focusHexKey,
+      trainId: cue.trainId,
+      label: cue.mapPointerLabel,
+      mood: cue.mood,
+    };
+  }
+
   public renderHint(): void {
-    if (!this.showHint || this.activeDrawer !== 'none' || this.introFlowActive) {
+    if (this.activeDrawer !== 'none' || this.introFlowActive) {
       this.hintEl.style.display = 'none';
       return;
     }
     this.hintEl.style.display = 'flex';
 
-    const snap = evaluateGuide(this.state);
+    const cue = evaluateConductorCue(this.state);
+    const snap = cue.guideSnapshot;
     const ch = snap.activeChapter;
     const firstTodoIdx = ch.steps.findIndex((s) => !s.done);
-    const guideKey = `${snap.activeChapterIndex}:${snap.allComplete}:${ch.steps
+    const isMinimizedAlert = !this.showHint && cue.isAlert && this.dismissedAlertId !== cue.id;
+    const mode = this.showHint ? 'full' : isMinimizedAlert ? 'alert' : 'pill';
+
+    const guideKey = `${mode}:${this.showMapPointer ? 1 : 0}:${cue.id}:${snap.activeChapterIndex}:${snap.allComplete}:${ch.steps
       .map((s) => `${s.id}:${s.done ? 1 : 0}:${s.label}:${s.focusHexKey ?? ''}`)
       .join('|')}`;
     if (this.hintEl.dataset.guideKey === guideKey && this.hintEl.dataset.init) return;
     this.hintEl.dataset.init = '1';
     this.hintEl.dataset.guideKey = guideKey;
+
+    if (mode === 'pill') {
+      this.hintEl.classList.add('conductor-minimized');
+      this.hintEl.innerHTML = `
+        <button class="conductor-pill-btn" id="btn-conductor-expand" title="Speak with Mr. Hargreaves, Chief Conductor">
+          ${this.renderConductorPortraitSvg(cue.mood, true)}
+          <span style="text-align:left;">
+            <strong style="display:block;font-size:11px;color:var(--accent-gold);">Chief Conductor</strong>
+            <span class="muted" style="font-size:10px;">Ch ${ch.index + 1}/${snap.chapters.length} · Guide &amp; Help</span>
+          </span>
+        </button>
+      `;
+      this.hintEl.querySelector('#btn-conductor-expand')!.addEventListener('click', () => {
+        this.showHint = true;
+        this.renderHint();
+        (this.topBarEl.querySelector('#btn-guide') as HTMLElement | null)?.classList.toggle('active', true);
+      });
+      return;
+    }
+
+    this.hintEl.classList.remove('conductor-minimized');
+
+    if (mode === 'alert') {
+      const cardTone = cue.mood === 'urgent' ? 'conductor-urgent' : cue.mood === 'celebrate' ? 'conductor-celebrate' : 'conductor-tip';
+      this.hintEl.innerHTML = `
+        <div class="conductor-header ${cardTone}">
+          <div class="conductor-avatar">${this.renderConductorPortraitSvg(cue.mood, false)}</div>
+          <div class="conductor-speech">
+            <div class="row" style="gap:6px;">
+              <span class="conductor-tag">${cue.badge}</span>
+              <button class="btn" id="btn-conductor-dismiss-alert" style="padding:1px 6px;font-size:10px;">Dismiss</button>
+            </div>
+            <div class="conductor-headline">${cue.headline}</div>
+            <div class="conductor-msg">${cue.message}</div>
+            <div style="display:flex;gap:6px;margin-top:5px;">
+              <button class="btn btn-primary" id="btn-conductor-action" style="flex:1;padding:3px 8px;font-size:11px;">👉 ${cue.actionLabel}</button>
+              <button class="btn" id="btn-conductor-open-guide" style="padding:3px 7px;font-size:10px;">Guide</button>
+            </div>
+          </div>
+        </div>
+      `;
+      this.hintEl.querySelector('#btn-conductor-action')!.addEventListener('click', () => {
+        this.executeConductorCue(cue);
+      });
+      this.hintEl.querySelector('#btn-conductor-dismiss-alert')!.addEventListener('click', () => {
+        this.dismissedAlertId = cue.id;
+        this.renderHint();
+      });
+      this.hintEl.querySelector('#btn-conductor-open-guide')!.addEventListener('click', () => {
+        this.showHint = true;
+        this.renderHint();
+        (this.topBarEl.querySelector('#btn-guide') as HTMLElement | null)?.classList.toggle('active', true);
+      });
+      return;
+    }
 
     const doneCount = ch.steps.filter((s) => s.done).length;
     const chapterDots = snap.chapters
@@ -1001,15 +1158,36 @@ export class GameHud {
       })
       .join('');
 
+    const cardTone =
+      cue.mood === 'urgent'
+        ? 'conductor-urgent'
+        : cue.mood === 'celebrate'
+          ? 'conductor-celebrate'
+          : cue.mood === 'tip'
+            ? 'conductor-tip'
+            : '';
+
     this.hintEl.innerHTML = `
-      <div class="row" style="border-bottom:1px solid var(--border-subtle);padding-bottom:4px;">
-        <div>
-          <strong style="color:var(--accent-gold);">Ch ${ch.index + 1}/${snap.chapters.length} · ${ch.title}</strong>
-          <div class="muted" style="font-size:10px;">${ch.subtitle} (${doneCount}/${ch.steps.length})</div>
+      <div class="conductor-header ${cardTone}">
+        <div class="conductor-avatar">${this.renderConductorPortraitSvg(cue.mood, false)}</div>
+        <div class="conductor-speech">
+          <div class="row" style="gap:4px;">
+            <span class="conductor-tag">${cue.badge}</span>
+            <div style="display:flex;gap:3px;">
+              <button class="btn ${this.showMapPointer ? 'active' : ''}" id="btn-conductor-pin" title="Toggle Conductor Map Pointer Arrow" style="padding:1px 6px;font-size:10px;">📌</button>
+              <button class="btn" id="btn-dismiss-hint" style="padding:1px 7px;font-size:10px;">Hide</button>
+            </div>
+          </div>
+          <div class="conductor-headline">${cue.headline}</div>
+          <div class="conductor-msg">${cue.message}</div>
+          <button class="btn btn-primary" id="btn-conductor-action" style="width:100%;margin-top:5px;padding:4px 8px;font-size:11px;">👉 ${cue.actionLabel}</button>
         </div>
-        <button class="btn" id="btn-dismiss-hint" style="padding:2px 7px;">Hide</button>
       </div>
-      <div style="display:flex;gap:4px;margin:2px 0;">${chapterDots}</div>
+      <div class="row" style="border-top:1px solid var(--border-subtle);padding-top:4px;">
+        <strong style="color:var(--accent-gold);font-size:11px;">Ch ${ch.index + 1}/${snap.chapters.length} · ${ch.title}</strong>
+        <span class="muted" style="font-size:10px;">${doneCount}/${ch.steps.length}</span>
+      </div>
+      <div style="display:flex;gap:4px;margin:1px 0;">${chapterDots}</div>
       ${ch.steps
         .map((st, idx) => {
           const isCurrent = idx === firstTodoIdx;
@@ -1026,6 +1204,13 @@ export class GameHud {
       <div class="muted" style="font-size:10px;margin-top:2px;">Left-drag: Pan (or bend unused rail) · Scroll: Zoom 3D↔2D · Ctrl/Cmd+Z: Undo</div>
     `;
 
+    this.hintEl.querySelector('#btn-conductor-action')!.addEventListener('click', () => {
+      this.executeConductorCue(cue);
+    });
+    this.hintEl.querySelector('#btn-conductor-pin')!.addEventListener('click', () => {
+      this.showMapPointer = !this.showMapPointer;
+      this.renderHint();
+    });
     this.hintEl.querySelector('#btn-dismiss-hint')!.addEventListener('click', () => {
       this.showHint = false;
       this.renderHint();
