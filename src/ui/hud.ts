@@ -91,6 +91,7 @@ export interface HudCallbacks {
   onTrainLaunched: (trainId: string) => void;
   onStartIntroUnveiling: () => void;
   onTriggerEraUnveiling: () => void;
+  onFocusLine: (lineId: string) => void;
   onFocusHex: (hexKey: string, closeZoom?: boolean) => void;
   onEnterCityView: (townId: string) => void;
   onExitCityView: () => void;
@@ -1532,6 +1533,7 @@ export class GameHud {
     this.renderDrawer();
     this.renderDock();
     this.renderInspector();
+    this.cb.onFocusLine(created.lineId);
   }
 
   private launchDeliveryTrainForStop(stopBld: Building, existingLineId?: string): void {
@@ -2015,6 +2017,7 @@ export class GameHud {
         tr.path = [];
         tr.status = tr.lineId ? 'running' : 'idle';
         this.renderFleetDrawer();
+        if (tr.lineId) this.cb.onFocusLine(tr.lineId);
       });
     });
     this.drawerEl.querySelectorAll('[data-follow-train]').forEach((el) => {
@@ -2116,6 +2119,7 @@ export class GameHud {
         t.currentStopIndex = 0;
         t.path = [];
         t.status = t.lineId ? 'running' : 'idle';
+        if (t.lineId) this.cb.onFocusLine(t.lineId);
       });
       this.inspectorEl.querySelector('#insp-tow')?.addEventListener('click', () => {
         const res = emergencyTowTrain(this.state, t.id);
@@ -2531,6 +2535,7 @@ export class GameHud {
           this.renderHint();
           this.renderDrawer();
           this.renderInspector();
+          this.cb.onFocusLine(created.lineId);
         });
         this.inspectorEl.querySelector('#btn-launch-stop-train')?.addEventListener('click', () => {
           if (stopForDispatch) this.launchDeliveryTrainForStop(stopForDispatch);
@@ -2552,6 +2557,7 @@ export class GameHud {
             this.pushToast(`Assigned ${tr.name} to ${this.state.lines[lineId]?.name ?? 'route'}!`);
             this.renderDrawer();
             this.renderInspector();
+            this.cb.onFocusLine(lineId);
           }
         });
         this.inspectorEl.querySelector('#btn-add-stop-line')?.addEventListener('click', () => {
@@ -2563,6 +2569,7 @@ export class GameHud {
               this.cb.onRecordUndo({ kind: 'lines_change', label: `Add ${stopForDispatch.name} to line`, prevLinesJson });
               this.cb.onPlaySound('whistle');
               this.pushToast(`Added ${stopForDispatch.name} to ${this.state.lines[lid].name}!`);
+              this.cb.onFocusLine(lid);
               this.renderDrawer();
               this.renderInspector();
             } else if (res.reason) {
@@ -2579,6 +2586,7 @@ export class GameHud {
               this.cb.onRecordUndo({ kind: 'lines_change', label: `Add ${stopForDispatch.name} to line`, prevLinesJson });
               this.cb.onPlaySound('whistle');
               this.pushToast(`Added ${stopForDispatch.name} to ${this.state.lines[lid].name}!`);
+              this.cb.onFocusLine(lid);
               this.renderDrawer();
               this.renderInspector();
             }

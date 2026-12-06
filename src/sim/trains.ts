@@ -625,6 +625,18 @@ function computeTrainMass(train: TrainState): number {
   return mass;
 }
 
+const REVERSE_DURATION = 1.1;
+
+function triggerTrainReverse(train: TrainState): void {
+  train.status = 'reversing';
+  train.waitTimer = REVERSE_DURATION;
+  const tmpIn = train.lastInPort;
+  train.lastInPort = train.lastOutPort;
+  train.lastOutPort = tmpIn;
+  // Discard prior forward trail so tail cars align behind the flipped locomotive rather than overlapping
+  train.trail = [];
+}
+
 export function tickTrains(state: GameState, dt: number, signalIndex: SignalIndex, occ: BlockOccupancy): void {
   for (const train of Object.values(state.trains)) {
     const spec = LOCO_SPECS[train.locoType];
@@ -691,13 +703,8 @@ export function tickTrains(state: GameState, dt: number, signalIndex: SignalInde
           train.pathIndex = 0;
           train.segProgress = 0;
           if (path[0].reverseBefore) {
-            train.status = 'reversing';
-            train.waitTimer = 0.9;
             path[0].reverseBefore = false;
-            // Flip locomotive orientation on current hex for smooth reverse
-            const tmpIn = train.lastInPort;
-            train.lastInPort = train.lastOutPort;
-            train.lastOutPort = tmpIn;
+            triggerTrainReverse(train);
           } else {
             train.status = 'running';
           }
@@ -728,12 +735,8 @@ export function tickTrains(state: GameState, dt: number, signalIndex: SignalInde
       train.pathIndex = 0;
       train.segProgress = 0;
       if (path[0].reverseBefore) {
-        train.status = 'reversing';
-        train.waitTimer = 0.9;
         path[0].reverseBefore = false;
-        const tmpIn = train.lastInPort;
-        train.lastInPort = train.lastOutPort;
-        train.lastOutPort = tmpIn;
+        triggerTrainReverse(train);
         continue;
       }
     }
@@ -750,6 +753,9 @@ export function tickTrains(state: GameState, dt: number, signalIndex: SignalInde
         train.speed = 0;
         train.effort = 0.05;
         continue;
+      }
+      if (train.trail.length === 0) {
+        train.trail.unshift(getParkedStep(state, train));
       }
       reserveBlockForTrain(signalIndex, occ, train.id, step.hexKey);
       train.lastHexKey = step.hexKey;
@@ -877,6 +883,12 @@ export function tickTrains(state: GameState, dt: number, signalIndex: SignalInde
         break;
       } else {
         const nextS = train.path[train.pathIndex];
+        if (nextS.reverseBefore) {
+          nextS.reverseBefore = false;
+          train.segProgress = 0;
+          triggerTrainReverse(train);
+          break;
+        }
         reserveBlockForTrain(signalIndex, occ, train.id, nextS.hexKey);
         train.lastHexKey = nextS.hexKey;
         train.lastInPort = nextS.inPort;
@@ -1012,7 +1024,17 @@ export function getTrainCarTransforms(state: GameState, train: TrainState): CarT
   const cars: CarTransform[] = [];
 
   const locoSample = sampleDistanceBack(state, curStep, curProgress, train.trail, 0);
-  cars.push({ kind: 'loco', ...locoSample });
+  if (train.status === 'reversing') {
+    const turnFrac = 1 - Math.max(0, Math.min(1, train.waitTimer / REVERSE_DURATION));
+    const angle = (1 - turnFrac) * Math.PI;
+    const c = Math.cos(angle);
+    const s = Math.sin(angle);
+    const rx = locoSample.tx * c - locoSample.tz * s;
+    const rz = locoSample.tx * s + locoSample.tz * c;
+    cars.push({ ...locoSample, kind: 'loco', tx: rx, tz: rz });
+  } else {
+    cars.push({ kind: 'loco', ...locoSample });
+  }
 
   const hasTender = LOCO_SPECS[train.locoType].hasTender;
   let offset = hasTender ? 0.54 : 0.46;

@@ -244,48 +244,49 @@ export class BuildingRenderer {
       pipe.position.set(-0.15, 0.28, 0);
       g.add(pipe);
     } else if (bld.type === 'train_stop') {
-      const curb = new THREE.Mesh(new THREE.BoxGeometry(0.79, 0.03, 0.3), stoneMat);
-      curb.position.set(0, 0.015, 0.25);
+      // Shift platform & awning cleanly clear of track ballast and early locomotives' wide flywheels
+      const curb = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.03, 0.25), stoneMat);
+      curb.position.set(0, 0.015, 0.365);
       curb.receiveShadow = true;
       g.add(curb);
 
-      const plat = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.045, 0.26), woodMat);
-      plat.position.set(0, 0.042, 0.25);
+      const plat = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.045, 0.22), woodMat);
+      plat.position.set(0, 0.042, 0.365);
       plat.receiveShadow = true;
       g.add(plat);
 
       // Neat pitched slate station platform awning with Victorian brick ticket kiosk
-      const canopy = createPitchedRoof(0.68, 0.055, 0.25, roofMat, ironMat);
-      canopy.position.set(0, 0.242, 0.25);
+      const canopy = createPitchedRoof(0.64, 0.052, 0.21, roofMat, ironMat);
+      canopy.position.set(0, 0.242, 0.375);
       g.add(canopy);
 
-      for (const px of [-0.25, 0.25]) {
+      for (const px of [-0.24, 0.24]) {
         const post = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.024, 0.19, 6), ironMat);
-        post.position.set(px, 0.145, 0.25);
+        post.position.set(px, 0.145, 0.375);
         g.add(post);
       }
 
-      const kiosk = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.16, 0.14), brickMat);
-      kiosk.position.set(0, 0.14, 0.28);
+      const kiosk = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.16, 0.12), brickMat);
+      kiosk.position.set(0, 0.14, 0.405);
       kiosk.castShadow = true;
       g.add(kiosk);
 
       const kioskWin = new THREE.Mesh(new THREE.PlaneGeometry(0.1, 0.07), warmWinMat);
-      kioskWin.position.set(0, 0.15, 0.208);
+      kioskWin.position.set(0, 0.15, 0.343);
       kioskWin.rotation.y = Math.PI;
       g.add(kioskWin);
 
       // Warm station platform lantern clear of awning
       const lampPost = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.017, 0.15, 6), ironMat);
-      lampPost.position.set(0.355, 0.135, 0.165);
+      lampPost.position.set(0.34, 0.135, 0.29);
       g.add(lampPost);
       const lantern = new THREE.Mesh(new THREE.SphereGeometry(0.026, 8, 6), warmWinMat);
-      lantern.position.set(0.355, 0.215, 0.165);
+      lantern.position.set(0.34, 0.215, 0.29);
       g.add(lantern);
 
       if (bld.level >= 2) {
         const crate = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.14, 0.14), woodMat);
-        crate.position.set(-0.15, 0.12, -0.25);
+        crate.position.set(-0.15, 0.12, -0.34);
         g.add(crate);
       }
     } else if (bld.type === 'coaling_tower') {

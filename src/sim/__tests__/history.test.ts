@@ -126,4 +126,44 @@ describe('Progress Calendar, Grand Unveiling & Offline Catch-Up', () => {
     // Zero upkeep penalty charged while storage was full
     expect(state.cash).toBeGreaterThanOrEqual(500 - 200);
   });
+
+  it('clears trail when reversing on dead-end turntables so wagons never overlap locomotive', () => {
+    const state = createNewGame(4207);
+    const runner = new SimulationRunner();
+    const mill = state.buildings[state.railworksId]!;
+    state.cash = 3000;
+    mill.storage.iron = 200;
+    mill.storage.timber = 200;
+    mill.storage.plates = 40;
+    mill.storage.parts = 40;
+
+    const millStop = buildFirstStationBeside(state, mill.hexKey).building!;
+    commitTrackPlan(state, planTrackPath(state, '0,-1', '2,-1'));
+    const coalStop = placeBuilding(state, 'train_stop', '2,-1').building!;
+    placeBuilding(state, 'coal_mine', '3,-1');
+
+    const line = createTrainLine(state, 'Shuttle Line');
+    line.stops.push(
+      { buildingId: millStop.id, hexKey: millStop.hexKey, action: 'unload', cargoFilter: 'coal', waitMode: 'brief' },
+      { buildingId: coalStop.id, hexKey: coalStop.hexKey, action: 'load', cargoFilter: 'coal', waitMode: 'brief' }
+    );
+
+    const train = buildTrainAtDepot(state, millStop.id, 'penydarren_1804', ['hopper', 'flatbed'], line.id).train!;
+    let sawReverse = false;
+    for (let i = 0; i < 160; i++) {
+      runner.step(state, 0.1);
+      if (train.status === 'reversing') {
+        sawReverse = true;
+        expect(train.trail.length).toBe(0);
+      }
+      const cars = getTrainCarTransforms(state, train);
+      for (let a = 0; a < cars.length; a++) {
+        for (let b = a + 1; b < cars.length; b++) {
+          const dist = Math.hypot(cars[a].x - cars[b].x, cars[a].z - cars[b].z);
+          expect(dist).toBeGreaterThanOrEqual(0.3);
+        }
+      }
+    }
+    expect(sawReverse).toBe(true);
+  });
 });

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { elevationToY, hexToWorld, parseHexKey, sampleRailBezier } from '../sim/hex';
+import { elevationToY, hexNeighbors, hexToWorld, oppositePort, parseHexKey, sampleRailBezier } from '../sim/hex';
 import { TrackPlanResult, TrackReshapePlan } from '../sim/trackBuilder';
 import { findTrainPath } from '../sim/trains';
 import { GameState } from '../sim/types';
@@ -360,6 +360,73 @@ export class RailRenderer {
       const archInst = new THREE.InstancedMesh(archGeo, darkArchMat, archMatrices.length);
       archMatrices.forEach((m, i) => archInst.setMatrixAt(i, m));
       this.layer3D.add(archInst);
+    }
+
+    // 1800s Circular Railway Turntables at every dead-end track terminus
+    const ttCurbGeo = new THREE.CylinderGeometry(0.23, 0.24, 0.026, 18);
+    const ttPitGeo = new THREE.CylinderGeometry(0.195, 0.195, 0.028, 18);
+    const ttDeckGeo = new THREE.BoxGeometry(0.165, 0.02, 0.39);
+    const ttRailGeo = new THREE.BoxGeometry(0.022, 0.02, 0.39);
+    const ttPostGeo = new THREE.CylinderGeometry(0.011, 0.014, 0.1, 8);
+    const brassMat = new THREE.MeshStandardMaterial({ color: '#e5b852', metalness: 0.8, roughness: 0.25 });
+
+    const deadEndKeys = new Set<string>();
+    for (const tile of Object.values(state.tiles)) {
+      if (tile.elevation < 1 || tile.rails.length === 0) continue;
+      for (const r of tile.rails) {
+        const ends: Array<[number, number, number, number]> = [
+          [r.portB, r.portA, r.elevB, r.elevA],
+          [r.portA, r.portB, r.elevA, r.elevB],
+        ];
+        for (const [fromP, endP, eFrom, eEnd] of ends) {
+          const dedup = `${tile.key}:${endP}`;
+          if (deadEndKeys.has(dedup)) continue;
+          const nb = hexNeighbors(tile.q, tile.r)[endP];
+          const nbTile = nb ? state.tiles[nb.key] : undefined;
+          const opp = oppositePort(endP);
+          const isConnected = Boolean(nbTile && nbTile.rails.some((nr) => nr.portA === opp || nr.portB === opp));
+          if (isConnected) continue;
+          deadEndKeys.add(dedup);
+
+          const canStraddle = Boolean(nbTile && nbTile.elevation === tile.elevation && !nbTile.buildingId);
+          const tSample = canStraddle ? 1.0 : 0.78;
+          const smp = sampleRailBezier(tile.q, tile.r, fromP, endP, eFrom, eEnd, tSample);
+
+          const tt = new THREE.Group();
+          tt.position.set(smp.x, smp.y + 0.008, smp.z);
+          const flatDir = new THREE.Vector3(smp.tx, 0, smp.tz);
+          if (flatDir.lengthSq() > 1e-5) {
+            tt.quaternion.setFromUnitVectors(zAxis, flatDir.normalize());
+          }
+
+          const curb = new THREE.Mesh(ttCurbGeo, stonePortalMat);
+          curb.position.y = 0.006;
+          curb.receiveShadow = true;
+          tt.add(curb);
+
+          const pit = new THREE.Mesh(ttPitGeo, sleeperMat);
+          pit.position.y = 0.008;
+          pit.receiveShadow = true;
+          tt.add(pit);
+
+          const deck = new THREE.Mesh(ttDeckGeo, ironRailMat);
+          deck.position.y = 0.018;
+          deck.castShadow = true;
+          tt.add(deck);
+
+          for (const sx of [-0.072, 0.072]) {
+            const tr = new THREE.Mesh(ttRailGeo, steelRailMat);
+            tr.position.set(sx, 0.032, 0);
+            tt.add(tr);
+          }
+
+          const post = new THREE.Mesh(ttPostGeo, brassMat);
+          post.position.set(0.11, 0.065, 0.14);
+          tt.add(post);
+
+          this.layer3D.add(tt);
+        }
+      }
     }
 
     // 2D Schematic dark rails

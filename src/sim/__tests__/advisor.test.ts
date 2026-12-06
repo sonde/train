@@ -2,7 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { getBuildingPlacementAdvice, getTrainBuildAdvice } from '../advisor';
 import {
   BANK_INTEREST_INTERVAL,
+  buildFirstStationBeside,
+  buildTrainAtDepot,
   buyMarketGoods,
+  createTrainLine,
   isBankMarketUnlocked,
   placeBuilding,
   repayBankLoan,
@@ -11,8 +14,10 @@ import {
   tickBankLoan,
   tickBuildingsProduction,
 } from '../economy';
+import { evaluateGuide } from '../guide';
+import { commitTrackPlan, planAutoConnectToHex } from '../trackBuilder';
 import { RAIL_COSTS } from '../types';
-import { createNewGame } from '../worldGen';
+import { STARTER_IRON_HEX, createNewGame } from '../worldGen';
 
 describe('Advisor, Workshop Sharing & Bank/Market', () => {
   it('allows workshops beside a shared Train Stop to pull coal/iron from the town hub', () => {
@@ -125,5 +130,53 @@ describe('Advisor, Workshop Sharing & Bank/Market', () => {
     expect(repayRes.ok).toBe(true);
     expect(state.loanBalance).toBe(0);
     expect(RAIL_COSTS.flat.cash).toBeGreaterThan(0);
+  });
+
+  it('recovers from zero timber via Millbrook woodlot trickle and walks Chapter 2 through Iron & Timber stops and lines', () => {
+    const state = createNewGame(4207);
+    const mill = state.buildings[state.railworksId]!;
+    mill.storage.timber = 0;
+    mill.storage.iron = 0;
+
+    for (let i = 0; i < 20; i++) {
+      tickBuildingsProduction(state, 1);
+    }
+    expect(mill.storage.timber).toBeGreaterThanOrEqual(5);
+    expect(mill.storage.iron).toBeGreaterThanOrEqual(4);
+
+    // Chapter 2 explicitly requires Iron Station, Iron Mine, Iron Line, and Forest Timber steps
+    state.cash = 2000;
+    mill.storage.iron = 100;
+    mill.storage.timber = 100;
+    const millStop = buildFirstStationBeside(state, mill.hexKey).building!;
+    const tr = buildTrainAtDepot(state, millStop.id, 'penydarren_1804', ['hopper', 'flatbed'], null).train!;
+
+    // Building Iron Mine without a connected Station does NOT mark ch2_iron_stop done!
+    const ironMine = placeBuilding(state, 'iron_mine', STARTER_IRON_HEX).building!;
+    expect(ironMine.type).toBe('iron_mine');
+    let g = evaluateGuide(state);
+    expect(g.chapters[1].steps.find((s) => s.id === 'ch2_iron_stop')?.done).toBe(false);
+    expect(g.chapters[1].steps.find((s) => s.id === 'ch2_iron_mine')?.done).toBe(true);
+
+    // Connect track + station beside Iron Mine -> ch2_iron_stop becomes done, ch2_iron_line still pending
+    const autoIron = planAutoConnectToHex(state, STARTER_IRON_HEX, true)!;
+    expect(commitTrackPlan(state, autoIron.plan).ok).toBe(true);
+    const ironStop = placeBuilding(state, 'train_stop', autoIron.targetHexKey).building!;
+    g = evaluateGuide(state);
+    expect(g.chapters[1].steps.find((s) => s.id === 'ch2_iron_stop')?.done).toBe(true);
+    expect(g.chapters[1].steps.find((s) => s.id === 'ch2_iron_line')?.done).toBe(false);
+
+    // Add Iron Station to a running Freight Line -> ch2_iron_line completes
+    const ironLine = createTrainLine(state, 'Iron Route');
+    ironLine.stops.push(
+      { buildingId: ironStop.id, hexKey: ironStop.hexKey, action: 'load', cargoFilter: 'iron', waitMode: 'brief' },
+      { buildingId: millStop.id, hexKey: millStop.hexKey, action: 'unload', cargoFilter: 'iron', waitMode: 'brief' }
+    );
+    tr.lineId = ironLine.id;
+    tr.status = 'running';
+    g = evaluateGuide(state);
+    expect(g.chapters[1].steps.find((s) => s.id === 'ch2_iron_line')?.done).toBe(true);
+    expect(g.chapters[1].steps.some((s) => s.id === 'ch2_timber_stop')).toBe(true);
+    expect(g.chapters[1].steps.some((s) => s.id === 'ch2_lumber_line')).toBe(true);
   });
 });

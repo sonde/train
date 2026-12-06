@@ -158,6 +158,7 @@ function startTrainRollout(trainId: string): void {
   const cars = getTrainCarTransforms(state, train);
   const front = cars[0];
   if (!front) return;
+  const assignedLineId = train.lineId;
   const openSide = computeOpenCameraSide(train.lastHexKey, front.tx, front.tz);
   const camPose = rolloutShowcase.startForTrain(train, front, openSide);
   if (hud.activeCityTownId) hud.setCityView(null);
@@ -172,6 +173,12 @@ function startTrainRollout(trainId: string): void {
       rolloutShowcase.stop();
       hud.showRolloutBanner(null);
       sceneMgr.cameraCtrl.endShowcase();
+      if (assignedLineId) {
+        const l = state.lines[assignedLineId];
+        if (l && l.stops.length > 0) {
+          frameHexKeys(l.stops.map((s) => s.hexKey), 0.34, 0.56);
+        }
+      }
     }
   );
   sceneMgr.cameraCtrl.startShowcase(camPose.targetX, camPose.targetY, camPose.targetZ, camPose.yaw);
@@ -200,6 +207,22 @@ function focusHexInSafeArea(hexKey: string, closeZoom = true): void {
   if (!tile) return;
   const w = hexToWorld(tile.q, tile.r);
   sceneMgr.cameraCtrl.focusOn(w.x, elevationToY(tile.elevation), w.z, closeZoom, hud.getSafeViewportInsets());
+}
+
+function frameHexKeys(hexKeys: string[], minZoomT = 0.32, maxZoomT = 0.56): void {
+  const seen = new Set<string>();
+  const pts: Array<{ x: number; y: number; z: number }> = [];
+  for (const k of hexKeys) {
+    if (seen.has(k)) continue;
+    seen.add(k);
+    const t = state.tiles[k];
+    if (!t) continue;
+    const w = hexToWorld(t.q, t.r);
+    pts.push({ x: w.x, y: elevationToY(t.elevation), z: w.z });
+  }
+  if (pts.length > 0) {
+    sceneMgr.cameraCtrl.frameWorldPoints(pts, hud.getSafeViewportInsets(), minZoomT, maxZoomT);
+  }
 }
 
 function doPlaceBuilding(type: BuildingType, hexKey: string, keepBuildMode = false): void {
@@ -403,6 +426,16 @@ const hud = new GameHud(hudRoot, state, {
       blurb: era.summary,
     });
   },
+  onFocusLine: (lineId) => {
+    const line = state.lines[lineId];
+    if (line && line.stops.length > 0) {
+      frameHexKeys(
+        line.stops.map((s) => s.hexKey),
+        0.34,
+        0.56
+      );
+    }
+  },
   onFocusHex: (hexKey, closeZoom) => {
     if (hud.activeCityTownId) hud.setCityView(null);
     focusHexInSafeArea(hexKey, closeZoom ?? true);
@@ -467,7 +500,7 @@ const hud = new GameHud(hudRoot, state, {
     if (res.ok) {
       sound.unlock();
       sound.playCashChime();
-      hud.pushToast('Delivered +10 Iron & +10 Timber to Central Railworks (-$60)');
+      hud.pushToast('Delivered +10 Iron & +10 Timber to Central Railworks (-$40)');
       hud.renderInspector();
       triggerAutosave();
     } else if (res.reason) {
@@ -477,6 +510,13 @@ const hud = new GameHud(hudRoot, state, {
   onPreviewTrackPlan: (plan) => {
     const ok = Boolean(plan && plan.valid && canAffordCost(state, plan.totalCost).ok);
     railRenderer.setTrackPreview(state, plan, ok);
+    if (plan && plan.valid && plan.segmentsToAdd.length > 0) {
+      frameHexKeys(
+        plan.segmentsToAdd.map((s) => s.hexKey),
+        0.32,
+        0.54
+      );
+    }
   },
   onCommitTrackPlan: (plan, focusHexAfter) => {
     railRenderer.setTrackPreview(state, null, false);
@@ -511,6 +551,15 @@ const hud = new GameHud(hudRoot, state, {
         hud.selectHex(focusHexAfter);
       } else {
         hud.renderInspector();
+      }
+      if (plan.segmentsToAdd.length > 0) {
+        frameHexKeys(
+          plan.segmentsToAdd.map((s) => s.hexKey),
+          0.32,
+          0.54
+        );
+      } else if (focusHexAfter) {
+        focusHexInSafeArea(focusHexAfter, false);
       }
       hud.pushToast('Tracks connected!');
       triggerAutosave();

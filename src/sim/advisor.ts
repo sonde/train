@@ -350,25 +350,31 @@ export function getCostUnblockAdvice(state: GameState, cost: ResourceCost): Unbl
         kind: 'order_supply',
       });
     }
-    if (cost.iron > stock.iron && !Object.values(state.buildings).some((b) => b.type === 'iron_mine')) {
-      const ironHex = findNearestUnbuiltResource(state, 'iron');
+    if (cost.iron > stock.iron) {
+      const existingIron = Object.values(state.buildings).find((b) => b.type === 'iron_mine');
+      const ironHex = existingIron?.hexKey ?? findNearestUnbuiltResource(state, 'iron');
       if (ironHex) {
         pushUniqueShortcut(shortcuts, {
           id: `goto_iron_${ironHex}`,
-          label: 'Go to Iron Ore Deposit',
-          hint: 'Build an Iron Mine to supply ore to Millbrook.',
+          label: existingIron ? 'Inspect Iron Mine & Connect Line' : 'Go to Iron Ore Deposit',
+          hint: existingIron
+            ? 'Ensure a connected Train Station sits beside Iron Mine on a Freight Line.'
+            : 'Build an Iron Mine & Station to supply ore to Millbrook.',
           kind: 'focus_hex',
           hexKey: ironHex,
         });
       }
     }
-    if (cost.timber > stock.timber && !Object.values(state.buildings).some((b) => b.type === 'lumber_camp')) {
-      const forestHex = findNearestUnbuiltResource(state, 'forest');
+    if (cost.timber > stock.timber) {
+      const existingForest = Object.values(state.buildings).find((b) => b.type === 'lumber_camp');
+      const forestHex = existingForest?.hexKey ?? findNearestUnbuiltResource(state, 'forest');
       if (forestHex) {
         pushUniqueShortcut(shortcuts, {
           id: `goto_forest_${forestHex}`,
-          label: 'Go to Forest Timber Deposit',
-          hint: 'Build a Lumber Camp to harvest Timber.',
+          label: existingForest ? 'Inspect Lumber Camp & Connect Line' : 'Go to Forest Timber Deposit',
+          hint: existingForest
+            ? 'Ensure a connected Train Station sits beside Lumber Camp on a Freight Line (or wait a few seconds for local village woodlot trickle).'
+            : 'Build a Lumber Camp & Station to harvest Timber.',
           kind: 'focus_hex',
           hexKey: forestHex,
         });

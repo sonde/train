@@ -1,4 +1,4 @@
-import { getAdjacentBuildings, getHighestTownLevel } from './economy';
+import { findAdjacentTrackForStop, getAdjacentBuildings, getHighestTownLevel } from './economy';
 import { hexDistance, hexNeighbors } from './hex';
 import { getNetworkStock, getRailworksConnectedHexes } from './trackBuilder';
 import { diagnoseLineConnectivity } from './trains';
@@ -44,12 +44,17 @@ export interface GuideSnapshot {
 
 export const CHAPTER_REWARD_CASH = 120;
 
-export const STEP_REWARDS: Record<string, { cash: number; label: string }> = {
+export const STEP_REWARDS: Record<string, { cash: number; iron?: number; timber?: number; label: string }> = {
   ch1_millbrook_stop: { cash: 25, label: 'Town Station Grant' },
   ch1_first_train: { cash: 40, label: 'Locomotive Charter Grant' },
   ch1_connect_yards: { cash: 80, label: 'Supply Yard Connection Grant' },
   ch1_deposit_stop: { cash: 90, label: 'Deposit Siding Grant' },
   ch1_first_extractor: { cash: 40, label: 'Mining Permit Grant' },
+  ch2_iron_stop: { cash: 55, timber: 8, label: 'Iron Siding Timber Grant' },
+  ch2_iron_mine: { cash: 45, label: 'Iron Charter Grant' },
+  ch2_iron_line: { cash: 60, timber: 10, label: 'Iron Freight Contract' },
+  ch2_timber_stop: { cash: 55, iron: 6, label: 'Forest Siding Grant' },
+  ch2_lumber_line: { cash: 65, label: 'Timber Supply Contract' },
 };
 
 function findNearestDepositHex(state: GameState, resource: 'iron' | 'forest' | 'coal'): string | undefined {
@@ -93,6 +98,38 @@ function isBuildingConnectedToRailworks(
   const tile = state.tiles[bld.hexKey];
   if (!tile) return false;
   return hexNeighbors(tile.q, tile.r).some((nb) => rwHexes.has(nb.key));
+}
+
+function findStopHexForExtractor(state: GameState, extractorType: 'coal_mine' | 'iron_mine' | 'lumber_camp'): string | undefined {
+  for (const bld of Object.values(state.buildings)) {
+    if (bld.type !== extractorType) continue;
+    const adjStop = getAdjacentBuildings(state, bld.hexKey).find((b) => b.type === 'train_stop');
+    if (adjStop) return adjStop.hexKey;
+  }
+  return undefined;
+}
+
+function isDepositServedByRunningLine(
+  state: GameState,
+  rwHexes: Set<string>,
+  linesWithTrains: Set<string>,
+  extractorType: 'coal_mine' | 'iron_mine' | 'lumber_camp'
+): boolean {
+  for (const bld of Object.values(state.buildings)) {
+    if (bld.type !== extractorType) continue;
+    const adjStops = getAdjacentBuildings(state, bld.hexKey).filter(
+      (b) => b.type === 'train_stop' && rwHexes.has(b.hexKey)
+    );
+    for (const stop of adjStops) {
+      for (const line of Object.values(state.lines)) {
+        if (!linesWithTrains.has(line.id) || line.stops.length < 2) continue;
+        if (line.stops.some((s) => s.buildingId === stop.id) && diagnoseLineConnectivity(state, line).ok) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
 }
 
 function findDepositHexWithConnectedStop(
@@ -232,54 +269,73 @@ export function evaluateGuide(state: GameState): GuideSnapshot {
     },
   ];
 
-  // --- Chapter 2: Iron Ore & Foundry Town (Lv 2) ---
+  // --- Chapter 2: Iron Ore, Timber & Foundry Town (Lv 2) ---
   const coalMines = allBuildings.filter((b) => b.type === 'coal_mine');
   const ironMines = allBuildings.filter((b) => b.type === 'iron_mine');
   const lumberCamps = allBuildings.filter((b) => b.type === 'lumber_camp');
-  const distinctExtractorTypes = new Set(
-    allBuildings
-      .filter((b) => b.type === 'coal_mine' || b.type === 'iron_mine' || b.type === 'lumber_camp')
-      .map((b) => b.type)
-  );
 
-  let secondRes: 'iron' | 'forest' | 'coal' = 'iron';
-  if (ironMines.length === 0) secondRes = 'iron';
-  else if (lumberCamps.length === 0) secondRes = 'forest';
-  else if (coalMines.length === 0) secondRes = 'coal';
+  const ironTargetHex =
+    connectedIronDeposit ??
+    ironMines[0]?.hexKey ??
+    (state.tiles[STARTER_IRON_HEX] && !state.tiles[STARTER_IRON_HEX].buildingId && state.tiles[STARTER_IRON_HEX].resource === 'iron'
+      ? STARTER_IRON_HEX
+      : nearestIron);
+  const ironStopHex = findStopHexForExtractor(state, 'iron_mine') ?? (connectedIronDeposit ? findAdjacentTrackForStop(state, connectedIronDeposit, rwHexes) ?? undefined : undefined);
+  const ironStopDone = Boolean(connectedIronDeposit);
+  const ironMineDone = ironMines.length >= 1;
+  const ironServedByLine = isDepositServedByRunningLine(state, rwHexes, linesWithTrains, 'iron_mine');
 
-  const secondLabel =
-    secondRes === 'forest' ? 'Forest Timber' : secondRes === 'iron' ? 'Iron Ore' : 'Coal Seam';
-  const secondBldLabel =
-    secondRes === 'forest' ? 'Lumber Camp' : secondRes === 'iron' ? 'Iron Mine' : 'Coal Mine';
-
-  const starterSecondHex =
-    secondRes === 'iron' ? STARTER_IRON_HEX : secondRes === 'forest' ? STARTER_FOREST_HEX : STARTER_COAL_HEX;
-  const secondTargetHex =
-    findDepositHexWithConnectedStop(state, rwHexes, secondRes) ??
-    (state.tiles[starterSecondHex] && !state.tiles[starterSecondHex].buildingId && state.tiles[starterSecondHex].resource === secondRes
-      ? starterSecondHex
-      : findNearestDepositHex(state, secondRes));
-  const secondExtractorDone = distinctExtractorTypes.size >= 2;
-  const secondStopDone =
-    secondExtractorDone || Boolean(findDepositHexWithConnectedStop(state, rwHexes, secondRes));
+  const forestTargetHex =
+    connectedForestDeposit ??
+    lumberCamps[0]?.hexKey ??
+    (state.tiles[STARTER_FOREST_HEX] && !state.tiles[STARTER_FOREST_HEX].buildingId && state.tiles[STARTER_FOREST_HEX].resource === 'forest'
+      ? STARTER_FOREST_HEX
+      : nearestForest);
+  const timberStopHex = findStopHexForExtractor(state, 'lumber_camp');
+  const timberStopDone = Boolean(connectedForestDeposit);
+  const timberServedByLine = isDepositServedByRunningLine(state, rwHexes, linesWithTrains, 'lumber_camp');
   const maxTownLv = getHighestTownLevel(state);
 
   const ch2Steps: GuideStep[] = [
     {
       id: 'ch2_iron_stop',
-      label: `Lay passing track beside ${secondLabel} & build Station`,
-      done: secondStopDone,
-      focusHexKey: secondTargetHex,
+      label: 'Lay track past Iron Ore & build Train Station',
+      done: ironStopDone,
+      focusHexKey: ironTargetHex,
       actionKind: 'focus',
-      actionLabel: secondRes === 'forest' ? 'Go Forest' : secondRes === 'iron' ? 'Go Iron' : 'Go Coal',
+      actionLabel: 'Go Iron',
     },
     {
       id: 'ch2_iron_mine',
-      label: `Build ${secondBldLabel} & haul freight to Millbrook`,
-      done: secondExtractorDone,
-      focusHexKey: secondTargetHex,
+      label: 'Build Iron Mine at the Iron deposit',
+      done: ironMineDone,
+      focusHexKey: ironTargetHex,
       actionKind: 'focus',
-      actionLabel: `Build ${secondBldLabel.split(' ')[0]}`,
+      actionLabel: 'Build Mine',
+    },
+    {
+      id: 'ch2_iron_line',
+      label: 'Add Iron Station to a Freight Line',
+      done: ironServedByLine,
+      focusHexKey: ironStopHex ?? ironTargetHex,
+      actionKind: ironStopHex ? 'focus' : 'lines',
+      actionLabel: ironStopHex ? 'Go Station' : 'Open Lines',
+    },
+    {
+      id: 'ch2_timber_stop',
+      label: 'Lay track past Forest Timber & build Train Station',
+      done: timberStopDone,
+      focusHexKey: forestTargetHex,
+      actionKind: 'focus',
+      actionLabel: 'Go Forest',
+    },
+    {
+      id: 'ch2_lumber_line',
+      label: 'Build Lumber Camp & connect Timber Line',
+      done: lumberCamps.length >= 1 && timberServedByLine,
+      focusHexKey: lumberCamps.length === 0 ? forestTargetHex : (timberStopHex ?? forestTargetHex),
+      actionKind: 'focus',
+      actionLabel: lumberCamps.length === 0 ? 'Build Camp' : 'Go Station',
     },
     {
       id: 'ch2_town_lv2',
@@ -291,7 +347,7 @@ export function evaluateGuide(state: GameState): GuideSnapshot {
     },
   ];
 
-  // --- Chapter 3: Steel Plates, Machine Works & 2nd Train ---
+  // --- Chapter 3: Steel Ingots, Plates & Machine Works ---
   const smelters = allBuildings.filter((b) => b.type === 'smelter');
   const rollingMills = allBuildings.filter((b) => b.type === 'rolling_mill');
   const machineWorks = allBuildings.filter((b) => b.type === 'machine_works');
@@ -299,32 +355,31 @@ export function evaluateGuide(state: GameState): GuideSnapshot {
     (millbrook ? findOpenLandBeside(state, millbrook.hexKey) : undefined) ??
     (rw ? findOpenLandBeside(state, rw.hexKey) : undefined);
   const netStock = getNetworkStock(state);
-  void netStock;
 
   const ch3Steps: GuideStep[] = [
     {
       id: 'ch3_found_smelter',
-      label: 'Found an Ingot Smelter (2 Iron + 1 Coal → Ingots)',
-      done: smelters.length >= 1,
+      label: 'Build Ingot Smelter & smelt 4 Steel Ingots',
+      done: smelters.length >= 1 && ((state.stats.ingotsProduced ?? 0) >= 4 || netStock.ingots >= 4),
       focusHexKey: smelters[0]?.hexKey ?? smelterSiteHint ?? millbrook?.hexKey,
-      actionKind: 'build_smelter',
-      actionLabel: 'Build Smelter',
+      actionKind: smelters.length === 0 ? 'build_smelter' : 'focus',
+      actionLabel: smelters.length === 0 ? 'Build Smelter' : 'Check Smelter',
     },
     {
       id: 'ch3_rolling_mill',
-      label: 'Build a Steel Rolling Mill (Ingots + Coal → Plates)',
-      done: rollingMills.length >= 1,
+      label: 'Build Steel Rolling Mill & roll 4 Steel Plates',
+      done: rollingMills.length >= 1 && ((state.stats.platesProduced ?? 0) >= 4 || netStock.plates >= 4),
       focusHexKey: rollingMills[0]?.hexKey ?? smelterSiteHint ?? millbrook?.hexKey,
-      actionKind: 'build_rolling_mill',
-      actionLabel: 'Rolling Mill',
+      actionKind: rollingMills.length === 0 ? 'build_rolling_mill' : 'focus',
+      actionLabel: rollingMills.length === 0 ? 'Rolling Mill' : 'Check Mill',
     },
     {
       id: 'ch3_machine_works',
-      label: 'Build a Machine Works (Plates + Ingots → Parts)',
-      done: machineWorks.length >= 1,
+      label: 'Build Machine Works & machine 4 Parts',
+      done: machineWorks.length >= 1 && ((state.stats.partsProduced ?? 0) >= 4 || netStock.parts >= 4),
       focusHexKey: machineWorks[0]?.hexKey ?? smelterSiteHint ?? millbrook?.hexKey,
-      actionKind: 'build_machine_works',
-      actionLabel: 'Machine Works',
+      actionKind: machineWorks.length === 0 ? 'build_machine_works' : 'focus',
+      actionLabel: machineWorks.length === 0 ? 'Machine Works' : 'Check Works',
     },
     {
       id: 'ch3_second_train',
@@ -481,8 +536,8 @@ export function evaluateGuide(state: GameState): GuideSnapshot {
     },
     {
       index: 1,
-      title: 'Iron Ore & Foundry Town',
-      subtitle: 'Connect Iron Ore & grow Millbrook to Lv 2 Foundry Town',
+      title: 'Iron Ore, Timber & Foundry Town',
+      subtitle: 'Connect Iron Ore & Forest Timber lines, then grow Millbrook to Lv 2',
       steps: ch2Steps,
     },
     {
@@ -544,6 +599,11 @@ export function claimCompletedStepRewards(
       const reward = STEP_REWARDS[step.id];
       if (reward) {
         state.cash += reward.cash;
+        const rw = state.buildings[state.railworksId];
+        if (rw) {
+          if (reward.iron) rw.storage.iron = Math.min(rw.capacity, rw.storage.iron + reward.iron);
+          if (reward.timber) rw.storage.timber = Math.min(rw.capacity, rw.storage.timber + reward.timber);
+        }
         claimed.push({
           stepId: step.id,
           label: reward.label,

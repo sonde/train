@@ -166,6 +166,42 @@ export class CameraController {
     this.desiredTarget.set(x + off.dx, y, z + off.dz);
   }
 
+  frameWorldPoints(
+    points: Array<{ x: number; y: number; z: number }>,
+    insets?: ViewportInsets,
+    minZoomT = 0.32,
+    maxZoomT = 0.56
+  ): void {
+    if (points.length === 0) return;
+    this.followTrainId = null;
+    this.cityViewHexKey = null;
+    this.showcaseActive = false;
+
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    let sumY = 0;
+    for (const p of points) {
+      if (p.x < minX) minX = p.x;
+      if (p.x > maxX) maxX = p.x;
+      if (p.z < minZ) minZ = p.z;
+      if (p.z > maxZ) maxZ = p.z;
+      sumY += p.y;
+    }
+    const midX = (minX + maxX) * 0.5;
+    const midZ = (minZ + maxZ) * 0.5;
+    const avgY = sumY / points.length;
+    const span = Math.max(maxX - minX, maxZ - minZ);
+    const computedZoom = THREE.MathUtils.clamp(0.28 + span * 0.026, minZoomT, maxZoomT);
+    const nextZoomT = Math.max(this.desiredZoomT, computedZoom);
+    this.desiredZoomT = nextZoomT;
+
+    const { dist, pitchDeg, fov } = this.computeCameraPose(nextZoomT);
+    const off = this.computeSafeTargetOffset(dist, pitchDeg, fov, insets);
+    this.desiredTarget.set(midX + off.dx, avgY, midZ + off.dz);
+  }
+
   attachEvents(dom: HTMLElement, options?: { canLeftDragPan?: (e: PointerEvent) => boolean }): () => void {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;

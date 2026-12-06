@@ -522,8 +522,14 @@ export function tickBuildingsProduction(state: GameState, dt: number): void {
         }
       }
     } else if (bld.type === 'railworks' || bld.id === state.railworksId) {
-      // Riverfront starter hub naturally refills its water reservoir
+      // Riverfront starter hub naturally refills its water reservoir and avoids permanent timber/iron soft-locks
       bld.storage.water = Math.min(bld.capacity, bld.storage.water + 4.0 * dt);
+      if (bld.storage.timber < 6) {
+        bld.storage.timber = Math.min(6, bld.storage.timber + 0.35 * dt);
+      }
+      if (bld.storage.iron < 6) {
+        bld.storage.iron = Math.min(6, bld.storage.iron + 0.25 * dt);
+      }
     } else if (bld.type === 'water_tower') {
       // Water towers built right next to river slowly refill naturally
       if (isAdjacentToWater(state, bld.hexKey)) {
@@ -819,7 +825,7 @@ export function getCargoCashValue(cargo: CargoType, townElevation: number): numb
   return base[cargo] * elevBonus;
 }
 
-export const EMERGENCY_SUPPLY_COST = 60;
+export const EMERGENCY_SUPPLY_COST = 40;
 export const EMERGENCY_SUPPLY_AMOUNT = 10;
 
 export function buyEmergencyMaterials(state: GameState): { ok: boolean; reason?: string } {
