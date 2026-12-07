@@ -73,6 +73,56 @@ sceneMgr.scene.add(
 
 let openingIntroRunning = false;
 let unveilingDetailsRevealed = false;
+let preShowcaseCamera: { x: number; y: number; z: number; zoomT: number; yaw: number } | null = null;
+const CAMERA_BOOKMARK_KEY = 'iron_and_steam_camera_v1';
+
+function saveCameraBookmark(): void {
+  try {
+    if (sceneMgr.cameraCtrl.isShowcaseActive()) return;
+    localStorage.setItem(
+      CAMERA_BOOKMARK_KEY,
+      JSON.stringify({
+        x: sceneMgr.cameraCtrl.desiredTarget.x,
+        y: sceneMgr.cameraCtrl.desiredTarget.y,
+        z: sceneMgr.cameraCtrl.desiredTarget.z,
+        zoomT: sceneMgr.cameraCtrl.desiredZoomT,
+        yaw: sceneMgr.cameraCtrl.desiredYaw,
+      })
+    );
+  } catch {
+    // Ignore storage quota / private-browsing errors
+  }
+}
+
+function loadCameraBookmark(): { x: number; y: number; z: number; zoomT: number; yaw: number } | null {
+  try {
+    const raw = localStorage.getItem(CAMERA_BOOKMARK_KEY);
+    if (!raw) return null;
+    const b = JSON.parse(raw) as Partial<{ x: number; y: number; z: number; zoomT: number; yaw: number }>;
+    if (
+      typeof b.x === 'number' &&
+      typeof b.y === 'number' &&
+      typeof b.z === 'number' &&
+      typeof b.zoomT === 'number' &&
+      typeof b.yaw === 'number'
+    ) {
+      return { x: b.x, y: b.y, z: b.z, zoomT: b.zoomT, yaw: b.yaw };
+    }
+  } catch {
+    // Ignore invalid bookmark data
+  }
+  return null;
+}
+
+function restorePreShowcaseCamera(): void {
+  if (!preShowcaseCamera) return;
+  const c = preShowcaseCamera;
+  preShowcaseCamera = null;
+  sceneMgr.cameraCtrl.desiredTarget.set(c.x, c.y, c.z);
+  sceneMgr.cameraCtrl.desiredZoomT = c.zoomT;
+  sceneMgr.cameraCtrl.zoomT = c.zoomT;
+  sceneMgr.cameraCtrl.desiredYaw = c.yaw;
+}
 
 function findShowcaseAnchorBesideTown(): { x: number; y: number; z: number; tx: number; ty: number; tz: number } {
   const wsTile = state.tiles[STARTER_WORKSHOP_HEX];
@@ -157,10 +207,13 @@ function finishStandaloneUnveiling(): void {
   sceneMgr.cameraCtrl.endShowcase();
   hud.showRolloutBanner(null);
   if (wasIntro) {
+    preShowcaseCamera = null;
     hud.setIntroActive(false);
     focusHexInSafeArea(state.buildings[state.railworksId]?.hexKey ?? '0,0', true);
     hud.pushToast('Follow Step 1 of the Quick Start Guide to build Millbrook’s first Train Station!');
     triggerAutosave();
+  } else {
+    restorePreShowcaseCamera();
   }
 }
 
@@ -173,6 +226,15 @@ function startStandaloneUnveiling(opts: {
 }): void {
   openingIntroRunning = Boolean(opts.isOpeningIntro);
   unveilingDetailsRevealed = false;
+  preShowcaseCamera = !opts.isOpeningIntro
+    ? {
+        x: sceneMgr.cameraCtrl.desiredTarget.x,
+        y: sceneMgr.cameraCtrl.desiredTarget.y,
+        z: sceneMgr.cameraCtrl.desiredTarget.z,
+        zoomT: sceneMgr.cameraCtrl.desiredZoomT,
+        yaw: sceneMgr.cameraCtrl.desiredYaw,
+      }
+    : null;
   if (hud.activeCityTownId) hud.setCityView(null);
   if (hud.activeDrawer !== 'none') hud.toggleDrawer('none');
   const existingWorks = Object.values(state.buildings).find(
@@ -209,12 +271,6 @@ function startTrainRollout(trainId: string): void {
   if (hud.activeCityTownId) hud.setCityView(null);
   if (hud.activeDrawer === 'fleet' || hud.activeDrawer === 'workshop' || hud.activeDrawer === 'lines') {
     hud.toggleDrawer('none');
-  }
-  const assignedLine = train.lineId ? state.lines[train.lineId] : undefined;
-  if (assignedLine && assignedLine.stops.length >= 2) {
-    frameHexKeys(assignedLine.stops.map((s) => s.hexKey), 0.34, 0.56);
-  } else {
-    focusHexInSafeArea(train.lastHexKey, true);
   }
 }
 
@@ -377,6 +433,7 @@ function performUndo(): void {
 }
 
 function triggerAutosave(): void {
+  saveCameraBookmark();
   if (saveGame(state)) {
     hud.markSaved();
   }
@@ -459,14 +516,7 @@ const hud = new GameHud(hudRoot, state, {
     });
   },
   onFocusLine: (lineId) => {
-    const line = state.lines[lineId];
-    if (line && line.stops.length > 0) {
-      frameHexKeys(
-        line.stops.map((s) => s.hexKey),
-        0.34,
-        0.56
-      );
-    }
+    void lineId;
   },
   onFocusHex: (hexKey, closeZoom) => {
     if (hud.activeCityTownId) hud.setCityView(null);
@@ -546,13 +596,6 @@ const hud = new GameHud(hudRoot, state, {
   onPreviewTrackPlan: (plan) => {
     const ok = Boolean(plan && plan.valid && canAffordCost(state, plan.totalCost).ok);
     railRenderer.setTrackPreview(state, plan, ok);
-    if (plan && plan.valid && plan.segmentsToAdd.length > 0) {
-      frameHexKeys(
-        plan.segmentsToAdd.map((s) => s.hexKey),
-        0.32,
-        0.54
-      );
-    }
   },
   onCommitTrackPlan: (plan, focusHexAfter) => {
     railRenderer.setTrackPreview(state, null, false);
@@ -587,15 +630,6 @@ const hud = new GameHud(hudRoot, state, {
         hud.selectHex(focusHexAfter);
       } else {
         hud.renderInspector();
-      }
-      if (plan.segmentsToAdd.length > 0) {
-        frameHexKeys(
-          plan.segmentsToAdd.map((s) => s.hexKey),
-          0.32,
-          0.54
-        );
-      } else if (focusHexAfter) {
-        focusHexInSafeArea(focusHexAfter, false);
       }
       hud.pushToast('Tracks connected!');
       triggerAutosave();
@@ -1086,12 +1120,25 @@ window.addEventListener('keydown', (e) => {
 });
 
 window.addEventListener('resize', () => sceneMgr.resize());
-window.addEventListener('beforeunload', () => saveGame(state));
+window.addEventListener('beforeunload', () => {
+  saveCameraBookmark();
+  saveGame(state);
+});
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) triggerAutosave();
 });
 
-sceneMgr.cameraCtrl.focusOn(0, 0.45, 0, true, hud.getSafeViewportInsets());
+const savedCam = restoredSave ? loadCameraBookmark() : null;
+if (savedCam) {
+  sceneMgr.cameraCtrl.desiredTarget.set(savedCam.x, savedCam.y, savedCam.z);
+  sceneMgr.cameraCtrl.target.set(savedCam.x, savedCam.y, savedCam.z);
+  sceneMgr.cameraCtrl.desiredZoomT = savedCam.zoomT;
+  sceneMgr.cameraCtrl.zoomT = savedCam.zoomT;
+  sceneMgr.cameraCtrl.desiredYaw = savedCam.yaw;
+  sceneMgr.cameraCtrl.yaw = savedCam.yaw;
+} else {
+  sceneMgr.cameraCtrl.focusOn(0, 0.45, 0, true, hud.getSafeViewportInsets());
+}
 if (restoredSave) {
   hud.markSaved();
   const elapsedSec = state.lastSavedAtMs > 0 ? Math.max(0, (Date.now() - state.lastSavedAtMs) / 1000) : 0;
@@ -1197,21 +1244,9 @@ function frame(now: number): void {
       hud.revealRolloutBannerDetails();
     }
     if (rolloutRes.finished) {
-      if (openingIntroRunning) {
-        finishStandaloneUnveiling();
-      } else {
-        buildingRenderer.hiddenBuildingId = null;
-        sceneMgr.cameraCtrl.endShowcase();
-        hud.showRolloutBanner(null);
-      }
+      finishStandaloneUnveiling();
     } else if (!sceneMgr.cameraCtrl.isShowcaseActive()) {
-      if (openingIntroRunning) {
-        finishStandaloneUnveiling();
-      } else {
-        buildingRenderer.hiddenBuildingId = null;
-        rolloutShowcase.stop();
-        hud.showRolloutBanner(null);
-      }
+      finishStandaloneUnveiling();
     } else {
       sceneMgr.cameraCtrl.updateShowcaseTarget(
         rolloutRes.targetX,
