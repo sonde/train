@@ -1,4 +1,4 @@
-import { hexDistance, hexNeighbors, oppositePort } from './hex';
+import { canonicalPorts, hexDistance, hexNeighbors, isValidRailPair, oppositePort } from './hex';
 import { HISTORICAL_ERAS, getLocoEraIndex, isLocoUnlockedByHistory } from './history';
 import {
   canAffordCost,
@@ -23,9 +23,14 @@ import {
   WAGON_SPECS,
   WagonType,
 } from './types';
-import { STARTER_COAL_HEX, emptyStorage } from './worldGen';
+import { STARTER_COAL_HEX, STARTER_WORKSHOP_HEX, emptyStorage } from './worldGen';
 
-export function countConnectedRailHexes(state: GameState, startHexKey: string, limit = 6): number {
+export function countConnectedRailHexes(
+  state: GameState,
+  startHexKey: string,
+  limit = 6,
+  ignoreHexKeys?: Set<string>
+): number {
   const startTile = state.tiles[startHexKey];
   if (!startTile || startTile.rails.length === 0) return 0;
 
@@ -38,7 +43,7 @@ export function countConnectedRailHexes(state: GameState, startHexKey: string, l
     for (const rail of tile.rails) {
       for (const port of [rail.portA, rail.portB]) {
         const nb = hexNeighbors(tile.q, tile.r)[port];
-        if (!nb || visited.has(nb.key)) continue;
+        if (!nb || visited.has(nb.key) || ignoreHexKeys?.has(nb.key)) continue;
         const nbTile = state.tiles[nb.key];
         if (!nbTile || nbTile.rails.length === 0) continue;
         const opp = oppositePort(port);
@@ -283,6 +288,7 @@ export function expandTownStationOnGrowth(
   const adjStops = getAdjacentBuildings(state, town.hexKey).filter((b) => b.type === 'train_stop');
   if (adjStops.length === 0) return { expanded: false };
 
+  const primaryStop = adjStops.find((s) => s.hexKey === '0,-1') ?? adjStops[0];
   let expanded = false;
   let upgradedStop: Building | undefined;
   for (const st of adjStops) {
@@ -294,89 +300,90 @@ export function expandTownStationOnGrowth(
     }
   }
 
-  let newPlatform: Building | undefined;
-  const targetPlatforms = Math.min(3, town.level);
-  if (adjStops.length < targetPlatforms) {
-    const nbs = hexNeighbors(townTile.q, townTile.r);
-    const dirLabels = ['East', 'NE', 'NW', 'West', 'SW', 'SE'];
+  const stTile = state.tiles[primaryStop.hexKey];
+  if (!stTile) return { expanded, upgradedStop };
 
-    // Pick an open flat neighbor beside town for an independent branch platform
-    // (preferring an unexplored direction not yet touched by track)
-    let bestSpot: { nb: (typeof nbs)[number]; tile: (typeof state.tiles)[string]; score: number } | null = null;
-    for (const nb of nbs) {
-      const spot = state.tiles[nb.key];
-      if (!spot || spot.elevation < 1 || spot.buildingId || spot.rails.length > 0) continue;
-      const touchesExistingTrack = hexNeighbors(spot.q, spot.r).some((snb) => {
-        const st = state.tiles[snb.key];
-        return Boolean(st && st.rails.length > 0);
-      });
-      const score = (touchesExistingTrack ? 0 : 20) + (spot.resource === 'none' ? 5 : 0);
-      if (!bestSpot || score > bestSpot.score) {
-        bestSpot = { nb, tile: spot, score };
-      }
-    }
-
-    if (bestSpot) {
-      const { nb, tile: spot } = bestSpot;
-      const inwardPort = oppositePort(nb.port);
-      let bestAxis = 0;
-      let bestAxisScore = -Infinity;
-      for (let axis = 0; axis < 3; axis++) {
-        const pA = axis;
-        const pB = axis + 3;
-        if (pA === inwardPort || pB === inwardPort) continue;
-        const nbA = state.tiles[hexNeighbors(spot.q, spot.r)[pA]?.key ?? ''];
-        const nbB = state.tiles[hexNeighbors(spot.q, spot.r)[pB]?.key ?? ''];
-        let axScore = 0;
-        if (nbA && !nbA.buildingId) axScore += nbA.elevation >= 1 ? 3 : 1;
-        if (nbB && !nbB.buildingId) axScore += nbB.elevation >= 1 ? 3 : 1;
-        if (axScore > bestAxisScore) {
-          bestAxisScore = axScore;
-          bestAxis = axis;
-        }
-      }
-
-      spot.rails.push({
-        portA: bestAxis,
-        portB: bestAxis + 3,
-        elevA: spot.elevation,
-        elevB: spot.elevation,
+  const addTurnout = (
+    pA: number,
+    pB: number,
+    stubKey?: string,
+    stubPorts?: [number, number]
+  ): boolean => {
+    if (stTile.rails.length >= Math.min(4, Math.max(2, primaryStop.level + 1))) return false;
+    const [ca, cb] = canonicalPorts(pA, pB);
+    let added = false;
+    if (!stTile.rails.some((r) => r.portA === ca && r.portB === cb)) {
+      stTile.rails.push({
+        portA: ca,
+        portB: cb,
+        elevA: stTile.elevation,
+        elevB: stTile.elevation,
         kind: 'flat',
         tier: 'iron',
       });
+      added = true;
+    }
+    if (stubKey && stubPorts) {
+      const nb = state.tiles[stubKey];
+      if (nb && nb.elevation >= 1 && !nb.buildingId && nb.rails.length === 0) {
+        const [sa, sb] = canonicalPorts(stubPorts[0], stubPorts[1]);
+        nb.rails.push({
+          portA: sa,
+          portB: sb,
+          elevA: nb.elevation,
+          elevB: nb.elevation,
+          kind: 'flat',
+          tier: 'iron',
+        });
+      }
+    }
+    return added;
+  };
 
-      const stopId = `bld_${state.nextId++}`;
-      const nbIdx = nbs.findIndex((n) => n.key === spot.key);
-      const dirName = dirLabels[nbIdx >= 0 ? nbIdx % 6 : 0] ?? 'Branch';
-      newPlatform = {
-        id: stopId,
-        type: 'train_stop',
-        hexKey: spot.key,
-        name: `${town.name} ${dirName} Platform`,
-        level: town.level,
-        storage: emptyStorage(),
-        capacity: BUILDING_SPECS.train_stop.baseCapacity + (town.level - 1) * 55,
-        totalDelivered: 0,
-      };
-      state.buildings[stopId] = newPlatform;
-      spot.buildingId = stopId;
-      spot.resource = 'none';
-      expanded = true;
-
-      state.events.push({
-        id: state.nextId++,
-        type: 'milestone',
-        hexKey: spot.key,
-        text: `${town.name} opened ${newPlatform.name} — an independent branch platform ready for a new line!`,
-        time: state.time,
-      });
-      if (state.events.length > 40) {
-        state.events.splice(0, state.events.length - 40);
+  let turnoutAdded = false;
+  if (primaryStop.hexKey === '0,-1') {
+    // Lv 2: SW turnout (0,2) onto (-1,0) aiming over the southern river toward Oakhaven
+    if (town.level >= 2) {
+      turnoutAdded = addTurnout(0, 2, '-1,0', [2, 5]) || turnoutAdded;
+    }
+    // Lv 3: NW turnout (0,4) onto (0,-2) aiming into NW highland & villages
+    if (town.level >= 3) {
+      turnoutAdded = addTurnout(0, 4, '0,-2', [1, 4]) || turnoutAdded;
+    }
+  } else if (stTile.rails.length > 0 && stTile.rails.length < Math.min(4, town.level + 1)) {
+    const nbs = hexNeighbors(stTile.q, stTile.r);
+    const existingPorts = new Set<number>();
+    for (const r of stTile.rails) {
+      existingPorts.add(r.portA);
+      existingPorts.add(r.portB);
+    }
+    for (const nb of nbs) {
+      const nbTile = state.tiles[nb.key];
+      if (!nbTile || nbTile.elevation < 1 || nbTile.buildingId || nbTile.rails.length > 0) continue;
+      const partner = Array.from(existingPorts).find((ep) => isValidRailPair(ep, nb.port));
+      if (partner === undefined) continue;
+      if (addTurnout(partner, nb.port, nb.key, [oppositePort(nb.port), nb.port])) {
+        turnoutAdded = true;
+        break;
       }
     }
   }
 
-  return { expanded, upgradedStop, newPlatform };
+  if (turnoutAdded) {
+    expanded = true;
+    state.events.push({
+      id: state.nextId++,
+      type: 'milestone',
+      hexKey: primaryStop.hexKey,
+      text: `${primaryStop.name} expanded to ${stTile.rails.length} tracks with turnout points for new lines!`,
+      time: state.time,
+    });
+    if (state.events.length > 40) {
+      state.events.splice(0, state.events.length - 40);
+    }
+  }
+
+  return { expanded, upgradedStop };
 }
 
 export function evaluateTownIndustrialization(state: GameState, town: Building): boolean {
@@ -739,7 +746,7 @@ export function canBuildTrain(
   if (!tile || tile.rails.length === 0) {
     return { ok: false, reason: 'Station has no track' };
   }
-  if (wagonTypes.length > 2 && countConnectedRailHexes(state, depot.hexKey) < 2) {
+  if (wagonTypes.length > 2 && countConnectedRailHexes(state, depot.hexKey, 6, new Set([STARTER_WORKSHOP_HEX])) < 2) {
     return {
       ok: false,
       reason: 'Extend track beyond the station before building 3+ wagons (1-hex station fits up to 2 wagons).',
@@ -824,6 +831,75 @@ function createTrainRecord(
   };
 }
 
+export function ensurePermanentEngineWorks(state: GameState): Building | null {
+  const existing = Object.values(state.buildings).find(
+    (b) => b.type === 'depot' && (b.hexKey === STARTER_WORKSHOP_HEX || b.name === 'Millbrook Engine Works')
+  );
+  if (existing) return existing;
+
+  const wsTile = state.tiles[STARTER_WORKSHOP_HEX];
+  if (!wsTile) return null;
+  if (wsTile.buildingId && state.buildings[wsTile.buildingId]?.type !== 'depot') {
+    return null;
+  }
+
+  if (wsTile.elevation < 1) wsTile.elevation = 1;
+  wsTile.resource = 'none';
+
+  // Straight SW-NE side track through Engine Works (SW port 2 -> Millbrook Station 0,-1, NE port 5 -> 2,-3)
+  if (!wsTile.rails.some((r) => r.portA === 2 && r.portB === 5)) {
+    wsTile.rails.push({
+      portA: 2,
+      portB: 5,
+      elevA: wsTile.elevation,
+      elevB: wsTile.elevation,
+      kind: 'flat',
+      tier: 'iron',
+    });
+  }
+
+  // Add turnout switch (W port 3 -> NE port 5) on Millbrook Station (0,-1) connecting into the workshop siding
+  const stTile = state.tiles['0,-1'];
+  if (stTile && stTile.rails.length > 0) {
+    if (!stTile.rails.some((r) => r.portA === 3 && r.portB === 5)) {
+      stTile.rails.push({
+        portA: 3,
+        portB: 5,
+        elevA: stTile.elevation,
+        elevB: stTile.elevation,
+        kind: 'flat',
+        tier: 'iron',
+      });
+    }
+  }
+
+  const bldId = `bld_${state.nextId++}`;
+  const works: Building = {
+    id: bldId,
+    type: 'depot',
+    hexKey: STARTER_WORKSHOP_HEX,
+    name: 'Millbrook Engine Works',
+    level: 1,
+    trackAxis: 2,
+    storage: emptyStorage(),
+    capacity: BUILDING_SPECS.depot.baseCapacity,
+    totalDelivered: 0,
+  };
+  state.buildings[bldId] = works;
+  wsTile.buildingId = bldId;
+  state.events.push({
+    id: state.nextId++,
+    type: 'milestone',
+    hexKey: STARTER_WORKSHOP_HEX,
+    text: 'Millbrook Engine Works opened on the NE side track!',
+    time: state.time,
+  });
+  if (state.events.length > 40) {
+    state.events.splice(0, state.events.length - 40);
+  }
+  return works;
+}
+
 export function buildTrainAtDepot(
   state: GameState,
   depotId: string,
@@ -845,6 +921,7 @@ export function buildTrainAtDepot(
   const rail = tile.rails[0];
   const train = createTrainRecord(state, depot.hexKey, rail.portA, rail.portB, locoType, wagonTypes, lineId, customName);
   state.trains[train.id] = train;
+  ensurePermanentEngineWorks(state);
   return { ok: true, train };
 }
 
@@ -1202,7 +1279,7 @@ export function addWagonToTrain(
   if (train.wagons.length >= 5) {
     return { ok: false, reason: 'Maximum 5 wagons per trainset' };
   }
-  if (!train.parkedInYard && train.wagons.length >= 2 && countConnectedRailHexes(state, train.lastHexKey) < 2) {
+  if (!train.parkedInYard && train.wagons.length >= 2 && countConnectedRailHexes(state, train.lastHexKey, 6, new Set([STARTER_WORKSHOP_HEX])) < 2) {
     return {
       ok: false,
       reason: 'Extend track beyond the station before coupling 3+ wagons (1-hex siding fits up to 2 wagons).',
@@ -1268,16 +1345,40 @@ export function replaceTrainWagon(
 
   const oldCost = WAGON_SPECS[oldWagon.type].cost;
   const nc = newSpec.cost;
+  const isUnlaunched = Boolean(
+    train.parkedInYard ||
+      !train.lineId ||
+      (state.lines[train.lineId]?.stops.length ?? 0) < 2 ||
+      train.wagons.every((w) => w.amount < 0.5)
+  );
+  const tradeRate = isUnlaunched ? 1.0 : 0.5;
+  const creditCash = Math.floor(oldCost.cash * tradeRate);
+  const creditIron = Math.floor(oldCost.iron * tradeRate);
+  const creditTimber = Math.floor(oldCost.timber * tradeRate);
+  const creditCoal = Math.floor((oldCost.coal ?? 0) * tradeRate);
   const netCost: ResourceCost = {
-    cash: Math.max(0, nc.cash - Math.floor(oldCost.cash * 0.5)),
-    iron: Math.max(0, nc.iron - Math.floor(oldCost.iron * 0.5)),
-    timber: Math.max(0, nc.timber - Math.floor(oldCost.timber * 0.5)),
-    coal: Math.max(0, (nc.coal ?? 0) - Math.floor((oldCost.coal ?? 0) * 0.5)),
+    cash: Math.max(0, nc.cash - creditCash),
+    iron: Math.max(0, nc.iron - creditIron),
+    timber: Math.max(0, nc.timber - creditTimber),
+    coal: Math.max(0, (nc.coal ?? 0) - creditCoal),
   };
 
   const afford = canAffordCost(state, netCost);
   if (!afford.ok) return afford;
   spendCost(state, netCost);
+
+  if (isUnlaunched) {
+    const surplus: ResourceCost = {
+      cash: Math.max(0, creditCash - nc.cash),
+      iron: Math.max(0, creditIron - nc.iron),
+      timber: Math.max(0, creditTimber - nc.timber),
+      coal: Math.max(0, creditCoal - (nc.coal ?? 0)),
+    };
+    if (surplus.cash > 0) state.cash += surplus.cash;
+    if (surplus.iron > 0 || surplus.timber > 0 || (surplus.coal ?? 0) > 0) {
+      refundMaterialsToRailworks(state, { ...surplus, cash: 0 });
+    }
+  }
 
   train.wagons[wagonIndex] = {
     type: newType,
@@ -3095,8 +3196,14 @@ export function getYardCapacity(state: GameState): YardCapacityInfo {
   let maxLocoStalls = 2;
   let maxWagonStalls = 6;
   for (const y of yards) {
-    maxLocoStalls += 2 * y.level;
-    maxWagonStalls += 4 * y.level;
+    // Starter Millbrook Engine Works houses the base 2 loco / 6 wagon stalls; upgrades & extra yards expand capacity
+    if (y.hexKey === STARTER_WORKSHOP_HEX && y.name === 'Millbrook Engine Works') {
+      maxLocoStalls += 2 * Math.max(0, y.level - 1);
+      maxWagonStalls += 4 * Math.max(0, y.level - 1);
+    } else {
+      maxLocoStalls += 2 * y.level;
+      maxWagonStalls += 4 * y.level;
+    }
   }
   const usedLocoStalls = Object.values(state.trains).filter((t) => Boolean(t.parkedInYard)).length;
   const usedWagonStalls = (state.yardWagons ?? []).length;
@@ -3164,6 +3271,7 @@ export function manufactureLocomotiveToYard(
     { yardBuildingId: yard.id }
   );
   state.trains[train.id] = train;
+  ensurePermanentEngineWorks(state);
   return { ok: true, train };
 }
 
@@ -3280,7 +3388,7 @@ export function coupleWagonFromYard(
   if (train.wagons.length >= 5) {
     return { ok: false, reason: 'Maximum 5 wagons per trainset' };
   }
-  if (!train.parkedInYard && train.wagons.length >= 2 && countConnectedRailHexes(state, train.lastHexKey) < 2) {
+  if (!train.parkedInYard && train.wagons.length >= 2 && countConnectedRailHexes(state, train.lastHexKey, 6, new Set([STARTER_WORKSHOP_HEX])) < 2) {
     return {
       ok: false,
       reason: 'Extend track beyond the station before coupling 3+ wagons (1-hex siding fits up to 2 wagons).',
@@ -3468,4 +3576,58 @@ export function dispatchTrainFromYard(
   train.currentStopIndex = 0;
   train.status = train.lineId ? 'running' : 'idle';
   return { ok: true, train, spawnName: spawn.name };
+}
+
+export function getLineWagonRecommendation(
+  state: GameState,
+  line: TrainLine
+): { recommendedWagon: WagonType; cargoLabel: string; requiredCargos: CargoType[] } {
+  const cargos = new Set<CargoType>();
+  let townStopCount = 0;
+  for (const st of line.stops) {
+    if (st.cargoFilter && st.cargoFilter !== 'any') {
+      cargos.add(st.cargoFilter);
+    }
+    const adj = getAdjacentBuildings(state, st.hexKey);
+    for (const b of adj) {
+      if (b.type === 'coal_mine') cargos.add('coal');
+      else if (b.type === 'iron_mine') cargos.add('iron');
+      else if (b.type === 'lumber_camp') cargos.add('timber');
+      else if (b.type === 'water_pump') cargos.add('water');
+      else if (b.type === 'cattle_ranch') cargos.add('livestock');
+      else if (b.type === 'smelter') cargos.add('ingots');
+      else if (b.type === 'rolling_mill') cargos.add('plates');
+      else if (b.type === 'machine_works') cargos.add('parts');
+      else if (b.type === 'ski_resort') cargos.add('passengers');
+    }
+    if (adj.some((b) => b.type === 'town')) {
+      townStopCount++;
+    }
+  }
+  if (townStopCount >= 2 && cargos.size === 0) {
+    cargos.add('passengers');
+  }
+  const requiredCargos = Array.from(cargos);
+  let recommendedWagon: WagonType = 'hopper';
+  let cargoLabel = 'Coal / Iron Ore';
+  if (requiredCargos.includes('passengers') && (state.currentEraIndex ?? 0) >= 2) {
+    recommendedWagon = 'coach';
+    cargoLabel = 'Passengers';
+  } else if (requiredCargos.includes('livestock') && (state.currentEraIndex ?? 0) >= 3) {
+    recommendedWagon = 'livestock';
+    cargoLabel = 'Livestock';
+  } else if (requiredCargos.includes('parts')) {
+    recommendedWagon = 'boxcar';
+    cargoLabel = 'Machine Parts';
+  } else if (requiredCargos.includes('timber') || requiredCargos.includes('ingots') || requiredCargos.includes('plates')) {
+    recommendedWagon = 'flatbed';
+    cargoLabel = requiredCargos.includes('timber') ? 'Timber' : 'Metalwork';
+  } else if (requiredCargos.includes('water')) {
+    recommendedWagon = 'tanker';
+    cargoLabel = 'Water';
+  } else if (requiredCargos.includes('coal') || requiredCargos.includes('iron')) {
+    recommendedWagon = 'hopper';
+    cargoLabel = 'Coal / Iron Ore';
+  }
+  return { recommendedWagon, cargoLabel, requiredCargos };
 }

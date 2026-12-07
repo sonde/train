@@ -38,7 +38,7 @@ import {
 import { getTrainCarTransforms } from './sim/trains';
 import { BUILDING_SPECS, Building, BuildingType, CargoType, GameState, LocoType, RAIL_COSTS, STEEL_UPGRADE_COST, WAGON_SPECS } from './sim/types';
 import { UndoStack } from './sim/undo';
-import { createNewGame } from './sim/worldGen';
+import { STARTER_WORKSHOP_EXIT_HEX, STARTER_WORKSHOP_HEX, createNewGame } from './sim/worldGen';
 import './style.css';
 import { GameHud } from './ui/hud';
 
@@ -72,8 +72,27 @@ sceneMgr.scene.add(
 );
 
 let openingIntroRunning = false;
+let unveilingDetailsRevealed = false;
 
 function findShowcaseAnchorBesideTown(): { x: number; y: number; z: number; tx: number; ty: number; tz: number } {
+  const wsTile = state.tiles[STARTER_WORKSHOP_HEX];
+  const exitTile = state.tiles[STARTER_WORKSHOP_EXIT_HEX];
+  if (wsTile && exitTile && wsTile.elevation >= 1) {
+    const wA = hexToWorld(wsTile.q, wsTile.r);
+    const wB = hexToWorld(exitTile.q, exitTile.r);
+    const dx = wB.x - wA.x;
+    const dz = wB.z - wA.z;
+    const len = Math.hypot(dx, dz) || 1;
+    return {
+      x: wA.x,
+      y: elevationToY(wsTile.elevation),
+      z: wA.z,
+      tx: dx / len,
+      ty: 0,
+      tz: dz / len,
+    };
+  }
+
   const town =
     state.buildings[state.railworksId] ??
     Object.values(state.buildings).find((b) => b.type === 'town');
@@ -132,6 +151,8 @@ function findShowcaseAnchorBesideTown(): { x: number; y: number; z: number; tx: 
 function finishStandaloneUnveiling(): void {
   const wasIntro = openingIntroRunning;
   openingIntroRunning = false;
+  unveilingDetailsRevealed = false;
+  buildingRenderer.hiddenBuildingId = null;
   rolloutShowcase.stop();
   sceneMgr.cameraCtrl.endShowcase();
   hud.showRolloutBanner(null);
@@ -151,8 +172,13 @@ function startStandaloneUnveiling(opts: {
   isOpeningIntro?: boolean;
 }): void {
   openingIntroRunning = Boolean(opts.isOpeningIntro);
+  unveilingDetailsRevealed = false;
   if (hud.activeCityTownId) hud.setCityView(null);
   if (hud.activeDrawer !== 'none') hud.toggleDrawer('none');
+  const existingWorks = Object.values(state.buildings).find(
+    (b) => b.type === 'depot' && (b.hexKey === STARTER_WORKSHOP_HEX || b.name === 'Millbrook Engine Works')
+  );
+  buildingRenderer.hiddenBuildingId = existingWorks?.id ?? null;
   const model = trainRenderer.createShowcaseModel(opts.locoType);
   const anchor = findShowcaseAnchorBesideTown();
   const camPose = rolloutShowcase.startStandalone(opts.locoType, model, anchor);
@@ -167,7 +193,8 @@ function startStandaloneUnveiling(opts: {
     (locoType) => {
       finishStandaloneUnveiling();
       hud.openUpgradeForLoco(locoType);
-    }
+    },
+    true
   );
   sceneMgr.cameraCtrl.startShowcase(camPose.targetX, camPose.targetY, camPose.targetZ, camPose.yaw);
   sound.unlock();
@@ -1165,10 +1192,15 @@ function frame(now: number): void {
   // Construction Hall Rollout Showcase update
   const rolloutRes = rolloutShowcase.update(dt);
   if (rolloutRes) {
+    if (rolloutRes.settled && !unveilingDetailsRevealed) {
+      unveilingDetailsRevealed = true;
+      hud.revealRolloutBannerDetails();
+    }
     if (rolloutRes.finished) {
       if (openingIntroRunning) {
         finishStandaloneUnveiling();
       } else {
+        buildingRenderer.hiddenBuildingId = null;
         sceneMgr.cameraCtrl.endShowcase();
         hud.showRolloutBanner(null);
       }
@@ -1176,6 +1208,7 @@ function frame(now: number): void {
       if (openingIntroRunning) {
         finishStandaloneUnveiling();
       } else {
+        buildingRenderer.hiddenBuildingId = null;
         rolloutShowcase.stop();
         hud.showRolloutBanner(null);
       }
@@ -1201,6 +1234,8 @@ function frame(now: number): void {
 
   terrainRenderer.update(morphT, timeSec);
   railRenderer.rebuildIfNeeded(state);
+  const sigState = sim.getSignalState(state);
+  railRenderer.updateSignalLights(state, sigState.index, sigState.occupancy);
   railRenderer.update(morphT, showLinesOverlay);
   buildingRenderer.sync(state, morphT, dt);
   const exhausts = trainRenderer.sync(state, morphT, timeSec, rolloutRes?.active && !rolloutRes.isStandalone ? rolloutRes : null);

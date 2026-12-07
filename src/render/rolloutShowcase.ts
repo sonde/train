@@ -19,6 +19,7 @@ export interface StandaloneShowcaseModel {
 export interface RolloutUpdateResult {
   active: boolean;
   finished: boolean;
+  settled: boolean;
   isStandalone: boolean;
   trainId: string;
   offsetAlongTrack: number;
@@ -326,6 +327,7 @@ export class RolloutShowcase {
       return {
         active: false,
         finished: true,
+        settled: false,
         isStandalone: false,
         trainId: finishedTrainId,
         offsetAlongTrack: 0,
@@ -404,6 +406,7 @@ export class RolloutShowcase {
     return {
       active: true,
       finished: false,
+      settled: heldAtRest,
       isStandalone: this.standaloneMode,
       trainId: this.trainId,
       offsetAlongTrack: offset,

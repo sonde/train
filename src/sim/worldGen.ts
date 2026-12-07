@@ -11,10 +11,12 @@ import {
   TrainState,
 } from './types';
 
-export const STARTER_VALLEY_RADIUS = 5;
+export const STARTER_VALLEY_RADIUS = 6;
 export const STARTER_COAL_HEX = '4,-2';
 export const STARTER_IRON_HEX = '-3,-2';
 export const STARTER_FOREST_HEX = '2,-4';
+export const STARTER_WORKSHOP_HEX = '1,-2';
+export const STARTER_WORKSHOP_EXIT_HEX = '2,-3';
 
 export function mulberry32(seed: number): () => number {
   let t = seed >>> 0;
@@ -162,6 +164,7 @@ export function createNewGame(seed = 4207): GameState {
     [2, 1],
     [3, 1],
     [4, 1],
+    [5, 1],
   ];
   const outerRiverWaypoints: Array<Array<[number, number]>> = [
     [
@@ -288,6 +291,33 @@ export function createNewGame(seed = 4207): GameState {
     }
   }
 
+  // Guarantee flat clear ground for Millbrook Engine Works (side track NE of Millbrook Station),
+  // station turnout stubs, and South Meadow across the southern river
+  for (const clearKey of [
+    STARTER_WORKSHOP_HEX,
+    STARTER_WORKSHOP_EXIT_HEX,
+    '-1,0',
+    '0,-2',
+    '-1,2',
+    '0,2',
+    '1,2',
+    '2,2',
+    '3,2',
+  ]) {
+    if (tiles[clearKey]) {
+      tiles[clearKey].elevation = 1;
+      tiles[clearKey].resource = 'none';
+    }
+  }
+
+  // Gentle foothill shelf leading from starter valley toward northern peaks
+  for (const hillKey of ['4,-5', '5,-5']) {
+    if (tiles[hillKey] && !tiles[hillKey].buildingId) {
+      tiles[hillKey].elevation = 2;
+      tiles[hillKey].resource = 'none';
+    }
+  }
+
   let nextId = 1;
   const genId = (prefix: string) => `${prefix}_${nextId++}`;
 
@@ -381,7 +411,7 @@ export function createNewGame(seed = 4207): GameState {
     bestTile.buildingId = id;
   };
 
-  placeTownExactOrNear('Oakhaven', 7, -7, 1);
+  placeTownExactOrNear('Oakhaven', 2, 3, 1);
 
   // Place iconic Alpine Ski Resort on nearest snowy peak (Elevation 3)
   let skiPeak: HexTile | null = null;

@@ -42,6 +42,7 @@ const ICON_COLORS: Record<BuildingType, string> = {
 
 export class BuildingRenderer {
   public readonly group = new THREE.Group();
+  public hiddenBuildingId: string | null = null;
   private visuals = new Map<string, BuildingVisual>();
   private linksGroup = new THREE.Group();
   private lastLinkSig = '';
@@ -248,81 +249,85 @@ export class BuildingRenderer {
       pipe.position.set(-0.15, 0.28, 0);
       g.add(pipe);
     } else if (bld.type === 'train_stop') {
-      // Shift platform & awning cleanly clear of track ballast and early locomotives' wide flywheels
-      const curb = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.03, 0.25), stoneMat);
-      curb.position.set(0, 0.015, 0.365);
+      const multiTrack = (tile?.rails.length ?? 1) >= 2;
+      const platZ = multiTrack ? 0.43 : 0.365;
+      const oppPlatZ = multiTrack ? -0.42 : -0.34;
+      // Shift platform & awning cleanly clear of track ballast and multi-track diverging turnouts
+      const curb = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.03, 0.24), stoneMat);
+      curb.position.set(0, 0.015, platZ);
       curb.receiveShadow = true;
       g.add(curb);
 
-      const plat = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.045, 0.22), woodMat);
-      plat.position.set(0, 0.042, 0.365);
+      const plat = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.045, 0.21), woodMat);
+      plat.position.set(0, 0.042, platZ);
       plat.receiveShadow = true;
       g.add(plat);
 
       // Neat pitched slate station platform awning with Victorian brick ticket kiosk
       const canopy = createPitchedRoof(0.64, 0.052, 0.21, roofMat, ironMat);
-      canopy.position.set(0, 0.242, 0.375);
+      canopy.position.set(0, 0.242, platZ + 0.01);
       g.add(canopy);
 
       for (const px of [-0.24, 0.24]) {
         const post = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.024, 0.19, 6), ironMat);
-        post.position.set(px, 0.145, 0.375);
+        post.position.set(px, 0.145, platZ + 0.01);
         g.add(post);
       }
 
       const kiosk = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.16, 0.12), brickMat);
-      kiosk.position.set(0, 0.14, 0.405);
+      kiosk.position.set(0, 0.14, platZ + 0.04);
       kiosk.castShadow = true;
       g.add(kiosk);
 
       const kioskWin = new THREE.Mesh(new THREE.PlaneGeometry(0.1, 0.07), warmWinMat);
-      kioskWin.position.set(0, 0.15, 0.343);
+      kioskWin.position.set(0, 0.15, platZ - 0.022);
       kioskWin.rotation.y = Math.PI;
       g.add(kioskWin);
 
       // Warm station platform lantern clear of awning
       const lampPost = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.017, 0.15, 6), ironMat);
-      lampPost.position.set(0.34, 0.135, 0.29);
+      lampPost.position.set(0.34, 0.135, platZ - 0.075);
       g.add(lampPost);
       const lantern = new THREE.Mesh(new THREE.SphereGeometry(0.026, 8, 6), warmWinMat);
-      lantern.position.set(0.34, 0.215, 0.29);
+      lantern.position.set(0.34, 0.215, platZ - 0.075);
       g.add(lantern);
 
       if (bld.level >= 2) {
         // Level 2+: opposite freight platform, goods depot shed, & brass station clock!
-        const oppositePlat = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.045, 0.2), stoneMat);
-        oppositePlat.position.set(0, 0.04, -0.34);
+        const oppositePlat = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.045, 0.18), stoneMat);
+        oppositePlat.position.set(0, 0.04, oppPlatZ);
         oppositePlat.receiveShadow = true;
         g.add(oppositePlat);
 
         const goodsShed = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.16, 0.14), brickMat);
-        goodsShed.position.set(-0.18, 0.13, -0.35);
+        goodsShed.position.set(-0.18, 0.13, oppPlatZ - 0.01);
         goodsShed.castShadow = true;
         g.add(goodsShed);
 
         const goodsRoof = createPitchedRoof(0.28, 0.06, 0.18, roofMat, ironMat);
-        goodsRoof.position.set(-0.18, 0.23, -0.35);
+        goodsRoof.position.set(-0.18, 0.23, oppPlatZ - 0.01);
         g.add(goodsRoof);
 
         const clock = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.018, 12), warmWinMat);
         clock.rotation.x = Math.PI / 2;
-        clock.position.set(0, 0.215, 0.34);
+        clock.position.set(0, 0.215, platZ - 0.025);
         g.add(clock);
       }
 
       if (bld.level >= 3) {
         // Level 3+: Arched wrought-iron & glass train shed roof + brick clocktower!
+        const archRadius = multiTrack ? 0.34 : 0.29;
         for (const archX of [-0.26, 0, 0.26]) {
           const arch = new THREE.Mesh(
-            new THREE.TorusGeometry(0.29, 0.015, 6, 14, Math.PI),
+            new THREE.TorusGeometry(archRadius, 0.015, 6, 14, Math.PI),
             ironMat
           );
           arch.rotation.y = Math.PI / 2;
-          arch.position.set(archX, 0.22, 0.02);
+          arch.position.set(archX, multiTrack ? 0.25 : 0.22, 0.02);
           g.add(arch);
         }
         const skylightGlass = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.275, 0.275, 0.56, 12, 1, false, -Math.PI * 0.35, Math.PI * 0.7),
+          new THREE.CylinderGeometry(archRadius - 0.015, archRadius - 0.015, 0.56, 12, 1, false, -Math.PI * 0.35, Math.PI * 0.7),
           new THREE.MeshStandardMaterial({
             color: '#c9e8ff',
             transparent: true,
@@ -332,11 +337,11 @@ export class BuildingRenderer {
           })
         );
         skylightGlass.rotation.z = Math.PI / 2;
-        skylightGlass.position.set(0, 0.22, 0.02);
+        skylightGlass.position.set(0, multiTrack ? 0.25 : 0.22, 0.02);
         g.add(skylightGlass);
 
         const tower = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.38, 0.14), brickMat);
-        tower.position.set(0.28, 0.23, 0.42);
+        tower.position.set(0.28, 0.23, platZ + 0.055);
         tower.castShadow = true;
         g.add(tower);
 
@@ -345,18 +350,18 @@ export class BuildingRenderer {
           bld.level >= 4 ? new THREE.MeshStandardMaterial({ color: '#d8a942', metalness: 0.75, roughness: 0.25 }) : roofMat
         );
         spire.rotation.y = Math.PI / 4;
-        spire.position.set(0.28, 0.48, 0.42);
+        spire.position.set(0.28, 0.48, platZ + 0.055);
         g.add(spire);
       }
 
       if (bld.level >= 4) {
         // Level 4 Metropolis Concourse wing & twin golden globe lamps
         const wingHall = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.2, 0.14), brickMat);
-        wingHall.position.set(-0.04, 0.15, 0.46);
+        wingHall.position.set(-0.04, 0.15, platZ + 0.095);
         wingHall.castShadow = true;
         g.add(wingHall);
         const wingRoof = createPitchedRoof(0.58, 0.08, 0.18, roofMat, ironMat);
-        wingRoof.position.set(-0.04, 0.28, 0.46);
+        wingRoof.position.set(-0.04, 0.28, platZ + 0.095);
         g.add(wingRoof);
       }
     } else if (bld.type === 'signal_box') {
@@ -963,13 +968,16 @@ export class BuildingRenderer {
     }
 
     for (const bld of Object.values(state.buildings)) {
+      const tileForSig = state.tiles[bld.hexKey];
       const yardStockSig =
         bld.type === 'depot'
           ? `${Object.values(state.trains)
               .filter((t) => t.parkedInYard && (t.yardBuildingId === bld.id || !t.yardBuildingId))
               .map((t) => `${t.id}:${t.liveryColor ?? ''}`)
               .join(',')}|${(state.yardWagons ?? []).join(',')}`
-          : undefined;
+          : bld.type === 'train_stop'
+            ? `rails:${tileForSig?.rails.length ?? 0}`
+            : undefined;
       let vis = this.visuals.get(bld.id);
       if (!vis || vis.level !== bld.level || vis.yardStockSig !== yardStockSig) {
         if (vis) this.group.remove(vis.root);
@@ -995,6 +1003,8 @@ export class BuildingRenderer {
         };
         this.visuals.set(bld.id, vis);
       }
+
+      vis.root.visible = bld.id !== this.hiddenBuildingId;
 
       // Morph 3D -> 2D icon
       const s3 = Math.max(0.001, 1 - morphT);

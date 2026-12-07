@@ -6,7 +6,7 @@ import {
   tickVillageSpawning,
 } from './economy';
 import { syncHistoricalProgress } from './history';
-import { SignalIndex, buildSignalBlocks, computeBlockOccupancy } from './signaling';
+import { BlockOccupancy, SignalIndex, buildSignalBlocks, computeBlockOccupancy } from './signaling';
 import { getNetworkStock } from './trackBuilder';
 import { tickTrains } from './trains';
 import { CargoType, GameState } from './types';
@@ -26,6 +26,7 @@ export interface OfflineCatchUpSummary {
 export class SimulationRunner {
   private signalIndex: SignalIndex | null = null;
   private lastRailSignature = '';
+  private lastOccupancy: BlockOccupancy = { blockTrains: new Map() };
 
   private computeRailSignature(state: GameState): string {
     let count = 0;
@@ -39,6 +40,16 @@ export class SimulationRunner {
 
   invalidateSignals(): void {
     this.signalIndex = null;
+  }
+
+  getSignalState(state: GameState): { index: SignalIndex | null; occupancy: BlockOccupancy } {
+    const sig = this.computeRailSignature(state);
+    if (!this.signalIndex || sig !== this.lastRailSignature) {
+      this.signalIndex = buildSignalBlocks(state);
+      this.lastRailSignature = sig;
+      this.lastOccupancy = computeBlockOccupancy(state, this.signalIndex);
+    }
+    return { index: this.signalIndex, occupancy: this.lastOccupancy };
   }
 
   step(state: GameState, rawDt: number): void {
@@ -59,6 +70,7 @@ export class SimulationRunner {
     syncHistoricalProgress(state);
     tickVillageSpawning(state);
     const occ = computeBlockOccupancy(state, this.signalIndex);
+    this.lastOccupancy = occ;
     tickTrains(state, dt, this.signalIndex, occ);
   }
 }

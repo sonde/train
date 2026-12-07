@@ -6,16 +6,25 @@ import {
   evaluateTownIndustrialization,
   getAdjacentBuildings,
   getHubStopBuilding,
+  getLineWagonRecommendation,
+  getYardCapacity,
   placeBuilding,
+  replaceTrainWagon,
   tickBuildingsProduction,
 } from '../economy';
 import { evaluateGuide } from '../guide';
-import { hexDistance, hexNeighbors } from '../hex';
+import { hexDistance } from '../hex';
 import { HISTORICAL_ERAS } from '../history';
 import { buildSignalBlocks } from '../signaling';
 import { SimulationRunner } from '../simulation';
-import { commitTrackPlan, getRailworksConnectedHexes, planTrackPath } from '../trackBuilder';
-import { createNewGame } from '../worldGen';
+import {
+  buildExactHexChainPlan,
+  commitTrackPlan,
+  getRailworksConnectedHexes,
+  planTrackPath,
+} from '../trackBuilder';
+import { findTrainPath } from '../trains';
+import { STARTER_WORKSHOP_EXIT_HEX, STARTER_WORKSHOP_HEX, createNewGame } from '../worldGen';
 
 describe('Station Auto-Expansion, Science/Economy Timeline & New Mechanics', () => {
   it('defines a complete 7-era science and economic progress timeline and spawns Frostpeak Ski Slopes', () => {
@@ -35,22 +44,41 @@ describe('Station Auto-Expansion, Science/Economy Timeline & New Mechanics', () 
     expect(guide.chapters.length).toBe(7);
   });
 
-  it('automatically upgrades existing station and adds an independent branch platform when Millbrook grows', () => {
+  it('curates starter valley, expands Millbrook Station with multi-track turnouts, and routes trains across points', () => {
     const state = createNewGame(4207);
     const millbrook = state.buildings[state.railworksId]!;
-    state.cash = 2000;
-    millbrook.storage.iron = 100;
-    millbrook.storage.timber = 100;
+    state.cash = 3000;
+    millbrook.storage.iron = 150;
+    millbrook.storage.timber = 150;
+    millbrook.storage.coal = 150;
+
+    // Curated starter valley plots & nearby Oakhaven at (2,3)
+    expect(state.tiles[STARTER_WORKSHOP_HEX].elevation).toBe(1);
+    expect(state.tiles[STARTER_WORKSHOP_HEX].resource).toBe('none');
+    expect(state.tiles[STARTER_WORKSHOP_EXIT_HEX].elevation).toBe(1);
+    expect(state.tiles['-1,0'].elevation).toBe(1);
+    expect(state.tiles['0,-2'].elevation).toBe(1);
+    const oakhaven = Object.values(state.buildings).find((b) => b.name === 'Oakhaven');
+    expect(oakhaven).toBeDefined();
+    expect(oakhaven!.hexKey).toBe('2,3');
 
     // Build starter station & extend mainline east
     const st = buildFirstStationBeside(state, millbrook.hexKey).building!;
     expect(st.level).toBe(1);
     commitTrackPlan(state, planTrackPath(state, st.hexKey, '2,-1'));
+    expect(state.tiles[st.hexKey].rails.length).toBe(1);
 
-    const stopsBefore = getAdjacentBuildings(state, millbrook.hexKey).filter((b) => b.type === 'train_stop');
-    expect(stopsBefore.length).toBe(1);
+    // Building first train constructs permanent Millbrook Engine Works on NE siding (1,-2) without inflating base stalls
+    const built = buildTrainAtDepot(state, st.id, 'penydarren_1804', ['hopper', 'flatbed'], null);
+    expect(built.ok).toBe(true);
+    const works = state.buildings[state.tiles[STARTER_WORKSHOP_HEX].buildingId ?? ''];
+    expect(works).toBeDefined();
+    expect(works!.type).toBe('depot');
+    expect(works!.name).toBe('Millbrook Engine Works');
+    expect(state.tiles[st.hexKey].rails.some((r) => r.portA === 3 && r.portB === 5)).toBe(true);
+    expect(getYardCapacity(state).maxLocoStalls).toBe(2);
 
-    // Promote Millbrook to Lv 2
+    // Promote Millbrook to Lv 2 -> multi-track turnout (0,2) onto (-1,0)
     millbrook.totalDelivered = 55;
     const promoted = evaluateTownIndustrialization(state, millbrook);
     expect(promoted).toBe(true);
@@ -58,25 +86,28 @@ describe('Station Auto-Expansion, Science/Economy Timeline & New Mechanics', () 
     expect(st.level).toBe(2);
 
     const stopsAfter = getAdjacentBuildings(state, millbrook.hexKey).filter((b) => b.type === 'train_stop');
-    expect(stopsAfter.length).toBe(2);
-    const newPlatform = stopsAfter.find((b) => b.id !== st.id)!;
-    expect(newPlatform.level).toBe(2);
-    expect(getRailworksConnectedHexes(state).has(newPlatform.hexKey)).toBe(true);
+    expect(stopsAfter.length).toBe(1);
+    expect(state.tiles[st.hexKey].rails.some((r) => r.portA === 0 && r.portB === 2)).toBe(true);
+    expect(state.tiles['-1,0'].rails.length).toBeGreaterThan(0);
+    expect(getRailworksConnectedHexes(state).has('-1,0')).toBe(true);
 
-    // Default hub remains the original Millbrook Station
+    // Train pathfinding switches smoothly across the multi-track turnout from east mainline (1,-1) to SW branch (-1,0)
+    const turnoutPath = findTrainPath(state, '1,-1', 3, 1, '-1,0');
+    expect(turnoutPath).not.toBeNull();
+    expect(turnoutPath!.some((step) => step.hexKey === st.hexKey && step.outPort === 2)).toBe(true);
+
+    // Promote Millbrook to Lv 3 (requires 150 freight + 2+ locomotives) -> adds NW turnout (0,4) onto (0,-2)
+    expect(buildTrainAtDepot(state, st.id, 'penydarren_1804', ['hopper'], null).ok).toBe(true);
+    millbrook.totalDelivered = 150;
+    state.stats.ingotsProduced = 20;
+    evaluateTownIndustrialization(state, millbrook);
+    expect(millbrook.level).toBe(3);
+    expect(state.tiles[st.hexKey].rails.some((r) => r.portA === 0 && r.portB === 4)).toBe(true);
+    expect(state.tiles['0,-2'].rails.length).toBeGreaterThan(0);
+
+    // Hub remains Millbrook Station
     expect(getHubStopBuilding(state)?.id).toBe(st.id);
-    // Destinations on the original mainline still pair with original Millbrook Station
     expect(getHubStopBuilding(state, '2,-1')?.id).toBe(st.id);
-
-    // Extending outward from the new platform pairs new destinations directly with the new platform!
-    const platTile = state.tiles[newPlatform.hexKey]!;
-    const outPort = platTile.rails[0].portA;
-    const outNb = hexNeighbors(platTile.q, platTile.r)[outPort]!;
-    const outNbTile = state.tiles[outNb.key];
-    if (outNbTile && !outNbTile.buildingId && outNbTile.elevation >= 1) {
-      expect(commitTrackPlan(state, planTrackPath(state, newPlatform.hexKey, outNbTile.key)).ok).toBe(true);
-      expect(getHubStopBuilding(state, outNbTile.key)?.id).toBe(newPlatform.id);
-    }
   });
 
   it('splits long corridors when a Semaphore Signal Box is placed on flat track', () => {
@@ -154,5 +185,74 @@ describe('Station Auto-Expansion, Science/Economy Timeline & New Mechanics', () 
     const guide = evaluateGuide(state);
     expect(guide.chapters[4].steps.find((s) => s.id === 'ch5_cattle_ranch')?.done).toBe(true);
     expect(guide.chapters[4].steps.find((s) => s.id === 'ch5_cattle_train')?.done).toBe(true);
+  });
+
+  it('supports sloped bridges across rivers, exposes live signal state, and swaps empty/mismatched wagons at 100% credit', () => {
+    const state = createNewGame(4207);
+    const runner = new SimulationRunner();
+    const mill = state.buildings[state.railworksId]!;
+    state.cash = 4000;
+    mill.storage.iron = 200;
+    mill.storage.timber = 200;
+    mill.storage.coal = 200;
+    state.currentEraIndex = 2;
+
+    // 1. Live signal state getter
+    const st = buildFirstStationBeside(state, mill.hexKey).building!;
+    commitTrackPlan(state, planTrackPath(state, st.hexKey, '3,-1'));
+    const sigState = runner.getSignalState(state);
+    expect(sigState.index).not.toBeNull();
+    expect(sigState.index!.blocks.size).toBeGreaterThan(0);
+
+    // 2. Empty mismatched train wagon replacement gives 100% credit & line recommendation flags Timber -> Flatbed
+    commitTrackPlan(state, planTrackPath(state, st.hexKey, '1,-3'));
+    const lumStop = placeBuilding(state, 'train_stop', '1,-3').building!;
+    const lumCamp = placeBuilding(state, 'lumber_camp', '2,-4');
+    expect(lumCamp.ok).toBe(true);
+    const timLine = createTrainLine(state, 'Timber Line');
+    timLine.stops.push(
+      { buildingId: lumStop.id, hexKey: lumStop.hexKey, action: 'both', cargoFilter: 'any', waitMode: 'brief' },
+      { buildingId: st.id, hexKey: st.hexKey, action: 'both', cargoFilter: 'any', waitMode: 'brief' }
+    );
+    const rec = getLineWagonRecommendation(state, timLine);
+    expect(rec.recommendedWagon).toBe('flatbed');
+    const wrongTrain = buildTrainAtDepot(state, st.id, 'rocket_1829', ['coach', 'tanker'], timLine.id).train!;
+    const cashBeforeSwap = state.cash;
+    expect(replaceTrainWagon(state, wrongTrain.id, 0, 'flatbed').ok).toBe(true);
+    expect(replaceTrainWagon(state, wrongTrain.id, 1, 'flatbed').ok).toBe(true);
+    expect(wrongTrain.wagons.map((w) => w.type)).toEqual(['flatbed', 'flatbed']);
+    // Coach (65) & Tanker (45) swapped into Flatbeds (35+35) refunds +40 cash at 100% trade-in!
+    expect(state.cash).toBe(cashBeforeSwap + 40);
+
+    // 3. Sloped trestle bridge from elev-2 plateau over elev-0 river down to elev-1 grass with dead-end flat bridge stub
+    state.tiles['-1,1'].elevation = 0;
+    state.tiles['-1,1'].rails = [
+      { portA: 1, portB: 4, elevA: 2, elevB: 2, kind: 'bridge', tier: 'iron' },
+    ];
+    state.tiles['-1,0'].elevation = 2;
+    state.tiles['-1,0'].rails = [
+      { portA: 1, portB: 4, elevA: 2, elevB: 2, kind: 'flat', tier: 'iron' },
+    ];
+    state.tiles['-1,2'].elevation = 1;
+    state.tiles['-1,2'].rails = [
+      { portA: 0, portB: 4, elevA: 1, elevB: 1, kind: 'flat', tier: 'iron' },
+    ];
+    state.tiles['0,2'].elevation = 1;
+    state.tiles['0,2'].rails = [
+      { portA: 0, portB: 3, elevA: 1, elevB: 1, kind: 'flat', tier: 'iron' },
+    ];
+
+    const bridgePlan = buildExactHexChainPlan(state, ['-1,0', '-1,1', '-1,2'], false);
+    expect(bridgePlan.valid).toBe(true);
+    expect(commitTrackPlan(state, bridgePlan).ok).toBe(true);
+    expect(state.tiles['-1,1'].rails.length).toBe(1);
+    const bridgeRail = state.tiles['-1,1'].rails[0];
+    expect(bridgeRail.kind).toBe('bridge');
+    expect(Math.min(bridgeRail.elevA, bridgeRail.elevB)).toBe(1);
+    expect(Math.max(bridgeRail.elevA, bridgeRail.elevB)).toBe(2);
+
+    const routedAcrossBridge = findTrainPath(state, '-1,0', 1, 2, '0,2');
+    expect(routedAcrossBridge).not.toBeNull();
+    expect(routedAcrossBridge!.some((step) => step.hexKey === '-1,1')).toBe(true);
   });
 });

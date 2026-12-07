@@ -1,8 +1,9 @@
 import * as THREE from 'three';
 import { elevationToY, hexNeighbors, hexToWorld, oppositePort, parseHexKey, sampleRailBezier } from '../sim/hex';
+import { BlockOccupancy, SignalIndex } from '../sim/signaling';
 import { TrackPlanResult, TrackReshapePlan } from '../sim/trackBuilder';
 import { findTrainPath } from '../sim/trains';
-import { GameState } from '../sim/types';
+import { GameState, PathStep } from '../sim/types';
 import { getBallastTexture, getStoneMasonryTexture, getWoodPlankTexture } from './textures';
 
 function pushQuad(
@@ -20,14 +21,22 @@ export class RailRenderer {
   private readonly layer3D = new THREE.Group();
   private readonly tracks2D = new THREE.Group();
   private readonly lineRibbons = new THREE.Group();
+  private readonly signalGroup = new THREE.Group();
   private readonly previewGroup = new THREE.Group();
 
   private lastSignature = '';
+  private signalEntries: Array<{
+    hexKey: string;
+    armMesh: THREE.Mesh;
+    redLampMat: THREE.MeshStandardMaterial;
+    greenLampMat: THREE.MeshStandardMaterial;
+  }> = [];
 
   constructor() {
     this.group.add(this.layer3D);
     this.group.add(this.tracks2D);
     this.group.add(this.lineRibbons);
+    this.group.add(this.signalGroup);
     this.group.add(this.previewGroup);
   }
 
@@ -62,6 +71,8 @@ export class RailRenderer {
     this.layer3D.clear();
     this.tracks2D.clear();
     this.lineRibbons.clear();
+    this.signalGroup.clear();
+    this.signalEntries = [];
 
     const sleeperGeo = new THREE.BoxGeometry(0.25, 0.026, 0.058);
     const woodTex = getWoodPlankTexture();
@@ -250,11 +261,15 @@ export class RailRenderer {
           dummy.updateMatrix();
           sleeperMatrices.push(dummy.matrix.clone());
 
-          // Bridge deck & trestle pilings
+          // Bridge deck & trestle pilings (supports both flat and sloped trestle bridges)
           if (r.kind === 'bridge') {
+            const isSlopedBridge = Math.abs(r.elevA - r.elevB) > 0.01;
             dummy.position.set(smp.x, smp.y - 0.015, smp.z);
-            dummy.quaternion.setFromUnitVectors(zAxis, new THREE.Vector3(smp.tx, 0, smp.tz).normalize());
-            dummy.scale.set(1, 1, 1);
+            dummy.quaternion.setFromUnitVectors(
+              zAxis,
+              isSlopedBridge ? dirVec : new THREE.Vector3(smp.tx, 0, smp.tz).normalize()
+            );
+            dummy.scale.set(1, 1, isSlopedBridge ? 1.18 : 1);
             dummy.updateMatrix();
             bridgeDeckMatrices.push(dummy.matrix.clone());
 
@@ -451,10 +466,13 @@ export class RailRenderer {
         const b = line.stops[(i + 1) % line.stops.length];
         const tileA = state.tiles[a.hexKey];
         if (!tileA || tileA.rails.length === 0) continue;
-        const rA = tileA.rails[0];
-        const path =
-          findTrainPath(state, a.hexKey, rA.portA, rA.elevA, b.hexKey) ??
-          findTrainPath(state, a.hexKey, rA.portB, rA.elevB, b.hexKey);
+        let path: PathStep[] | null = null;
+        for (const rA of tileA.rails) {
+          path =
+            findTrainPath(state, a.hexKey, rA.portA, rA.elevA, b.hexKey) ??
+            findTrainPath(state, a.hexKey, rA.portB, rA.elevB, b.hexKey);
+          if (path && path.length > 0) break;
+        }
         if (!path || path.length === 0) continue;
 
         for (const step of path) {
@@ -497,6 +515,157 @@ export class RailRenderer {
         this.lineRibbons.add(inst);
       }
     });
+
+    // Victorian Harp Switch Stands & Live Red/Green Semaphore Signal Posts on junctions & signal boxes
+    const standBaseGeo = new THREE.BoxGeometry(0.11, 0.028, 0.11);
+    const harpSideGeo = new THREE.CylinderGeometry(0.011, 0.014, 0.17, 6);
+    const vaneGeo = new THREE.BoxGeometry(0.065, 0.065, 0.014);
+    const sigBaseGeo = new THREE.BoxGeometry(0.09, 0.032, 0.09);
+    const sigMastGeo = new THREE.CylinderGeometry(0.013, 0.018, 0.38, 6);
+    const sigArmGeo = new THREE.BoxGeometry(0.145, 0.032, 0.016);
+    const lampHousingGeo = new THREE.BoxGeometry(0.044, 0.095, 0.046);
+    const lampLensGeo = new THREE.SphereGeometry(0.019, 8, 6);
+
+    const castIronMat = new THREE.MeshStandardMaterial({ color: '#272a2e', metalness: 0.7, roughness: 0.4 });
+    const postWhiteMat = new THREE.MeshStandardMaterial({ color: '#f2eee4', roughness: 0.65 });
+    const vaneMat = new THREE.MeshStandardMaterial({ color: '#d43c2e', roughness: 0.5 });
+    const armMat = new THREE.MeshStandardMaterial({ color: '#cf382c', roughness: 0.5 });
+
+    for (const tile of Object.values(state.tiles)) {
+      if (tile.elevation < 1 || tile.rails.length === 0) continue;
+      const bld = tile.buildingId ? state.buildings[tile.buildingId] : null;
+      const isJunction = tile.rails.length > 1;
+      const isSignalBox = bld?.type === 'signal_box';
+      if (!isJunction && !isSignalBox) continue;
+
+      const worldPos = hexToWorld(tile.q, tile.r);
+      const baseY = elevationToY(tile.elevation);
+
+      if (isJunction) {
+        const harp = new THREE.Group();
+        harp.position.set(worldPos.x + 0.34, baseY, worldPos.z + 0.28);
+        const sBase = new THREE.Mesh(standBaseGeo, castIronMat);
+        sBase.position.y = 0.014;
+        harp.add(sBase);
+
+        for (const ox of [-0.028, 0.028]) {
+          const rib = new THREE.Mesh(harpSideGeo, castIronMat);
+          rib.position.set(ox, 0.1, 0);
+          harp.add(rib);
+        }
+        const vane = new THREE.Mesh(vaneGeo, vaneMat);
+        vane.position.set(0, 0.19, 0);
+        vane.rotation.z = Math.PI / 4;
+        harp.add(vane);
+        this.signalGroup.add(harp);
+      }
+
+      const sigPost = new THREE.Group();
+      sigPost.position.set(
+        worldPos.x + (isSignalBox ? 0.26 : -0.34),
+        baseY,
+        worldPos.z + (isSignalBox ? -0.32 : -0.24)
+      );
+
+      const postBase = new THREE.Mesh(sigBaseGeo, castIronMat);
+      postBase.position.y = 0.016;
+      sigPost.add(postBase);
+
+      const mast = new THREE.Mesh(sigMastGeo, postWhiteMat);
+      mast.position.y = 0.206;
+      mast.castShadow = true;
+      sigPost.add(mast);
+
+      const housing = new THREE.Mesh(lampHousingGeo, castIronMat);
+      housing.position.set(0, 0.32, 0.016);
+      sigPost.add(housing);
+
+      const redLampMat = new THREE.MeshStandardMaterial({
+        color: '#ff3b30',
+        emissive: '#ff1e14',
+        emissiveIntensity: 0.08,
+        roughness: 0.25,
+      });
+      const greenLampMat = new THREE.MeshStandardMaterial({
+        color: '#2dd462',
+        emissive: '#19c94e',
+        emissiveIntensity: 2.2,
+        roughness: 0.25,
+      });
+
+      const redLens = new THREE.Mesh(lampLensGeo, redLampMat);
+      redLens.position.set(0, 0.345, 0.038);
+      sigPost.add(redLens);
+
+      const greenLens = new THREE.Mesh(lampLensGeo, greenLampMat);
+      greenLens.position.set(0, 0.295, 0.038);
+      sigPost.add(greenLens);
+
+      const armPivot = new THREE.Group();
+      armPivot.position.set(0, 0.37, 0.02);
+      const armMesh = new THREE.Mesh(sigArmGeo, armMat);
+      armMesh.position.set(0.068, 0, 0);
+      armMesh.castShadow = true;
+      armPivot.add(armMesh);
+      armPivot.rotation.z = -0.68;
+      sigPost.add(armPivot);
+
+      this.signalGroup.add(sigPost);
+      this.signalEntries.push({
+        hexKey: tile.key,
+        armMesh: armPivot as unknown as THREE.Mesh,
+        redLampMat,
+        greenLampMat,
+      });
+    }
+  }
+
+  updateSignalLights(state: GameState, signalIndex: SignalIndex | null, occupancy: BlockOccupancy): void {
+    if (this.signalEntries.length === 0) return;
+
+    const trainHexes = new Set<string>();
+    for (const tr of Object.values(state.trains)) {
+      if (tr.parkedInYard) continue;
+      if (tr.status === 'running' || tr.status === 'waiting_signal') {
+        trainHexes.add(tr.lastHexKey);
+      }
+    }
+
+    for (const entry of this.signalEntries) {
+      let occupied = trainHexes.has(entry.hexKey);
+      if (!occupied && signalIndex) {
+        const blkId = signalIndex.hexToBlock.get(entry.hexKey);
+        if (blkId && (occupancy.blockTrains.get(blkId)?.length ?? 0) > 0) {
+          occupied = true;
+        }
+        if (!occupied) {
+          const tile = state.tiles[entry.hexKey];
+          if (tile) {
+            for (const nb of hexNeighbors(tile.q, tile.r)) {
+              if (trainHexes.has(nb.key)) {
+                occupied = true;
+                break;
+              }
+              const nbBlk = signalIndex.hexToBlock.get(nb.key);
+              if (nbBlk && nbBlk !== blkId && (occupancy.blockTrains.get(nbBlk)?.length ?? 0) > 0) {
+                occupied = true;
+                break;
+              }
+            }
+          }
+        }
+      }
+
+      if (occupied) {
+        entry.armMesh.rotation.z = 0; // horizontal STOP blade
+        entry.redLampMat.emissiveIntensity = 2.6;
+        entry.greenLampMat.emissiveIntensity = 0.08;
+      } else {
+        entry.armMesh.rotation.z = -0.68; // lowered/angled CLEAR blade
+        entry.redLampMat.emissiveIntensity = 0.08;
+        entry.greenLampMat.emissiveIntensity = 2.4;
+      }
+    }
   }
 
   setTrackPreview(state: GameState, plan: TrackPlanResult | null, affordable: boolean, invalidHexKey?: string | null): void {

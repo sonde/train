@@ -111,7 +111,11 @@ export function findTrainPath(
   // Option A: Continue forward out of currentOutPort
   expandOutPort(null, startTile, currentOutPort, currentElevOut, false, 0);
 
-  // Option B: Reverse at startHex (terminus / station auto-reverse)
+  // Option B: Reverse at startHex (terminus / station auto-reverse & multi-track station switching)
+  const startBld = startTile.buildingId ? state.buildings[startTile.buildingId] : null;
+  const isStartStationOrDepot = Boolean(
+    startBld && (startBld.type === 'train_stop' || startBld.type === 'depot' || startBld.type === 'railworks')
+  );
   const startRail = startTile.rails.find(
     (r) =>
       (r.portA === currentOutPort && Math.abs(r.elevA - currentElevOut) < 0.01) ||
@@ -125,6 +129,17 @@ export function findTrainPath(
     for (const r of startTile.rails) {
       if (r.portA === currentOutPort) expandOutPort(null, startTile, r.portB, r.elevB, true, 3.5);
       if (r.portB === currentOutPort) expandOutPort(null, startTile, r.portA, r.elevA, true, 3.5);
+    }
+  }
+  if (isStartStationOrDepot && startTile.rails.length > 1) {
+    for (const r of startTile.rails) {
+      for (const [p, e] of [
+        [r.portA, r.elevA],
+        [r.portB, r.elevB],
+      ] as const) {
+        if (p === currentOutPort && Math.abs(e - currentElevOut) < 0.01) continue;
+        expandOutPort(null, startTile, p, e, true, r === startRail ? 3.5 : 3.8);
+      }
     }
   }
 
@@ -170,6 +185,18 @@ export function findTrainPath(
       if (isStation || !hasForwardTrack) {
         expandOutPort(cur, curTile, cur.entryPort, cur.elevEntry, true, cur.g + 3.5);
       }
+      if (isStation && curTile.rails.length > 1) {
+        for (const r of curTile.rails) {
+          for (const [p, e] of [
+            [r.portA, r.elevA],
+            [r.portB, r.elevB],
+          ] as const) {
+            if (p === cur.exitPort && Math.abs(e - cur.elevExit) < 0.01) continue;
+            if (p === cur.entryPort && Math.abs(e - cur.elevEntry) < 0.01) continue;
+            expandOutPort(cur, curTile, p, e, true, cur.g + 3.8);
+          }
+        }
+      }
     }
   }
 
@@ -198,10 +225,14 @@ export function diagnoseLineConnectivity(
     if (!tileA || tileA.rails.length === 0) {
       return { ok: false, brokenLegIndex: i, reason: `Stop ${i + 1} has no track` };
     }
-    const rA = tileA.rails[0];
-    const p1 = findTrainPath(state, a.hexKey, rA.portA, rA.elevA, b.hexKey);
-    const p2 = p1 ?? findTrainPath(state, a.hexKey, rA.portB, rA.elevB, b.hexKey);
-    if (!p2) {
+    let foundLegPath: PathStep[] | null = null;
+    for (const rA of tileA.rails) {
+      foundLegPath =
+        findTrainPath(state, a.hexKey, rA.portA, rA.elevA, b.hexKey) ??
+        findTrainPath(state, a.hexKey, rA.portB, rA.elevB, b.hexKey);
+      if (foundLegPath) break;
+    }
+    if (!foundLegPath) {
       return {
         ok: false,
         brokenLegIndex: i,

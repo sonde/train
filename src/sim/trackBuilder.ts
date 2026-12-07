@@ -49,6 +49,10 @@ function isHalfElev(e: number): boolean {
   return Math.abs(e - Math.round(e)) > 0.1;
 }
 
+function getMaxStationTracks(bld: Building): number {
+  return bld.type === 'train_stop' ? Math.min(4, Math.max(2, bld.level + 1)) : 1;
+}
+
 function canSupportTrackOnTile(state: GameState, tile: HexTile, portIn: number, portOut: number): boolean {
   if (!tile.buildingId) return true;
   const bld = state.buildings[tile.buildingId];
@@ -56,6 +60,10 @@ function canSupportTrackOnTile(state: GameState, tile: HexTile, portIn: number, 
   const spec = BUILDING_SPECS[bld.type];
   if (!spec.trackMounted) return false;
   const [ca, cb] = canonicalPorts(portIn, portOut);
+  if (bld.type === 'train_stop') {
+    if (tile.rails.some((r) => r.portA === ca && r.portB === cb)) return true;
+    return isValidRailPair(ca, cb) && tile.rails.length < getMaxStationTracks(bld);
+  }
   if (tile.rails.length > 0) {
     return tile.rails.some((r) => r.portA === ca && r.portB === cb);
   }
@@ -63,8 +71,26 @@ function canSupportTrackOnTile(state: GameState, tile: HexTile, portIn: number, 
   return ca === bld.trackAxis && cb === bld.trackAxis + 3;
 }
 
-function getBuildingAllowedPorts(tile: HexTile, bldAxis: number | undefined): Set<number> {
+function getBuildingAllowedPorts(tile: HexTile, bld: Building): Set<number> {
   const ports = new Set<number>();
+  if (bld.type === 'train_stop') {
+    if (tile.rails.length < getMaxStationTracks(bld)) {
+      if (tile.rails.length === 0) {
+        for (let p = 0; p < 6; p++) ports.add(p);
+        return ports;
+      }
+      for (const r of tile.rails) {
+        ports.add(r.portA);
+        ports.add(r.portB);
+        for (let p = 0; p < 6; p++) {
+          if (isValidRailPair(p, r.portA) || isValidRailPair(p, r.portB)) {
+            ports.add(p);
+          }
+        }
+      }
+      return ports;
+    }
+  }
   if (tile.rails.length > 0) {
     for (const r of tile.rails) {
       ports.add(r.portA);
@@ -72,9 +98,9 @@ function getBuildingAllowedPorts(tile: HexTile, bldAxis: number | undefined): Se
     }
     return ports;
   }
-  if (bldAxis !== undefined) {
-    ports.add(bldAxis);
-    ports.add(bldAxis + 3);
+  if (bld.trackAxis !== undefined) {
+    ports.add(bld.trackAxis);
+    ports.add(bld.trackAxis + 3);
   }
   return ports;
 }
@@ -91,18 +117,21 @@ function classifySegment(
   const straight = isStraightRailPair(portIn, portOut);
   const diff = Math.abs(elevIn - elevOut);
 
-  // Ramps must be straight and on land
+  // Ramps & sloped trestle bridges (must be straight)
   if (diff > 0.01) {
-    if (!straight || tile.elevation < 1) return null;
+    if (!straight) return null;
     if (Math.abs(diff - 0.5) > 0.01 && Math.abs(diff - 1.0) > 0.01) return null;
     const minE = Math.min(elevIn, elevOut);
     const maxE = Math.max(elevIn, elevOut);
-    // Ramps always sit ABOVE the lower hex terrain (tile.elevation .. tile.elevation + 1)
-    // so tracks never get clipped or buried inside an upper cliff hex.
-    if (minE < tile.elevation - 0.01 || maxE > tile.elevation + 1.01) {
-      return null;
+    // Earth/stone ramps always sit ABOVE land terrain (tile.elevation .. tile.elevation + 1)
+    if (tile.elevation >= 1 && minE >= tile.elevation - 0.01 && maxE <= tile.elevation + 1.01) {
+      return 'ramp';
     }
-    return 'ramp';
+    // Sloped trestle bridge above water or lower terrain connecting different elevations cleanly
+    if (minE >= 1 - 0.01 && minE > tile.elevation + 0.01 && maxE - tile.elevation <= 2.01) {
+      return 'bridge';
+    }
+    return null;
   }
 
   // Flat level at tile.elevation (cannot be half-elevation flat)
@@ -154,6 +183,7 @@ interface AStarNode {
   f: number;
   parent: AStarNode | null;
   seg: PlannedRailSegment | null;
+  rem?: { hexKey: string; rail: RailConnection } | null;
 }
 
 interface PlanTrackOptions {
@@ -310,9 +340,9 @@ export function planTrackPath(
     const outPort = nb.port;
     const inPort = oppositePort(outPort);
 
-    // If startTile has a track-mounted building, must exit along its existing rail / trackAxis
+    // If startTile has a track-mounted building, must exit along its allowed ports
     if (startBld) {
-      const allowed = getBuildingAllowedPorts(startTile, startBld.trackAxis);
+      const allowed = getBuildingAllowedPorts(startTile, startBld);
       if (!allowed.has(outPort)) continue;
     } else if (startTile.rails.length > 0 && connectedStartPorts.size > 0) {
       const hasPort = startTile.rails.some((r) => r.portA === outPort || r.portB === outPort);
@@ -393,6 +423,58 @@ export function planTrackPath(
         }
       }
     }
+
+    // Re-slope an existing unused dead-end flat bridge/rail stub on startTile (e.g. elev-2 bridge hovering above elev-1 land)
+    if (!startBld && startTile.rails.length === 1 && !isTrackHexInUse(state, startTile.key)) {
+      const sr = startTile.rails[0];
+      const backPort = oppositePort(outPort);
+      const backIsA = sr.portA === backPort && sr.portB === outPort;
+      const backIsB = sr.portB === backPort && sr.portA === outPort;
+      if (backIsA || backIsB) {
+        const backElev = backIsA ? sr.elevA : sr.elevB;
+        const fwdElev = backIsA ? sr.elevB : sr.elevA;
+        if (
+          isHexPortLinked(state, startTile, backPort, backElev) &&
+          !isHexPortLinked(state, startTile, outPort, fwdElev)
+        ) {
+          const [spA, spB] = canonicalPorts(backPort, outPort);
+          const nbInPort = oppositePort(outPort);
+          const h = nbDistToEnd * 14;
+          for (const exitE of [backElev - 1, backElev - 0.5, backElev + 0.5, backElev + 1]) {
+            if (isHalfElev(exitE) && nbTile.elevation === 0 && exitE < 1.49) continue;
+            const kind = classifySegment(startTile, backPort, outPort, backElev, exitE);
+            if (!kind) continue;
+            const eA = spA === backPort ? backElev : exitE;
+            const eB = spB === outPort ? exitE : backElev;
+            const rc = RAIL_COSTS[kind];
+            const slopeCost =
+              initCost + rc.cash + rc.iron * 4 + rc.timber * 3 + (preferGentleGrades && Math.abs(eA - eB) > 0.75 ? 26 : 0);
+            const rKey = `${nb.key}:${nbInPort}:${exitE}`;
+            if ((bestCost.get(rKey) ?? Infinity) > slopeCost) {
+              bestCost.set(rKey, slopeCost);
+              open.push({
+                hexKey: nb.key,
+                entryPort: nbInPort,
+                entryElev: exitE,
+                g: slopeCost,
+                f: slopeCost + h,
+                parent: null,
+                seg: {
+                  hexKey: startTile.key,
+                  portA: spA,
+                  portB: spB,
+                  elevA: eA,
+                  elevB: eB,
+                  kind,
+                  alreadyExists: false,
+                },
+                rem: { hexKey: startTile.key, rail: { ...sr } },
+              });
+            }
+          }
+        }
+      }
+    }
     void inPort;
     void getBoundaryPortElevations;
   }
@@ -423,7 +505,7 @@ export function planTrackPath(
         // Also respect endBld allowed ports OR smart-merge onto existing rails without hairpin T-bone
         let validArrival = true;
         if (endBld) {
-          validArrival = getBuildingAllowedPorts(endTile, endBld.trackAxis).has(cur.entryPort);
+          validArrival = getBuildingAllowedPorts(endTile, endBld).has(cur.entryPort);
         } else if (endTile.rails.length > 0 && !options?.omitEndStub) {
           const matchingRails = endTile.rails.filter(
             (r) => Math.abs(r.elevA - cur.entryElev) < 0.01 || Math.abs(r.elevB - cur.entryElev) < 0.01
@@ -442,9 +524,10 @@ export function planTrackPath(
           break;
         }
       }
-      // Allow downhill 1-hex ramp ending on lower endTile (e.g. elev 2 -> elev 1)
+      // Allow downhill 1-hex ramp ending on empty lower endTile (e.g. elev 2 -> elev 1)
       if (
         !endBld &&
+        endTile.rails.length === 0 &&
         endTile.elevation >= 1 &&
         Math.abs(cur.entryElev - (endTile.elevation + 1)) < 0.01
       ) {
@@ -505,9 +588,28 @@ export function planTrackPath(
           stepCost += 65;
         }
 
-        // Prevent leaving onto an incompatible half-elevation unless nbTile can continue a ramp or bridge
-        if (isHalfElev(exitElev)) {
-          if (nbTile.elevation < 1) continue;
+        // Allow half-elevation only when the next tile supports a ramp or high sloped bridge
+        if (isHalfElev(exitElev) && nbTile.elevation === 0 && exitElev < 1.49) {
+          continue;
+        }
+
+        let replaceDeadStub: { hexKey: string; rail: RailConnection } | null = null;
+        if (
+          !alreadyExists &&
+          Math.abs(eA - eB) > 0.01 &&
+          tile.rails.length === 1 &&
+          !tile.buildingId &&
+          !isTrackHexInUse(state, tile.key)
+        ) {
+          const sr = tile.rails[0];
+          if (
+            sr.portA === pA &&
+            sr.portB === pB &&
+            Math.abs(sr.elevA - sr.elevB) < 0.01 &&
+            (!isHexPortLinked(state, tile, sr.portA, sr.elevA) || !isHexPortLinked(state, tile, sr.portB, sr.elevB))
+          ) {
+            replaceDeadStub = { hexKey: tile.key, rail: { ...sr } };
+          }
         }
 
         const nextInPort = oppositePort(outPort);
@@ -534,6 +636,7 @@ export function planTrackPath(
             kind,
             alreadyExists,
           },
+          rem: replaceDeadStub,
         });
       }
     }
@@ -544,14 +647,15 @@ export function planTrackPath(
   }
 
   const rawSegments: PlannedRailSegment[] = [];
+  const segmentsToRemove: Array<{ hexKey: string; rail: RailConnection }> = [];
   let walk: AStarNode | null = goalNode;
   while (walk) {
     if (walk.seg) rawSegments.push(walk.seg);
+    if (walk.rem) segmentsToRemove.push(walk.rem);
     walk = walk.parent;
   }
   rawSegments.reverse();
-
-  const segmentsToRemove: Array<{ hexKey: string; rail: RailConnection }> = [];
+  segmentsToRemove.reverse();
 
   const isPortLinked = (tile: HexTile, port: number, elev: number): boolean => {
     const nb = hexNeighbors(tile.q, tile.r)[port];
@@ -576,7 +680,7 @@ export function planTrackPath(
       const startHasPort = startTile.rails.some((r) => r.portA === startOutPort || r.portB === startOutPort);
       if (!startHasPort) {
         let partnerPort = oppositePort(startOutPort);
-        if (!startBld && startTile.rails.length > 0) {
+        if ((!startBld || startBld.type === 'train_stop') && startTile.rails.length > 0) {
           let found = false;
           for (const cp of connectedStartPorts) {
             if (isValidRailPair(cp, startOutPort)) {
@@ -598,7 +702,7 @@ export function planTrackPath(
             }
           }
           // Replace unused dead-end stub cleanly instead of leaving an extra prong
-          if (startTile.rails.length === 1 && !isTrackHexInUse(state, startTile.key)) {
+          if (!startBld && startTile.rails.length === 1 && !isTrackHexInUse(state, startTile.key)) {
             const sr = startTile.rails[0];
             const aLinked = isPortLinked(startTile, sr.portA, sr.elevA);
             const bLinked = isPortLinked(startTile, sr.portB, sr.elevB);
@@ -646,7 +750,7 @@ export function planTrackPath(
     });
   } else if (!endHasPort) {
     let endOutPort = oppositePort(endInPort);
-    if (!endBld && endTile.rails.length > 0) {
+    if ((!endBld || endBld.type === 'train_stop') && endTile.rails.length > 0) {
       let found = false;
       for (const r of endTile.rails) {
         for (const [p, e] of [
@@ -673,7 +777,7 @@ export function planTrackPath(
           }
         }
       }
-      if (endTile.rails.length === 1 && !isTrackHexInUse(state, endTile.key)) {
+      if (!endBld && endTile.rails.length === 1 && !isTrackHexInUse(state, endTile.key)) {
         const er = endTile.rails[0];
         const aLinked = isPortLinked(endTile, er.portA, er.elevA);
         const bLinked = isPortLinked(endTile, er.portB, er.elevB);
@@ -1492,7 +1596,7 @@ export function buildExactHexChainPlan(
     return emptyPlan('Cannot build track through this building');
   }
 
-  if (startBld && !getBuildingAllowedPorts(startTile, startBld.trackAxis).has(outPorts[0])) {
+  if (startBld && !getBuildingAllowedPorts(startTile, startBld).has(outPorts[0])) {
     return emptyPlan('Exit aligns against building track axis');
   }
 
@@ -1541,6 +1645,7 @@ export function buildExactHexChainPlan(
     cost: number;
     prevElev: number | null;
     seg: PlannedRailSegment | null;
+    rem?: { hexKey: string; rail: RailConnection } | null;
   }
 
   const dp: Array<Map<number, ChainDpState>> = tiles.map(() => new Map());
@@ -1560,9 +1665,51 @@ export function buildExactHexChainPlan(
         }
       }
     }
+    // Also allow replacing an unused flat dead-end bridge/rail stub with a sloped bridge/ramp on startTile
+    if (!startBld && startTile.rails.length === 1 && !isTrackHexInUse(state, startTile.key)) {
+      const sr = startTile.rails[0];
+      const backPort = oppositePort(startOutPort);
+      const backIsA = sr.portA === backPort && sr.portB === startOutPort;
+      const backIsB = sr.portB === backPort && sr.portA === startOutPort;
+      if (backIsA || backIsB) {
+        const backElev = backIsA ? sr.elevA : sr.elevB;
+        const fwdElev = backIsA ? sr.elevB : sr.elevA;
+        if (
+          isHexPortLinked(state, startTile, backPort, backElev) &&
+          !isHexPortLinked(state, startTile, startOutPort, fwdElev)
+        ) {
+          const [spA, spB] = canonicalPorts(backPort, startOutPort);
+          for (const exitE of [backElev - 1, backElev - 0.5, backElev + 0.5, backElev + 1]) {
+            if (isHalfElev(exitE) && tiles[1].elevation === 0 && exitE < 1.49) continue;
+            const kind = classifySegment(startTile, backPort, startOutPort, backElev, exitE);
+            if (!kind) continue;
+            const eA = spA === backPort ? backElev : exitE;
+            const eB = spB === startOutPort ? exitE : backElev;
+            const cost = segmentCost(kind, eA, eB, false);
+            const prev = dp[0].get(exitE);
+            if (!prev || cost < prev.cost) {
+              dp[0].set(exitE, {
+                cost,
+                prevElev: null,
+                seg: {
+                  hexKey: startTile.key,
+                  portA: spA,
+                  portB: spB,
+                  elevA: eA,
+                  elevB: eB,
+                  kind,
+                  alreadyExists: false,
+                },
+                rem: { hexKey: startTile.key, rail: { ...sr } },
+              });
+            }
+          }
+        }
+      }
+    }
   } else {
     let partnerPort = oppositePort(startOutPort);
-    if (!startBld && startTile.rails.length > 0) {
+    if ((!startBld || startBld.type === 'train_stop') && startTile.rails.length > 0) {
       let found = false;
       for (const cp of connectedStartPorts) {
         if (isValidRailPair(cp, startOutPort)) {
@@ -1583,7 +1730,7 @@ export function buildExactHexChainPlan(
           }
         }
       }
-      if (startTile.rails.length === 1 && !isTrackHexInUse(state, startTile.key)) {
+      if (!startBld && startTile.rails.length === 1 && !isTrackHexInUse(state, startTile.key)) {
         const sr = startTile.rails[0];
         const aLinked = isHexPortLinked(state, startTile, sr.portA, sr.elevA);
         const bLinked = isHexPortLinked(state, startTile, sr.portB, sr.elevB);
@@ -1610,7 +1757,7 @@ export function buildExactHexChainPlan(
         candidateExitElevs.push(sElev + 0.5, sElev + 1);
       }
       for (const exitE of candidateExitElevs) {
-        if (isHalfElev(exitE) && tiles[1].elevation < 1) continue;
+        if (isHalfElev(exitE) && tiles[1].elevation === 0 && exitE < 1.49) continue;
         const kind = classifySegment(startTile, partnerPort, startOutPort, sElev, exitE);
         if (!kind) continue;
         const eA = spA === partnerPort ? sElev : exitE;
@@ -1651,13 +1798,31 @@ export function buildExactHexChainPlan(
 
     for (const [entryElev, prevState] of dp[i - 1]) {
       for (const exitElev of VALID_ELEVS) {
-        if (isHalfElev(exitElev) && nextTile.elevation < 1) continue;
+        if (isHalfElev(exitElev) && nextTile.elevation === 0 && exitElev < 1.49) continue;
         const kind = classifySegment(tile, inP, outP, entryElev, exitElev);
         if (!kind) continue;
 
         const eA = pA === inP ? entryElev : exitElev;
         const eB = pB === outP ? exitElev : entryElev;
         const alreadyExists = segmentExists(tile, pA, pB, eA, eB);
+        let replaceDeadStub: { hexKey: string; rail: RailConnection } | null = null;
+        if (
+          !alreadyExists &&
+          Math.abs(eA - eB) > 0.01 &&
+          tile.rails.length === 1 &&
+          !tile.buildingId &&
+          !isTrackHexInUse(state, tile.key)
+        ) {
+          const sr = tile.rails[0];
+          if (
+            sr.portA === pA &&
+            sr.portB === pB &&
+            Math.abs(sr.elevA - sr.elevB) < 0.01 &&
+            (!isHexPortLinked(state, tile, sr.portA, sr.elevA) || !isHexPortLinked(state, tile, sr.portB, sr.elevB))
+          ) {
+            replaceDeadStub = { hexKey: tile.key, rail: { ...sr } };
+          }
+        }
         const totalCost = prevState.cost + segmentCost(kind, eA, eB, alreadyExists);
         const existing = dp[i].get(exitElev);
         if (!existing || totalCost < existing.cost) {
@@ -1673,6 +1838,7 @@ export function buildExactHexChainPlan(
               kind,
               alreadyExists,
             },
+            rem: replaceDeadStub,
           });
         }
       }
@@ -1710,7 +1876,7 @@ export function buildExactHexChainPlan(
     if (validLevelElev) {
       let validArrival = true;
       if (endBld) {
-        validArrival = getBuildingAllowedPorts(endTile, endBld.trackAxis).has(endInPort);
+        validArrival = getBuildingAllowedPorts(endTile, endBld).has(endInPort);
       } else if (endTile.rails.length > 0) {
         const matchingRails = endTile.rails.filter(
           (r) => Math.abs(r.elevA - entryElev) < 0.01 || Math.abs(r.elevB - entryElev) < 0.01
@@ -1732,7 +1898,7 @@ export function buildExactHexChainPlan(
         } else {
           let endOutPort = oppositePort(endInPort);
           let endRem: { hexKey: string; rail: RailConnection } | null = null;
-          if (!endBld && endTile.rails.length > 0) {
+          if ((!endBld || endBld.type === 'train_stop') && endTile.rails.length > 0) {
             let found = false;
             for (const r of endTile.rails) {
               for (const [p, e] of [
@@ -1759,7 +1925,7 @@ export function buildExactHexChainPlan(
                 }
               }
             }
-            if (endTile.rails.length === 1 && !isTrackHexInUse(state, endTile.key)) {
+            if (!endBld && endTile.rails.length === 1 && !isTrackHexInUse(state, endTile.key)) {
               const er = endTile.rails[0];
               const aLinked = isHexPortLinked(state, endTile, er.portA, er.elevA);
               const bLinked = isHexPortLinked(state, endTile, er.portB, er.elevB);
@@ -1810,9 +1976,10 @@ export function buildExactHexChainPlan(
       }
     }
 
-    // Option B: downhill ramp landing onto lower endTile
+    // Option B: downhill ramp landing onto empty lower endTile
     if (
       !endBld &&
+      endTile.rails.length === 0 &&
       endTile.elevation >= 1 &&
       (Math.abs(entryElev - (endTile.elevation + 1)) < 0.01 ||
         Math.abs(entryElev - (endTile.elevation + 0.5)) < 0.01)
@@ -1851,18 +2018,26 @@ export function buildExactHexChainPlan(
 
   // Reconstruct ordered segments from step lastIdx - 1 down to 0
   const segmentsToAdd: PlannedRailSegment[] = [];
+  const stepRemovals: Array<{ hexKey: string; rail: RailConnection }> = [];
   let curElev: number | null = bestEnd.entryElev;
   for (let i = lastIdx - 1; i >= 0 && curElev !== null; i--) {
     const st = dp[i].get(curElev);
     if (!st) break;
     if (st.seg) segmentsToAdd.push(st.seg);
+    if (st.rem) stepRemovals.push(st.rem);
     curElev = st.prevElev;
   }
   segmentsToAdd.reverse();
+  stepRemovals.reverse();
   if (bestEnd.endSeg) segmentsToAdd.push(bestEnd.endSeg);
 
   const segmentsToRemove: Array<{ hexKey: string; rail: RailConnection }> = [];
   if (startRem) segmentsToRemove.push(startRem);
+  for (const rem of stepRemovals) {
+    if (!segmentsToRemove.some((existing) => existing.hexKey === rem.hexKey)) {
+      segmentsToRemove.push(rem);
+    }
+  }
   if (bestEnd.endRem) segmentsToRemove.push(bestEnd.endRem);
 
   const totalCost: ResourceCost = { cash: 0, iron: 0, timber: 0, coal: 0 };
