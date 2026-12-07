@@ -1,5 +1,6 @@
 import { hexDistance, hexKey, hexNeighbors } from './hex';
 import {
+  BUILDING_SPECS,
   Building,
   CargoType,
   Elevation,
@@ -337,6 +338,36 @@ export function createNewGame(seed = 4207): GameState {
   };
   tiles['0,0'].buildingId = railworksId;
   tiles['0,0'].resource = 'none';
+
+  // Permanent Train Yard Slab: Millbrook Engine Works on NE side track (1,-2)
+  const worksTile = tiles[STARTER_WORKSHOP_HEX];
+  if (worksTile) {
+    worksTile.elevation = Math.max(1, worksTile.elevation) as Elevation;
+    worksTile.resource = 'none';
+    if (!worksTile.rails.some((r) => r.portA === 2 && r.portB === 5)) {
+      worksTile.rails.push({
+        portA: 2,
+        portB: 5,
+        elevA: worksTile.elevation,
+        elevB: worksTile.elevation,
+        kind: 'flat',
+        tier: 'iron',
+      });
+    }
+    const worksId = genId('bld');
+    buildings[worksId] = {
+      id: worksId,
+      type: 'depot',
+      hexKey: STARTER_WORKSHOP_HEX,
+      name: 'Millbrook Engine Works',
+      level: 1,
+      trackAxis: 2,
+      storage: emptyStorage(),
+      capacity: BUILDING_SPECS.depot.baseCapacity,
+      totalDelivered: 0,
+    };
+    worksTile.buildingId = worksId;
+  }
 
   // Starter Material Storage Yards flanking BOTH sides (North & South) of the E-W corridor beside Millbrook
   const ironYardId = genId('bld');

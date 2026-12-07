@@ -92,6 +92,23 @@ export class RolloutShowcase {
       roughness: 0.3,
     });
 
+    // Cohesive stone & gravel Train Yard slab of land under the Engine Works Hall
+    const yardSlab = new THREE.Mesh(new THREE.BoxGeometry(0.98, 0.028, 1.38), stoneMat);
+    yardSlab.position.set(0, -0.002, -0.18);
+    yardSlab.receiveShadow = true;
+    this.standaloneTrackGroup.add(yardSlab);
+    for (const cx of [-0.48, 0.48]) {
+      const curb = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.038, 1.40), stoneMat);
+      curb.position.set(cx, 0.004, -0.18);
+      curb.receiveShadow = true;
+      this.standaloneTrackGroup.add(curb);
+    }
+    for (const sx of [0.34, 0.41]) {
+      const sideRail = new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.014, 1.12), ironMat);
+      sideRail.position.set(sx, 0.018, -0.20);
+      this.standaloneTrackGroup.add(sideRail);
+    }
+
     // Extended demo railway track bed for standalone historical unveilings (clears hall + tender)
     const ballast = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.018, 1.76), ballastMat);
     ballast.position.set(0, 0.004, 0.04);

@@ -370,21 +370,67 @@ export function diagnoseLineCargoFlow(state: GameState, line: TrainLine): LineCa
   const hasAnyFlatOrBox = lineTrains.some((t) =>
     t.wagons.some((w) => w.type === 'flatbed' || w.type === 'boxcar')
   );
+  const hasAnyTanker = lineTrains.some((t) => t.wagons.some((w) => w.type === 'tanker'));
+  const hasAnyCoach = lineTrains.some((t) => t.wagons.some((w) => w.type === 'coach'));
+  const hasAnyLivestock = lineTrains.some((t) => t.wagons.some((w) => w.type === 'livestock'));
+
   if ((loadedCargos.has('coal') || loadedCargos.has('iron')) && !hasAnyHopper) {
+    const blocked: CargoType[] = [];
+    if (loadedCargos.has('coal')) blocked.push('coal');
+    if (loadedCargos.has('iron')) blocked.push('iron');
     return {
       ok: false,
       issueKind: 'missing_wagon_type',
-      blockedCargo: ['iron'],
+      blockedCargo: blocked,
       fixable: false,
-      summary: 'Line hauls Coal/Iron Ore but assigned train has no Open Hopper wagon — add a Hopper in Train Workshop.',
+      summary: 'Line hauls Coal/Iron Ore but assigned train has no Open Hopper wagon — add or switch to Hoppers.',
     };
   }
-  if ((loadedCargos.has('timber') || loadedCargos.has('ingots') || loadedCargos.has('plates')) && !hasAnyFlatOrBox) {
+  if (
+    (loadedCargos.has('timber') ||
+      loadedCargos.has('ingots') ||
+      loadedCargos.has('plates') ||
+      loadedCargos.has('parts')) &&
+    !hasAnyFlatOrBox
+  ) {
+    const blocked: CargoType[] = [];
+    if (loadedCargos.has('timber')) blocked.push('timber');
+    if (loadedCargos.has('ingots')) blocked.push('ingots');
+    if (loadedCargos.has('plates')) blocked.push('plates');
+    if (loadedCargos.has('parts')) blocked.push('parts');
     return {
       ok: false,
       issueKind: 'missing_wagon_type',
+      blockedCargo: blocked,
       fixable: false,
-      summary: 'Line hauls Timber/Ingots/Plates but assigned train has no Flatbed or Boxcar wagon.',
+      summary: 'Line hauls Timber/Ingots/Plates/Parts but assigned train has no Flatbed or Boxcar wagon.',
+    };
+  }
+  if (loadedCargos.has('water') && !hasAnyTanker) {
+    return {
+      ok: false,
+      issueKind: 'missing_wagon_type',
+      blockedCargo: ['water'],
+      fixable: false,
+      summary: 'Line hauls Water but assigned train has no Water Tanker wagon.',
+    };
+  }
+  if (loadedCargos.has('passengers') && !hasAnyCoach) {
+    return {
+      ok: false,
+      issueKind: 'missing_wagon_type',
+      blockedCargo: ['passengers'],
+      fixable: false,
+      summary: 'Line carries Passengers but assigned train has no Passenger Coach.',
+    };
+  }
+  if (loadedCargos.has('livestock') && !hasAnyLivestock) {
+    return {
+      ok: false,
+      issueKind: 'missing_wagon_type',
+      blockedCargo: ['livestock'],
+      fixable: false,
+      summary: 'Line hauls Livestock but assigned train has no Cattle Car.',
     };
   }
 
@@ -499,11 +545,26 @@ export function fixLineCargoFlow(state: GameState, lineId: string): { ok: boolea
   for (const tr of Object.values(state.trains)) {
     if (tr.lineId === line.id) {
       tr.path = [];
+      tr.signalWaitSec = 0;
+      if (tr.status === 'no_route' || tr.status === 'waiting_signal') {
+        tr.status = 'running';
+      }
       if (tr.currentStopIndex >= line.stops.length) tr.currentStopIndex = 0;
     }
   }
 
   return { ok: changes.length > 0, changes };
+}
+
+function recordTrainRevenue(state: GameState, train: TrainState, cashEarned: number): void {
+  if (cashEarned <= 0) return;
+  train.lifetimeRevenue = (train.lifetimeRevenue ?? 0) + cashEarned;
+  if (!train.revenueLog) train.revenueLog = [];
+  train.revenueLog.push({ time: state.time, amount: cashEarned });
+  const cutoff = state.time - 300;
+  if (train.revenueLog.length > 8 && train.revenueLog[0].time < cutoff) {
+    train.revenueLog = train.revenueLog.filter((e) => e.time >= cutoff);
+  }
 }
 
 export function emitEvent(
@@ -728,6 +789,7 @@ function processStopCargo(state: GameState, train: TrainState, stop: LineStop, l
           state.stats.deliveredToTowns[cargoKey] += drop;
           state.stats.deliveredToRailworks[cargoKey] += drop;
           state.stats.totalCashEarned += cashEarned;
+          recordTrainRevenue(state, train, cashEarned);
           state.stats.totalDeliveredAll += drop;
           transferred = true;
           emitEvent(state, 'cash', `+$${cashEarned} (${Math.round(drop)} ${cargoKey} to ${hubTown.name})`, {
@@ -892,6 +954,7 @@ function processStopCargo(state: GameState, train: TrainState, stop: LineStop, l
             state.stats.deliveredToRailworks[cargoKey] += drop;
           }
           state.stats.totalCashEarned += cashEarned;
+          recordTrainRevenue(state, train, cashEarned);
           state.stats.totalDeliveredAll += drop;
           transferred = true;
           emitEvent(state, 'cash', `+$${cashEarned} (${Math.round(drop)} ${cargoKey} to ${town.name})`, {
@@ -922,6 +985,7 @@ function processStopCargo(state: GameState, train: TrainState, stop: LineStop, l
           state.cash += cashEarned;
           state.stats.deliveredToTowns.passengers += drop;
           state.stats.totalCashEarned += cashEarned;
+          recordTrainRevenue(state, train, cashEarned);
           state.stats.totalDeliveredAll += drop;
           transferred = true;
           emitEvent(state, 'cash', `+$${cashEarned} (${Math.round(drop)} skiers to ${ski.name})`, {
@@ -1119,15 +1183,27 @@ export function computeTrainMass(train: TrainState): number {
 
 const REVERSE_DURATION = 1.1;
 
-function triggerTrainReverse(train: TrainState): void {
+function triggerTrainReverse(state: GameState, train: TrainState, nextStep?: PathStep): void {
   train.status = 'reversing';
   train.waitTimer = REVERSE_DURATION;
   train.path = [];
   train.pathIndex = 0;
   train.segProgress = 0.5;
-  const tmpIn = train.lastInPort;
-  train.lastInPort = train.lastOutPort;
-  train.lastOutPort = tmpIn;
+  const tile = state.tiles[train.lastHexKey];
+  const targetOutPort = nextStep ? oppositePort(nextStep.inPort) : train.lastInPort;
+  const targetRail = tile?.rails.find(
+    (r) =>
+      (r.portA === targetOutPort && (!nextStep || Math.abs(r.elevA - nextStep.elevIn) < 0.01)) ||
+      (r.portB === targetOutPort && (!nextStep || Math.abs(r.elevB - nextStep.elevIn) < 0.01))
+  );
+  if (targetRail) {
+    train.lastOutPort = targetOutPort;
+    train.lastInPort = targetRail.portA === targetOutPort ? targetRail.portB : targetRail.portA;
+  } else {
+    const tmpIn = train.lastInPort;
+    train.lastInPort = train.lastOutPort;
+    train.lastOutPort = tmpIn;
+  }
   // Discard prior forward trail so tail cars align behind the flipped locomotive rather than overlapping
   train.trail = [];
 }
@@ -1135,7 +1211,7 @@ function triggerTrainReverse(train: TrainState): void {
 function assignDeparturePath(state: GameState, train: TrainState, path: PathStep[]): boolean {
   if (path[0].reverseBefore) {
     path[0].reverseBefore = false;
-    triggerTrainReverse(train);
+    triggerTrainReverse(state, train, path[0]);
     return true;
   }
   // Include current station hex so forward departure glides smoothly 0.5 -> 1.0 instead of snapping
@@ -1146,7 +1222,17 @@ function assignDeparturePath(state: GameState, train: TrainState, path: PathStep
   return false;
 }
 
-function completeStopArrival(state: GameState, train: TrainState, step: PathStep, line: TrainLine): void {
+function completeStopArrival(
+  state: GameState,
+  train: TrainState,
+  step: PathStep,
+  line: TrainLine | null,
+  returnYard?: Building | null
+): void {
+  if (returnYard) {
+    completeYardReturnArrival(state, train, returnYard);
+    return;
+  }
   train.lastHexKey = step.hexKey;
   train.lastInPort = step.inPort;
   train.lastOutPort = step.outPort;
@@ -1155,43 +1241,146 @@ function completeStopArrival(state: GameState, train: TrainState, step: PathStep
   train.effort = 0.08;
   train.path = [];
   train.pathIndex = 0;
+  train.signalWaitSec = 0;
   train.status = 'loading';
   train.waitTimer = (train.brakeLevel ?? 1) >= 2 ? 0.85 : 1.4;
   refuelTrainAtHex(state, train, step.hexKey);
-  const stop = line.stops[train.currentStopIndex];
-  if (stop) {
+  const stop = line ? line.stops[train.currentStopIndex] : undefined;
+  if (stop && line) {
     processStopCargo(state, train, stop, line);
   }
+}
+
+function completeYardReturnArrival(state: GameState, train: TrainState, yard: Building): void {
+  train.parkedInYard = true;
+  train.yardBuildingId = yard.id;
+  train.returningToYardId = null;
+  train.signalWaitSec = 0;
+  train.status = 'parked';
+  train.speed = 0;
+  train.effort = 0;
+  train.path = [];
+  train.pathIndex = 0;
+  train.trail = [];
+  train.segProgress = 0.5;
+  train.lastHexKey = yard.hexKey;
+  const yardRail = state.tiles[yard.hexKey]?.rails[0];
+  if (yardRail) {
+    train.lastInPort = yardRail.portA;
+    train.lastOutPort = yardRail.portB;
+  }
+  refuelTrainAtHex(state, train, yard.hexKey);
+  const rw = state.buildings[state.railworksId];
+  if (rw && train.coal < train.maxCoal * 0.5) {
+    const availCoal = Math.max(0, (rw.storage.coal ?? 0) - LOCO_COAL_RESERVE);
+    const needCoal = Math.min(availCoal, train.maxCoal - train.coal);
+    if (needCoal > 0.1) {
+      rw.storage.coal -= needCoal;
+      train.coal += needCoal;
+    }
+  }
+  if (rw && train.water < train.maxWater * 0.5) {
+    const availWater = Math.max(0, rw.storage.water ?? 0);
+    const needWater = Math.min(availWater, train.maxWater - train.water);
+    if (needWater > 0.1) {
+      rw.storage.water -= needWater;
+      train.water += needWater;
+    }
+  }
+  emitEvent(state, 'milestone', `${train.name} returned safely to ${yard.name}`, {
+    hexKey: yard.hexKey,
+    trainId: train.id,
+  });
+}
+
+function canAdvanceOrBreakDeadlock(
+  state: GameState,
+  signalIndex: SignalIndex,
+  occ: BlockOccupancy,
+  train: TrainState,
+  targetHexKey: string,
+  isReturningToYard: boolean
+): boolean {
+  if (canTrainEnterHex(state, signalIndex, occ, train, targetHexKey)) {
+    return true;
+  }
+  const waitSec = train.signalWaitSec ?? 0;
+  const threshold = isReturningToYard ? 5.0 : 8.5;
+  if (waitSec < threshold) return false;
+
+  const blkId = signalIndex.hexToBlock.get(targetHexKey);
+  if (!blkId) return true;
+  const blockers = (occ.blockTrains.get(blkId) ?? []).filter((o) => o.trainId !== train.id);
+  if (blockers.length === 0) return true;
+
+  // Never force past a train that is actively running & making headway through the block
+  const allStopped = blockers.every((o) => {
+    const bt = state.trains[o.trainId];
+    if (!bt || bt.parkedInYard) return true;
+    return bt.status !== 'running' || bt.speed < 0.05;
+  });
+  if (!allStopped) return false;
+
+  // Break symmetry deterministically so only one waiting train advances through a knotted corridor first
+  for (const o of blockers) {
+    const bt = state.trains[o.trainId];
+    if (!bt || bt.status !== 'waiting_signal') continue;
+    const btReturning = Boolean(bt.returningToYardId);
+    if (btReturning && !isReturningToYard) return false;
+    if (btReturning === isReturningToYard) {
+      const btWait = bt.signalWaitSec ?? 0;
+      if (btWait > waitSec + 0.25) return false;
+      if (Math.abs(btWait - waitSec) <= 0.25 && bt.id < train.id) return false;
+    }
+  }
+  return true;
 }
 
 export function tickTrains(state: GameState, dt: number, signalIndex: SignalIndex, occ: BlockOccupancy): void {
   for (const train of Object.values(state.trains)) {
     if (train.parkedInYard) {
       train.status = 'parked';
+      train.returningToYardId = null;
+      train.signalWaitSec = 0;
       train.speed = 0;
       train.effort = 0;
       continue;
     }
     const spec = LOCO_SPECS[train.locoType];
 
-    // Check stall recovery if player manually refueled or towed
-    if (train.status === 'stalled_coal' || train.status === 'stalled_water') {
+    // Resolve safe return-to-yard assignment before checking line assignment so even idle trains can drive home
+    let returnYard = train.returningToYardId ? state.buildings[train.returningToYardId] ?? null : null;
+    if (train.returningToYardId && (!returnYard || (state.tiles[returnYard.hexKey]?.rails.length ?? 0) === 0)) {
+      train.returningToYardId = null;
+      returnYard = null;
+    }
+
+    if (returnYard && train.lastHexKey === returnYard.hexKey && (train.segProgress >= 0.45 || train.path.length === 0)) {
+      completeYardReturnArrival(state, train, returnYard);
+      continue;
+    }
+
+    // Check stall recovery if player manually refueled or towed (returning trains run on limp-home reserve)
+    if (!returnYard && (train.status === 'stalled_coal' || train.status === 'stalled_water')) {
       train.speed = 0;
       train.effort = 0;
       continue;
     }
 
     const line = train.lineId ? state.lines[train.lineId] : null;
-    if (!line || line.stops.length === 0) {
+    if (!returnYard && (!line || line.stops.length === 0)) {
       train.status = 'idle';
+      train.signalWaitSec = 0;
       train.speed = 0;
       train.effort = 0;
       continue;
     }
 
-    if (train.currentStopIndex >= line.stops.length) {
+    if (line && line.stops.length > 0 && train.currentStopIndex >= line.stops.length) {
       train.currentStopIndex = 0;
     }
+
+    const destinationHexKey = returnYard ? returnYard.hexKey : line!.stops[train.currentStopIndex].hexKey;
 
     // Retry disconnected route once per second
     if (train.status === 'no_route') {
@@ -1208,15 +1397,18 @@ export function tickTrains(state: GameState, dt: number, signalIndex: SignalInde
       train.speed = 0;
       train.effort = 0.08;
       train.waitTimer -= dt;
-      const currentStop = line.stops[train.currentStopIndex];
-      if (train.status === 'loading' && currentStop) {
+      if (returnYard && train.status === 'loading') {
+        train.waitTimer = 0;
+      }
+      const currentStop = !returnYard && line ? line.stops[train.currentStopIndex] : undefined;
+      if (train.status === 'loading' && currentStop && line) {
         processStopCargo(state, train, currentStop, line);
       }
       if (train.waitTimer <= 0) {
-        if (train.status === 'loading') {
+        if (!returnYard && train.status === 'loading' && line) {
           train.currentStopIndex = (train.currentStopIndex + 1) % line.stops.length;
         }
-        const nextStop = line.stops[train.currentStopIndex];
+        const nextHexKey = returnYard ? returnYard.hexKey : line!.stops[train.currentStopIndex].hexKey;
         const curStepElev =
           train.status === 'reversing'
             ? getParkedStep(state, train).elevOut
@@ -1226,15 +1418,19 @@ export function tickTrains(state: GameState, dt: number, signalIndex: SignalInde
           train.lastHexKey,
           train.lastOutPort,
           curStepElev,
-          nextStop.hexKey
+          nextHexKey
         );
         if (path === null) {
           train.status = 'no_route';
           train.waitTimer = 1.0;
           train.path = [];
         } else if (path.length === 0) {
-          train.status = 'loading';
-          train.waitTimer = (train.brakeLevel ?? 1) >= 2 ? 0.85 : 1.4;
+          if (returnYard) {
+            completeYardReturnArrival(state, train, returnYard);
+          } else {
+            train.status = 'loading';
+            train.waitTimer = (train.brakeLevel ?? 1) >= 2 ? 0.85 : 1.4;
+          }
         } else {
           assignDeparturePath(state, train, path);
         }
@@ -1242,11 +1438,10 @@ export function tickTrains(state: GameState, dt: number, signalIndex: SignalInde
       continue;
     }
 
-    // Ensure train has a path to currentStopIndex
+    // Ensure train has a path to destination (current line stop or Train Yard)
     if (train.path.length === 0 || train.pathIndex >= train.path.length) {
-      const targetStop = line.stops[train.currentStopIndex];
       const curStep = getCurrentStep(state, train);
-      const path = findTrainPath(state, train.lastHexKey, train.lastOutPort, curStep.elevOut, targetStop.hexKey);
+      const path = findTrainPath(state, train.lastHexKey, train.lastOutPort, curStep.elevOut, destinationHexKey);
       if (path === null) {
         train.status = 'no_route';
         train.waitTimer = 1.0;
@@ -1255,9 +1450,14 @@ export function tickTrains(state: GameState, dt: number, signalIndex: SignalInde
         continue;
       }
       if (path.length === 0) {
-        train.status = 'loading';
-        train.waitTimer = (train.brakeLevel ?? 1) >= 2 ? 0.85 : 1.4;
-        processStopCargo(state, train, targetStop, line);
+        if (returnYard) {
+          completeYardReturnArrival(state, train, returnYard);
+        } else if (line) {
+          const targetStop = line.stops[train.currentStopIndex];
+          train.status = 'loading';
+          train.waitTimer = (train.brakeLevel ?? 1) >= 2 ? 0.85 : 1.4;
+          processStopCargo(state, train, targetStop, line);
+        }
         continue;
       }
       if (assignDeparturePath(state, train, path)) {
@@ -1270,21 +1470,31 @@ export function tickTrains(state: GameState, dt: number, signalIndex: SignalInde
     const tile = state.tiles[step.hexKey];
     if (!tile) continue;
 
+    const recordSignalWait = (): void => {
+      const prevWait = train.signalWaitSec ?? 0;
+      const nextWait = prevWait + dt;
+      train.signalWaitSec = nextWait;
+      train.status = 'waiting_signal';
+      train.speed = 0;
+      train.effort = 0.05;
+      // One-shot path refresh after waiting ~6.5s so alternate turnouts/sidings can be chosen
+      if (prevWait < 6.5 && nextWait >= 6.5 && train.segProgress <= 0.55) {
+        train.path = [];
+        train.pathIndex = 0;
+      }
+    };
+
     // Station / block departure gate: wait at platform until corridor ahead is free
     const departNext = train.pathIndex === 0 && step.hexKey === train.lastHexKey ? train.path[1] : undefined;
     if (departNext && train.segProgress <= 0.52 && train.speed < 0.05) {
-      if (!canTrainEnterHex(state, signalIndex, occ, train, departNext.hexKey)) {
-        train.status = 'waiting_signal';
-        train.speed = 0;
-        train.effort = 0.05;
+      if (!canAdvanceOrBreakDeadlock(state, signalIndex, occ, train, departNext.hexKey, Boolean(returnYard))) {
+        recordSignalWait();
         continue;
       }
     }
     if (train.segProgress === 0 && step.hexKey !== train.lastHexKey) {
-      if (!canTrainEnterHex(state, signalIndex, occ, train, step.hexKey)) {
-        train.status = 'waiting_signal';
-        train.speed = 0;
-        train.effort = 0.05;
+      if (!canAdvanceOrBreakDeadlock(state, signalIndex, occ, train, step.hexKey, Boolean(returnYard))) {
+        recordSignalWait();
         continue;
       }
       if (train.trail.length === 0) {
@@ -1299,20 +1509,19 @@ export function tickTrains(state: GameState, dt: number, signalIndex: SignalInde
     // Auto-signaling check when approaching end of current hex (>= 0.82)
     const nextStep = train.path[train.pathIndex + 1];
     if (nextStep && train.segProgress >= 0.82) {
-      if (!canTrainEnterHex(state, signalIndex, occ, train, nextStep.hexKey)) {
-        train.status = 'waiting_signal';
-        train.speed = 0;
-        train.effort = 0.05;
+      if (!canAdvanceOrBreakDeadlock(state, signalIndex, occ, train, nextStep.hexKey, Boolean(returnYard))) {
+        recordSignalWait();
         continue;
       }
     }
     if (train.status === 'waiting_signal') {
-      if (nextStep && !canTrainEnterHex(state, signalIndex, occ, train, nextStep.hexKey)) {
-        train.speed = 0;
+      if (nextStep && !canAdvanceOrBreakDeadlock(state, signalIndex, occ, train, nextStep.hexKey, Boolean(returnYard))) {
+        recordSignalWait();
         continue;
       }
       train.status = 'running';
     }
+    train.signalWaitSec = 0;
 
     const sample = sampleRailBezier(
       tile.q,
@@ -1356,11 +1565,16 @@ export function tickTrains(state: GameState, dt: number, signalIndex: SignalInde
     train.condition = Math.max(20, (train.condition ?? 100) - 0.14 * train.effort * dt);
     if (train.condition < 55) train.polished = false;
 
-    // Burn Coal & Water
-    train.coal = Math.max(0, train.coal - spec.coalBurnRate * train.effort * dt);
-    train.water = Math.max(0, train.water - spec.waterBurnRate * train.effort * dt);
+    // Burn Coal & Water (trains returning to yard maintain limp-home reserve so they never stall before docking)
+    if (returnYard) {
+      train.coal = Math.max(0.5, train.coal - spec.coalBurnRate * train.effort * dt);
+      train.water = Math.max(0.5, train.water - spec.waterBurnRate * train.effort * dt);
+    } else {
+      train.coal = Math.max(0, train.coal - spec.coalBurnRate * train.effort * dt);
+      train.water = Math.max(0, train.water - spec.waterBurnRate * train.effort * dt);
+    }
 
-    if (train.coal <= 0) {
+    if (!returnYard && train.coal <= 0) {
       train.coal = 0;
       train.status = 'stalled_coal';
       train.speed = 0;
@@ -1371,7 +1585,7 @@ export function tickTrains(state: GameState, dt: number, signalIndex: SignalInde
       });
       continue;
     }
-    if (train.water <= 0) {
+    if (!returnYard && train.water <= 0) {
       train.water = 0;
       train.status = 'stalled_water';
       train.speed = 0;
@@ -1389,26 +1603,25 @@ export function tickTrains(state: GameState, dt: number, signalIndex: SignalInde
     train.segProgress += ds / Math.max(0.5, step.length);
 
     if (isFinalStopStep && train.segProgress >= 0.5) {
-      completeStopArrival(state, train, step, line);
+      completeStopArrival(state, train, step, line, returnYard);
       continue;
     }
     if (isMidRouteReverseStep && train.segProgress >= 0.5) {
+      const nextReverseStep = train.path[train.pathIndex + 1];
       train.lastHexKey = step.hexKey;
       train.lastInPort = step.inPort;
       train.lastOutPort = step.outPort;
       train.speed = 0;
       train.effort = 0.08;
-      triggerTrainReverse(train);
+      triggerTrainReverse(state, train, nextReverseStep);
       continue;
     }
 
     while (train.segProgress >= 1) {
       const peekNext = train.path[train.pathIndex + 1];
-      if (peekNext && !canTrainEnterHex(state, signalIndex, occ, train, peekNext.hexKey)) {
+      if (peekNext && !canAdvanceOrBreakDeadlock(state, signalIndex, occ, train, peekNext.hexKey, Boolean(returnYard))) {
         train.segProgress = 0.94;
-        train.status = 'waiting_signal';
-        train.speed = 0;
-        train.effort = 0.05;
+        recordSignalWait();
         break;
       }
 
@@ -1433,13 +1646,13 @@ export function tickTrains(state: GameState, dt: number, signalIndex: SignalInde
 
       train.pathIndex++;
       if (train.pathIndex >= train.path.length) {
-        completeStopArrival(state, train, step, line);
+        completeStopArrival(state, train, step, line, returnYard);
         break;
       } else {
         const nextS = train.path[train.pathIndex];
         if (nextS.reverseBefore) {
           nextS.reverseBefore = false;
-          triggerTrainReverse(train);
+          triggerTrainReverse(state, train, nextS);
           break;
         }
         reserveBlockForTrain(signalIndex, occ, train.id, nextS.hexKey);
@@ -1448,13 +1661,14 @@ export function tickTrains(state: GameState, dt: number, signalIndex: SignalInde
         train.lastOutPort = nextS.outPort;
         train.segProgress = overflow / Math.max(0.5, nextS.length);
         if (train.pathIndex === train.path.length - 1 && train.segProgress >= 0.5) {
-          completeStopArrival(state, train, nextS, line);
+          completeStopArrival(state, train, nextS, line, returnYard);
           break;
         }
         if (Boolean(train.path[train.pathIndex + 1]?.reverseBefore) && train.segProgress >= 0.5) {
+          const nextReverseStep = train.path[train.pathIndex + 1];
           train.speed = 0;
           train.effort = 0.08;
-          triggerTrainReverse(train);
+          triggerTrainReverse(state, train, nextReverseStep);
           break;
         }
       }

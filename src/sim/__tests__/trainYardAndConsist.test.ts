@@ -1,21 +1,31 @@
 import { describe, expect, it } from 'vitest';
 import { compareConsists, evaluateConsistPerformance } from '../consistEval';
 import {
+  buildTrainAtDepot,
   coupleWagonFromYard,
   dispatchTrainFromYard,
+  ensurePermanentEngineWorks,
+  getLineWagonRecommendation,
+  getTrainTelemetry,
+  getWagonTelemetry,
   getYardCapacity,
   manufactureLocomotiveToYard,
   manufactureWagonToYard,
   parkTrainInYard,
   placeBuilding,
+  removeWagonFromTrain,
   reorderTrainWagon,
   scrapYardWagon,
+  sendTrainToYard,
+  transferWagonBetweenTrains,
   uncoupleWagonToYard,
   upgradeBuilding,
 } from '../economy';
 import { deserializeGame, serializeGame } from '../persistence';
 import { buildSignalBlocks, computeBlockOccupancy } from '../signaling';
 import { SimulationRunner } from '../simulation';
+import { diagnoseLineCargoFlow } from '../trains';
+import { STARTER_WORKSHOP_HEX } from '../worldGen';
 import { createStarterNetworkState } from './testHelpers';
 
 describe('Engine Yard Stalls, Rolling Stock Pool & Consist Comparison', () => {
@@ -227,5 +237,129 @@ describe('Engine Yard Stalls, Rolling Stock Pool & Consist Comparison', () => {
     expect(slow.cargoCaps.passengers).toBe(40);
     expect(rocket.tripRevenue).toBeGreaterThan(slow.tripRevenue);
     expect(rocket.incomePerMin).toBeGreaterThan(slow.incomePerMin);
+  });
+
+  it('supports unlimited spare pool, cross-train wagon transfers keeping cargo, red-X scrap refunds, and live telemetry', () => {
+    const state = createStarterNetworkState();
+    const sim = new SimulationRunner();
+    const rw = state.buildings[state.railworksId]!;
+    state.cash = 5000;
+    rw.storage.iron = 200;
+    rw.storage.timber = 200;
+    rw.storage.coal = 200;
+
+    // 1. Build 8 spare wagons into pool (> base 6 stall cap) -> unlimited pool succeeds
+    for (let i = 0; i < 8; i++) {
+      expect(manufactureWagonToYard(state, 'hopper').ok).toBe(true);
+    }
+    expect(state.yardWagons?.length).toBe(8);
+
+    // Place a Town + Train Stop at (2,0)/(2,1) and route t1 to unload Coal at the town for real cash & daily telemetry
+    state.tiles['2,1'].elevation = 1;
+    state.tiles['2,1'].resource = 'none';
+    const townId = `bld_${state.nextId++}`;
+    state.buildings[townId] = {
+      id: townId,
+      type: 'town',
+      hexKey: '2,1',
+      name: 'Riverford',
+      level: 1,
+      storage: { coal: 0, iron: 0, timber: 0, water: 0, ingots: 0, plates: 0, parts: 0, passengers: 0, livestock: 0 },
+      capacity: 400,
+      totalDelivered: 0,
+    };
+    state.tiles['2,1'].buildingId = townId;
+    const townStop = placeBuilding(state, 'train_stop', '2,0').building!;
+
+    // 2. Build a second train and transfer a loaded wagon from train 1 -> train 2 preserving cargo
+    const t1 = Object.values(state.trains)[0]!;
+    const line1 = state.lines[t1.lineId!]!;
+    line1.stops[1] = { buildingId: townStop.id, hexKey: townStop.hexKey, action: 'unload', cargoFilter: 'any', waitMode: 'brief' };
+    const coalDeliveredBefore = state.stats.deliveredToTowns.coal;
+    // Run until t1 picks up coal and completes at least one delivery to verify actual earnings/day
+    for (let i = 0; i < 320; i++) {
+      sim.step(state, 0.1);
+    }
+    expect(state.stats.deliveredToTowns.coal).toBeGreaterThan(coalDeliveredBefore);
+    const tmAfter = getTrainTelemetry(state, t1);
+    expect(tmAfter.lifetimeRevenue).toBeGreaterThan(0);
+    expect(tmAfter.actualEarningsPerDay).toBeGreaterThan(0);
+    expect(tmAfter.totalBookValue).toBeGreaterThan(100);
+    expect(tmAfter.totalWeight).toBeGreaterThan(0);
+
+    // Put loaded coal directly on wagon 0 to test transfer, pool cargo return, and scrap refund
+    t1.wagons[0].cargo = 'coal';
+    t1.wagons[0].amount = 10;
+    const wTelem = getWagonTelemetry(state, t1.wagons[0]);
+    expect(wTelem.loadValue).toBeGreaterThan(0);
+    expect(wTelem.cargoWeight).toBeCloseTo(5, 1);
+
+    const t2Res = buildTrainAtDepot(state, rw.id, 'penydarren_1804', ['flatbed'], t1.lineId);
+    expect(t2Res.ok).toBe(true);
+    const t2 = t2Res.train!;
+
+    const xfer = transferWagonBetweenTrains(state, t1.id, 0, t2.id, 0);
+    expect(xfer.ok).toBe(true);
+    expect(t2.wagons[0].type).toBe('hopper');
+    expect(t2.wagons[0].cargo).toBe('coal');
+    expect(t2.wagons[0].amount).toBe(10);
+
+    // 3. Scrapping attached loaded wagon returns cargo safely to Millbrook Hub + refunds cash
+    const cashBeforeScrap = state.cash;
+    const coalBeforeScrap = rw.storage.coal;
+    const scrapAtt = removeWagonFromTrain(state, t2.id, 0);
+    expect(scrapAtt.ok).toBe(true);
+    expect(scrapAtt.returnedCargo).toBe('coal');
+    expect(scrapAtt.returnedAmount).toBe(10);
+    expect(rw.storage.coal).toBeGreaterThanOrEqual(coalBeforeScrap + 10);
+    expect(state.cash).toBeGreaterThan(cashBeforeScrap);
+  });
+
+  it('recommends Hoppers on Coal/Iron bottlenecks even at Millbrook Hub, and safely routes trains back to Train Yard', () => {
+    const state = createStarterNetworkState();
+    const sim = new SimulationRunner();
+    const works = ensurePermanentEngineWorks(state)!;
+    expect(works.hexKey).toBe(STARTER_WORKSHOP_HEX);
+
+    // Create a mine stop at '4,0' (connected coal mine) -> hub stop at '0,0' (has adjacent Lumber Camp too!)
+    // and put only flatbeds on the assigned train -> Switch Wagons must recommend Hopper, NOT Flatbed!
+    const t1 = Object.values(state.trains)[0]!;
+    t1.wagons = [
+      { type: 'flatbed', cargo: null, amount: 0, capacity: 12 },
+      { type: 'flatbed', cargo: null, amount: 0, capacity: 12 },
+    ];
+    const line = state.lines[t1.lineId!]!;
+    const flowDiag = diagnoseLineCargoFlow(state, line);
+    expect(flowDiag.ok).toBe(false);
+    expect(flowDiag.issueKind).toBe('missing_wagon_type');
+    expect(flowDiag.blockedCargo?.some((c) => c === 'coal' || c === 'iron')).toBe(true);
+
+    const rec = getLineWagonRecommendation(state, line, flowDiag.blockedCargo);
+    expect(rec.recommendedWagon).toBe('hopper');
+
+    // Connect Millbrook Engine Works (1,-2) -> (0,-1) -> (0,0) if needed so train drives home to Train Yard
+    state.tiles['0,-1'].rails = [
+      { portA: 1, portB: 4, elevA: 1, elevB: 1, kind: 'flat', tier: 'iron' },
+      { portA: 1, portB: 5, elevA: 1, elevB: 1, kind: 'flat', tier: 'iron' },
+    ];
+    state.tiles['0,0'].rails.push({ portA: 0, portB: 4, elevA: 1, elevB: 1, kind: 'flat', tier: 'iron' });
+
+    const sent = sendTrainToYard(state, t1.id, works.id);
+    expect(sent.ok).toBe(true);
+    expect(t1.returningToYardId).toBe(works.id);
+
+    for (let i = 0; i < 300; i++) {
+      sim.step(state, 0.1);
+      if (t1.parkedInYard) break;
+    }
+    expect(t1.parkedInYard).toBe(true);
+    expect(t1.returningToYardId).toBeNull();
+    expect(t1.lastHexKey).toBe(STARTER_WORKSHOP_HEX);
+
+    // Dispatching from yard starts the train right on Millbrook Engine Works
+    const disp = dispatchTrainFromYard(state, t1.id, line.id);
+    expect(disp.ok).toBe(true);
+    expect(disp.spawnName).toBe('Millbrook Engine Works');
+    expect(t1.lastHexKey).toBe(STARTER_WORKSHOP_HEX);
   });
 });

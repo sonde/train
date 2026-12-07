@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { hexDistance } from '../hex';
-import { createInitialMilestones, createNewGame, emptyStorage, mulberry32 } from '../worldGen';
+import { STARTER_WORKSHOP_HEX, createInitialMilestones, createNewGame, emptyStorage, mulberry32 } from '../worldGen';
 
 describe('worldGen', () => {
   it('generates deterministic PRNG sequences and empty storage', () => {
@@ -74,9 +74,12 @@ describe('worldGen', () => {
       }
     }
 
-    // Clean from-scratch start: 0 rails, 0 lines, 0 trains, 0 extractors/stops
-    const totalRails = Object.values(g1.tiles).reduce((acc, t) => acc + t.rails.length, 0);
-    expect(totalRails).toBe(0);
+    // Clean from-scratch start: permanent Millbrook Engine Works siding on (1,-2), 0 mainline rails, 0 lines, 0 trains, 0 extractors/stops
+    expect(g1.buildings[g1.tiles[STARTER_WORKSHOP_HEX].buildingId ?? '']?.name).toBe('Millbrook Engine Works');
+    const nonYardRails = Object.values(g1.tiles)
+      .filter((t) => t.key !== STARTER_WORKSHOP_HEX)
+      .reduce((acc, t) => acc + t.rails.length, 0);
+    expect(nonYardRails).toBe(0);
     expect(Object.keys(g1.lines)).toHaveLength(0);
     expect(Object.keys(g1.trains)).toHaveLength(0);
     expect(Object.values(g1.buildings).some((b) => b.type === 'coal_mine' || b.type === 'train_stop')).toBe(false);

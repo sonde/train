@@ -552,82 +552,130 @@ export class BuildingRenderer {
       g.add(ring);
       waterRing = ring;
     } else if (bld.type === 'depot') {
-      // Gravel yard apron + twin siding rails parallel to shed
-      const apron = new THREE.Mesh(new THREE.BoxGeometry(0.78, 0.03, 0.62), stoneMat);
-      apron.position.set(0, 0.015, 0.02);
+      // Generous stone & gravel Train Yard slab of land spanning the hex
+      const apron = new THREE.Mesh(new THREE.BoxGeometry(1.12, 0.036, 0.96), stoneMat);
+      apron.position.set(0.06, 0.018, 0);
       apron.receiveShadow = true;
       g.add(apron);
 
-      const shed = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.28, 0.34), brickMat);
-      shed.position.set(0, 0.14, -0.24);
-      shed.castShadow = true;
-      g.add(shed);
+      // Low cut-stone yard perimeter curbing
+      for (const cz of [-0.47, 0.47]) {
+        const curb = new THREE.Mesh(new THREE.BoxGeometry(1.14, 0.046, 0.032), stoneMat);
+        curb.position.set(0.06, 0.024, cz);
+        curb.receiveShadow = true;
+        g.add(curb);
+      }
 
-      const portal = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.23, 0.04), stoneMat);
-      portal.position.set(0, 0.12, -0.065);
-      g.add(portal);
+      // Main Engine Works Assembly Hall straddling the main yard track (z = 0), opening NE (-X)
+      const hallCx = 0.22;
+      const hallLen = 0.74;
+      const wallH = 0.32;
+      for (const side of [-1, 1]) {
+        const plinth = new THREE.Mesh(new THREE.BoxGeometry(hallLen + 0.04, 0.04, 0.1), stoneMat);
+        plinth.position.set(hallCx, 0.025, side * 0.22);
+        plinth.receiveShadow = true;
+        g.add(plinth);
 
-      const shedWin = new THREE.Mesh(new THREE.PlaneGeometry(0.14, 0.09), warmWinMat);
-      shedWin.position.set(0.24, 0.16, -0.068);
-      g.add(shedWin);
+        const sideWall = new THREE.Mesh(new THREE.BoxGeometry(hallLen, wallH, 0.075), brickMat);
+        sideWall.position.set(hallCx, wallH * 0.5 + 0.035, side * 0.22);
+        sideWall.castShadow = true;
+        sideWall.receiveShadow = true;
+        g.add(sideWall);
 
-      const roof = createPitchedRoof(0.72, 0.13, 0.38, roofMat, ironMat, brickMat);
-      roof.position.set(0, 0.28, -0.24);
+        for (const wx of [hallCx - 0.18, hallCx + 0.16]) {
+          const win = new THREE.Mesh(new THREE.PlaneGeometry(0.11, 0.13), warmWinMat);
+          win.position.set(wx, 0.21, side * 0.26);
+          win.rotation.y = side > 0 ? 0 : Math.PI;
+          g.add(win);
+        }
+      }
+
+      // Front NE stone portal piers + lintel + brass works plaque (aligned toward NE exit)
+      const frontX = hallCx - hallLen * 0.5;
+      for (const side of [-1, 1]) {
+        const pier = new THREE.Mesh(new THREE.BoxGeometry(0.08, wallH, 0.09), stoneMat);
+        pier.position.set(frontX, wallH * 0.5 + 0.035, side * 0.21);
+        pier.castShadow = true;
+        g.add(pier);
+      }
+      const frontLintel = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, 0.52), stoneMat);
+      frontLintel.position.set(frontX, 0.34, 0);
+      frontLintel.castShadow = true;
+      g.add(frontLintel);
+      const plaque = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.04, 0.26), brassMat);
+      plaque.position.set(frontX - 0.005, 0.345, 0);
+      g.add(plaque);
+
+      // Rear SW pass-through arch (so incoming/outgoing trains clear cleanly onto SW mainline)
+      const rearX = hallCx + hallLen * 0.5;
+      for (const side of [-1, 1]) {
+        const rearPier = new THREE.Mesh(new THREE.BoxGeometry(0.07, wallH, 0.1), brickMat);
+        rearPier.position.set(rearX, wallH * 0.5 + 0.035, side * 0.205);
+        rearPier.castShadow = true;
+        g.add(rearPier);
+      }
+      const rearLintel = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.09, 0.52), brickMat);
+      rearLintel.position.set(rearX, 0.335, 0);
+      g.add(rearLintel);
+
+      const roof = createPitchedRoof(hallLen + 0.08, 0.15, 0.54, roofMat, ironMat, brickMat);
+      roof.position.set(hallCx, 0.355, 0);
       g.add(roof);
 
-      const sideWin = new THREE.Mesh(new THREE.PlaneGeometry(0.16, 0.09), warmWinMat);
-      sideWin.position.set(0, 0.16, -0.068);
-      g.add(sideWin);
+      const ventStack = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.038, 0.14, 10), ironMat);
+      ventStack.position.set(hallCx + 0.12, 0.52, 0);
+      ventStack.castShadow = true;
+      g.add(ventStack);
 
-      // Siding rails for parked rolling stock
-      for (const rz of [0.16, 0.26]) {
-        const sidingRail = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.014, 0.014), ironMat);
-        sidingRail.position.set(0, 0.034, rz);
+      // Parallel spare-wagon siding rails on the Train Yard slab beside the hall
+      for (const rz of [0.34, 0.41]) {
+        const sidingRail = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.014, 0.014), ironMat);
+        sidingRail.position.set(0.04, 0.042, rz);
         g.add(sidingRail);
       }
 
       if (bld.level >= 2) {
-        const bay2 = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.24, 0.26), brickMat);
-        bay2.position.set(-0.22, 0.13, 0.22);
+        const bay2 = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.22, 0.18), brickMat);
+        bay2.position.set(0.24, 0.145, -0.35);
         bay2.castShadow = true;
         g.add(bay2);
-        const bay2Roof = createPitchedRoof(0.35, 0.1, 0.3, roofMat, ironMat, brickMat);
-        bay2Roof.position.set(-0.22, 0.25, 0.22);
+        const bay2Roof = createPitchedRoof(0.45, 0.09, 0.21, roofMat, ironMat, brickMat);
+        bay2Roof.position.set(0.24, 0.255, -0.35);
         g.add(bay2Roof);
       }
 
       if (bld.level >= 3) {
-        const turntable = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.15, 0.025, 16), ironMat);
-        turntable.position.set(0.2, 0.036, 0.2);
+        const turntable = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 0.025, 16), ironMat);
+        turntable.position.set(-0.26, 0.045, -0.34);
         g.add(turntable);
-        const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.016, 0.06), brassMat);
-        bridge.position.set(0.2, 0.052, 0.2);
+        const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.016, 0.055), brassMat);
+        bridge.position.set(-0.26, 0.06, -0.34);
         bridge.rotation.y = 0.45;
         g.add(bridge);
       }
 
-      // Render miniature parked locomotives and spare wagons sitting on the yard sidings
+      // Render miniature parked locomotives and spare wagons sitting cleanly on the yard slab sidings
       const parkedLocos = Object.values(state.trains).filter(
         (t) => t.parkedInYard && (t.yardBuildingId === bld.id || !t.yardBuildingId)
       );
       parkedLocos.slice(0, 3).forEach((pt, idx) => {
-        const px = -0.22 + idx * 0.22;
-        const pz = -0.02;
+        const px = -0.26 + idx * 0.22;
+        const pz = 0.375;
         const locoColor = pt.liveryColor || '#4d5661';
         const locoMat = new THREE.MeshStandardMaterial({ color: locoColor, roughness: 0.55, metalness: 0.35 });
         const body = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.08, 0.07), locoMat);
-        body.position.set(px, 0.075, pz);
+        body.position.set(px, 0.082, pz);
         body.castShadow = true;
         g.add(body);
         const stack = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.014, 0.06, 8), ironMat);
-        stack.position.set(px + 0.04, 0.13, pz);
+        stack.position.set(px + 0.04, 0.135, pz);
         g.add(stack);
       });
 
       const spareWagons = state.yardWagons ?? [];
       spareWagons.slice(0, 4).forEach((wt, idx) => {
-        const wx = -0.25 + idx * 0.17;
-        const wz = 0.21;
+        const wx = -0.28 + idx * 0.17;
+        const wz = -0.36;
         const wColor =
           wt === 'hopper'
             ? '#494e54'
@@ -641,7 +689,7 @@ export class BuildingRenderer {
         const wMat = new THREE.MeshStandardMaterial({ color: wColor, roughness: 0.72 });
         const wHeight = wt === 'flatbed' ? 0.035 : 0.068;
         const wMesh = new THREE.Mesh(new THREE.BoxGeometry(0.13, wHeight, 0.075), wMat);
-        wMesh.position.set(wx, 0.045 + wHeight * 0.5, wz);
+        wMesh.position.set(wx, 0.05 + wHeight * 0.5, wz);
         wMesh.castShadow = true;
         g.add(wMesh);
       });

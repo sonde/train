@@ -154,6 +154,10 @@ export interface TrainState {
   brakeLevel?: 1 | 2;
   parkedInYard?: boolean;
   yardBuildingId?: string;
+  returningToYardId?: string | null;
+  signalWaitSec?: number;
+  lifetimeRevenue?: number;
+  revenueLog?: Array<{ time: number; amount: number }>;
 }
 
 export interface Milestone {
