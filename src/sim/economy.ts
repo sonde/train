@@ -673,16 +673,42 @@ export function upgradeBuilding(state: GameState, buildingId: string): { ok: boo
 }
 
 export function createTrainLine(state: GameState, name?: string): TrainLine {
-  const count = Object.keys(state.lines).length;
+  const existingNames = new Set(Object.values(state.lines).map((l) => l.name));
+  let num = Object.keys(state.lines).length + 1;
+  while (existingNames.has(`Line ${num}`)) num++;
   const id = `line_${state.nextId++}`;
   const line: TrainLine = {
     id,
-    name: name ?? `Line ${count + 1}`,
-    color: LINE_COLORS[count % LINE_COLORS.length],
+    name: name ?? `Line ${num}`,
+    color: LINE_COLORS[(num - 1) % LINE_COLORS.length],
     stops: [],
   };
   state.lines[id] = line;
   return line;
+}
+
+export function deleteTrainLine(
+  state: GameState,
+  lineId: string
+): { ok: boolean; unassignedCount: number; lineName?: string } {
+  const line = state.lines[lineId];
+  if (!line) return { ok: false, unassignedCount: 0 };
+  const lineName = line.name;
+  let unassignedCount = 0;
+  for (const t of Object.values(state.trains)) {
+    if (t.lineId === lineId) {
+      t.lineId = null;
+      t.currentStopIndex = 0;
+      t.path = [];
+      t.pathIndex = 0;
+      if (!t.parkedInYard) {
+        t.status = 'idle';
+      }
+      unassignedCount++;
+    }
+  }
+  delete state.lines[lineId];
+  return { ok: true, unassignedCount, lineName };
 }
 
 export function computeTrainComposeCost(locoType: LocoType, wagonTypes: WagonType[]): ResourceCost {

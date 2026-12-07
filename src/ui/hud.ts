@@ -39,6 +39,7 @@ import {
   coupleWagonFromYard,
   createTrainLine,
   decommissionTrain,
+  deleteTrainLine,
   diagnoseWorkshopProduction,
   dispatchTrainFromYard,
   findAdjacentTrackForStop,
@@ -2815,7 +2816,7 @@ export class GameHud {
   }
 
   private renderLinesDrawer(): void {
-    const lines = Object.values(this.state.lines);
+    const lines = Object.values(this.state.lines).reverse();
     const idleTrains = Object.values(this.state.trains).filter((t) => !t.lineId);
     const rwHexes = getRailworksConnectedHexes(this.state);
     const hub = getHubStopBuilding(this.state);
@@ -2928,8 +2929,10 @@ export class GameHud {
             })
             .join('');
 
+          const isAddingTarget = this.addingStopToLineId === line.id;
+          const delArmed = this.isDuplicateArmed(`del-line:${line.id}`);
           return `
-            <div class="card" style="${!flowDiag.ok ? 'border-color:var(--accent-red);' : ''}">
+            <div class="card" style="${!flowDiag.ok ? 'border-color:var(--accent-red);' : isAddingTarget ? 'border-color:var(--accent-gold);' : ''}">
               <div class="row" style="gap:6px;">
                 <div style="display:flex;align-items:center;gap:6px;flex:1;min-width:0;">
                   <span style="width:11px;height:11px;border-radius:50%;background:${line.color};display:inline-block;flex-shrink:0;"></span>
@@ -2939,6 +2942,7 @@ export class GameHud {
                 <span style="font-size:10px;font-weight:700;color:${!diag.ok || !flowDiag.ok ? 'var(--accent-red)' : 'var(--accent-green)'};">
                   ${!diag.ok ? `⚠ ${diag.reason}` : !flowDiag.ok ? '⚠ Cargo Clogged' : '✓ Ready'}
                 </span>
+                <button class="btn btn-danger" data-delete-line="${line.id}" style="padding:1px 6px;font-size:10px;" title="${assignedTrains.length > 0 ? 'Delete line and unassign its trains' : 'Delete line'}">${delArmed ? 'Confirm ✕' : '🗑'}</button>
               </div>
               ${
                 !flowDiag.ok
@@ -3041,6 +3045,42 @@ export class GameHud {
       this.addingStopToLineId = l.id;
       this.setTool('select');
       this.renderDrawer();
+      this.drawerEl.scrollTop = 0;
+      this.pushToast(`Created "${l.name}" — click stations on the map to add stops!`);
+    });
+    this.drawerEl.querySelectorAll('[data-delete-line]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const lid = (el as HTMLElement).dataset.deleteLine!;
+        const line = this.state.lines[lid];
+        if (!line) return;
+        const assignedCount = Object.values(this.state.trains).filter((t) => t.lineId === lid).length;
+        const dupKey = `del-line:${lid}`;
+        if (assignedCount > 0 && !this.isDuplicateArmed(dupKey)) {
+          this.armDuplicate(dupKey);
+          this.renderLinesDrawer();
+          this.pushToast(`${line.name} has ${assignedCount} train(s) — click "Confirm ✕" to delete line and unassign them.`);
+          return;
+        }
+        this.clearArmedDuplicate();
+        const prevLinesJson = JSON.stringify(this.state.lines);
+        this.cb.onRecordUndo({ kind: 'lines_change', label: `Delete ${line.name}`, prevLinesJson });
+        const res = deleteTrainLine(this.state, lid);
+        if (this.addingStopToLineId === lid) this.addingStopToLineId = null;
+        if (this.composeLineId === lid) this.composeLineId = '';
+        if (this.definingLineForTrainId && this.state.trains[this.definingLineForTrainId]?.lineId === null) {
+          this.definingLineForTrainId = null;
+        }
+        this.cb.onPlaySound('build');
+        if (res.ok) {
+          this.pushToast(
+            `Deleted line "${res.lineName}"${res.unassignedCount > 0 ? ` (${res.unassignedCount} train(s) unassigned)` : ''}`
+          );
+        }
+        this.renderLineDefineBanner();
+        this.renderHint();
+        this.renderDrawer();
+        this.renderInspector();
+      });
     });
     this.drawerEl.querySelector('#btn-cancel-add-stop')?.addEventListener('click', () => {
       this.addingStopToLineId = null;

@@ -3,6 +3,7 @@ import {
   buildFirstStationBeside,
   buildTrainAtDepot,
   createTrainLine,
+  deleteTrainLine,
   evaluateTownIndustrialization,
   getAdjacentBuildings,
   getHubStopBuilding,
@@ -254,5 +255,13 @@ describe('Station Auto-Expansion, Science/Economy Timeline & New Mechanics', () 
     const routedAcrossBridge = findTrainPath(state, '-1,0', 1, 2, '0,2');
     expect(routedAcrossBridge).not.toBeNull();
     expect(routedAcrossBridge!.some((step) => step.hexKey === '-1,1')).toBe(true);
+
+    // 4. Deleting a line removes it cleanly and unassigns trains back to idle
+    const delRes = deleteTrainLine(state, timLine.id);
+    expect(delRes.ok).toBe(true);
+    expect(delRes.unassignedCount).toBe(1);
+    expect(state.lines[timLine.id]).toBeUndefined();
+    expect(wrongTrain.lineId).toBeNull();
+    expect(wrongTrain.status).toBe('idle');
   });
 });
