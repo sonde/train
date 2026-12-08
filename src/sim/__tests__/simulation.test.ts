@@ -347,49 +347,48 @@ describe('simulation', () => {
     expect(g0.activeChapterIndex).toBe(0);
     expect(g0.chapters[0].steps.every((s) => !s.done)).toBe(true);
 
-    // 1. Build first Train Station in Millbrook at (0,-1)
+    // 1. Build first Train Station in Millbrook at (0,-1) without City View detour
     const firstSt = buildFirstStationBeside(state, millbrook.hexKey);
     expect(firstSt.ok).toBe(true);
     const millStop = firstSt.building!;
     expect(evaluateGuide(state).chapters[0].steps[0].done).toBe(true);
     expect(claimCompletedStepRewards(state).some((r) => r.stepId === 'ch1_millbrook_stop')).toBe(true);
 
-    // 2. Buy first Train (Pen-y-darren + Hopper + Flatbed) at Millbrook Station; Era 2 Rocket & Coaches stay locked until unveiled
-    const firstTrainRes = buildTrainAtDepot(state, millStop.id, 'penydarren_1804', ['hopper', 'flatbed'], null, 'Pioneer Mix');
-    expect(firstTrainRes.ok).toBe(true);
+    // 2. Connect track passing alongside Railway Sleepers Yard (1,0) on the way east to Coal
+    expect(evaluateGuide(state).chapters[0].steps[1].id).toBe('ch1_connect_timber_yard');
+    expect(commitTrackPlan(state, planTrackPath(state, '0,-1', '1,-1')).ok).toBe(true);
     expect(evaluateGuide(state).chapters[0].steps[1].done).toBe(true);
     claimCompletedStepRewards(state);
-    const futureEraEarly = buildTrainAtDepot(state, millStop.id, 'rocket_1829', ['coach'], null, 'Too Soon');
-    expect(futureEraEarly.ok).toBe(false);
 
-    // 3. Connect tracks passing alongside Iron Rail Storage (-1,-2) and Railway Sleepers Yard (1,0)
-    expect(evaluateGuide(state).chapters[0].steps[2].id).toBe('ch1_connect_iron_yard');
-    expect(commitTrackPlan(state, planTrackPath(state, '0,-1', '-1,-1')).ok).toBe(true);
-    expect(evaluateGuide(state).chapters[0].steps[2].done).toBe(true);
-    expect(commitTrackPlan(state, planTrackPath(state, '0,-1', '1,-1')).ok).toBe(true);
-    expect(evaluateGuide(state).chapters[0].steps[3].done).toBe(true);
-    claimCompletedStepRewards(state);
-
-    // 4. Guide targets deterministic Coal deposit (4,-2) separately for Track -> Station -> Mine
-    expect(evaluateGuide(state).chapters[0].steps[4].focusHexKey).toBe('4,-2');
+    // 3. Guide targets deterministic Coal deposit (4,-2) separately for Track -> Station -> Mine
+    expect(evaluateGuide(state).chapters[0].steps[2].focusHexKey).toBe('4,-2');
     const autoCoal = planAutoConnectToHex(state, '4,-2', true);
     expect(autoCoal).not.toBeNull();
     expect(autoCoal!.targetHexKey).toBe('3,-1');
     expect(commitTrackPlan(state, autoCoal!.plan).ok).toBe(true);
-    expect(evaluateGuide(state).chapters[0].steps[4].done).toBe(true);
-    expect(evaluateGuide(state).chapters[0].steps[5].done).toBe(false);
+    expect(evaluateGuide(state).chapters[0].steps[2].done).toBe(true);
+    expect(evaluateGuide(state).chapters[0].steps[3].done).toBe(false);
     const coalStopRes = placeBuilding(state, 'train_stop', autoCoal!.targetHexKey);
     expect(coalStopRes.ok).toBe(true);
     const coalStop = coalStopRes.building!;
-    expect(evaluateGuide(state).chapters[0].steps[5].done).toBe(true);
+    expect(evaluateGuide(state).chapters[0].steps[3].done).toBe(true);
     claimCompletedStepRewards(state);
 
     const coalMineRes = placeBuilding(state, 'coal_mine', '4,-2');
     expect(coalMineRes.ok).toBe(true);
     const coalMine = coalMineRes.building!;
     expect(coalMine.type).toBe('coal_mine');
-    expect(evaluateGuide(state).chapters[0].steps[6].done).toBe(true);
+    expect(evaluateGuide(state).chapters[0].steps[4].done).toBe(true);
     claimCompletedStepRewards(state);
+
+    // 4. Buy first Train (Pen-y-darren + Hopper + Flatbed) AFTER tracks & stations are built; Era 2 Rocket & Coaches stay locked until unveiled
+    expect(evaluateGuide(state).chapters[0].steps[5].id).toBe('ch1_first_train');
+    const firstTrainRes = buildTrainAtDepot(state, millStop.id, 'penydarren_1804', ['hopper', 'flatbed'], null, 'Pioneer Mix');
+    expect(firstTrainRes.ok).toBe(true);
+    expect(evaluateGuide(state).chapters[0].steps[5].done).toBe(true);
+    claimCompletedStepRewards(state);
+    const futureEraEarly = buildTrainAtDepot(state, millStop.id, 'rocket_1829', ['coach'], null, 'Too Soon');
+    expect(futureEraEarly.ok).toBe(false);
     expect(state.cash).toBeGreaterThan(0);
 
     // 5. Start first Freight Line and assign the train -> Chapter 1 complete and hauls Coal for profit!

@@ -71,7 +71,7 @@ describe('end-to-end guide playthrough (commissioning first 3 trains)', () => {
         if (hub) {
           buildTrainAtDepot(state, hub.id, 'penydarren_1804', ['hopper', 'flatbed'], null);
         }
-      } else if (nextStep.id === 'ch1_connect_iron_yard' || nextStep.id === 'ch1_connect_timber_yard') {
+      } else if (nextStep.id === 'ch1_connect_timber_yard' || nextStep.id === 'ch2_connect_iron_yard') {
         const target = nextStep.focusHexKey;
         if (target) {
           const ac = planAutoConnectToHex(state, target, true);

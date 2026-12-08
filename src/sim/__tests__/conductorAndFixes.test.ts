@@ -444,20 +444,21 @@ describe('Station Arrival Smoothness, Pedestrian Platform Surface & Chief Conduc
     const ch1Ids = g.chapters[0].steps.map((s) => s.id);
     expect(ch1Ids).toEqual([
       'ch1_millbrook_stop',
-      'ch1_first_train',
-      'ch1_connect_iron_yard',
       'ch1_connect_timber_yard',
       'ch1_coal_track',
       'ch1_coal_stop',
       'ch1_coal_mine',
+      'ch1_first_train',
       'ch1_first_line',
     ]);
-    expect(g.chapters[0].steps.find((s) => s.id === 'ch1_connect_iron_yard')?.highlightTool).toBe('track');
-    expect(g.chapters[0].steps.find((s) => s.id === 'ch1_connect_iron_yard')?.frameHexKeys).toContain('-1,-2');
+    expect(g.chapters[0].steps.find((s) => s.id === 'ch1_millbrook_stop')?.actionKind).toBe('build_first_station');
+    expect(g.chapters[0].steps.find((s) => s.id === 'ch1_connect_timber_yard')?.highlightTool).toBe('track');
+    expect(g.chapters[0].steps.find((s) => s.id === 'ch1_connect_timber_yard')?.frameHexKeys).toContain('1,0');
     expect(g.chapters[0].steps.find((s) => s.id === 'ch1_coal_track')?.actionKind).toBe('track');
     expect(g.chapters[0].steps.find((s) => s.id === 'ch1_coal_stop')?.actionKind).toBe('build_stop');
     expect(g.chapters[0].steps.find((s) => s.id === 'ch1_coal_stop')?.highlightBuildType).toBe('train_stop');
     expect(g.chapters[0].steps.find((s) => s.id === 'ch1_coal_mine')?.actionKind).toBe('build_coal_mine');
     expect(g.chapters[0].steps.find((s) => s.id === 'ch1_coal_mine')?.highlightBuildType).toBe('coal_mine');
+    expect(g.chapters[1].steps[0].id).toBe('ch2_connect_iron_yard');
   });
 });

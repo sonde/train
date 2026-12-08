@@ -8,6 +8,7 @@ import { STARTER_COAL_HEX, STARTER_FOREST_HEX, STARTER_IRON_HEX } from './worldG
 export type GuideActionKind =
   | 'focus'
   | 'city_view'
+  | 'build_first_station'
   | 'track'
   | 'steel_rail'
   | 'fleet_flatbed'
@@ -59,12 +60,12 @@ export const CHAPTER_REWARD_CASH = 120;
 
 export const STEP_REWARDS: Record<string, { cash: number; iron?: number; timber?: number; coal?: number; label: string }> = {
   ch1_millbrook_stop: { cash: 25, label: 'Town Station Grant' },
-  ch1_first_train: { cash: 45, label: 'Locomotive Charter Grant' },
-  ch1_connect_iron_yard: { cash: 40, label: 'Iron Yard Connection Grant' },
   ch1_connect_timber_yard: { cash: 40, label: 'Sleepers Yard Connection Grant' },
   ch1_coal_track: { cash: 45, label: 'Coalfield Track Grant' },
   ch1_coal_stop: { cash: 45, label: 'Coal Siding Grant' },
   ch1_coal_mine: { cash: 40, label: 'Mining Permit Grant' },
+  ch1_first_train: { cash: 45, label: 'Locomotive Charter Grant' },
+  ch2_connect_iron_yard: { cash: 40, label: 'Iron Yard Connection Grant' },
   ch2_iron_stop: { cash: 60, timber: 8, label: 'Iron Siding Wood Grant' },
   ch2_iron_mine: { cash: 50, coal: 6, label: 'Ore Charter Grant' },
   ch2_iron_line: { cash: 65, timber: 10, label: 'Ore Freight Contract' },
@@ -249,30 +250,11 @@ export function evaluateGuide(state: GameState): GuideSnapshot {
       label: 'Build Train Station in Millbrook',
       done: millbrookHasStop,
       focusHexKey: millbrook?.hexKey ?? '0,0',
-      highlightTool: 'city',
+      highlightTool: 'build',
+      highlightBuildType: 'train_stop',
       requiredCost: firstStationCost,
-      actionKind: 'city_view',
-      actionLabel: 'Open Millbrook',
-    },
-    {
-      id: 'ch1_first_train',
-      label: 'Buy Starter Train (Hopper + Flatbed)',
-      done: hasBoughtFirstTrain,
-      highlightTool: 'workshop',
-      requiredCost: computeTrainComposeCost('penydarren_1804', ['hopper', 'flatbed']),
-      actionKind: 'fleet_flatbed',
-      actionLabel: 'Buy Train',
-    },
-    {
-      id: 'ch1_connect_iron_yard',
-      label: 'Lay Track past Iron Rail Storage',
-      done: ironYardConnected,
-      focusHexKey: ironYard?.hexKey ?? '-1,-2',
-      frameHexKeys: [hubStopHex, ironYard?.hexKey ?? '-1,-2'],
-      highlightTool: 'track',
-      requiredCost: RAIL_COSTS.flat,
-      actionKind: 'track',
-      actionLabel: 'Lay Track',
+      actionKind: 'build_first_station',
+      actionLabel: 'Build Millbrook Station',
     },
     {
       id: 'ch1_connect_timber_yard',
@@ -324,6 +306,15 @@ export function evaluateGuide(state: GameState): GuideSnapshot {
       actionLabel: 'Build Mine',
     },
     {
+      id: 'ch1_first_train',
+      label: 'Buy Starter Train (Hopper + Flatbed)',
+      done: hasBoughtFirstTrain,
+      highlightTool: 'workshop',
+      requiredCost: computeTrainComposeCost('penydarren_1804', ['hopper', 'flatbed']),
+      actionKind: 'fleet_flatbed',
+      actionLabel: 'Buy Train',
+    },
+    {
       id: 'ch1_first_line',
       label: 'Start your first Coal Line',
       done: hasFirstRunningLine,
@@ -362,6 +353,17 @@ export function evaluateGuide(state: GameState): GuideSnapshot {
 
   const eraIdx = state.currentEraIndex ?? 0;
   const ch2Steps: GuideStep[] = [
+    {
+      id: 'ch2_connect_iron_yard',
+      label: 'Lay Track past Iron Rail Storage (-1,-2)',
+      done: ironYardConnected,
+      focusHexKey: ironYard?.hexKey ?? '-1,-2',
+      frameHexKeys: [hubStopHex, ironYard?.hexKey ?? '-1,-2'],
+      highlightTool: 'track',
+      requiredCost: RAIL_COSTS.flat,
+      actionKind: 'track',
+      actionLabel: 'Lay Track',
+    },
     {
       id: 'ch2_iron_stop',
       label: 'Lay track past Iron Ore & build Train Station',
@@ -687,7 +689,7 @@ export function evaluateGuide(state: GameState): GuideSnapshot {
     {
       index: 0,
       title: 'Quick Start: First Railway',
-      subtitle: 'Station in Millbrook, first Train, Yards & Coal deposit',
+      subtitle: 'Millbrook Station, Coal track & mine, starter Train & first Line',
       steps: ch1Steps,
     },
     {

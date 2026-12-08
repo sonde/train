@@ -1265,6 +1265,12 @@ export class GameHud {
   }
 
   private runGuideStepAction(step: GuideStep): void {
+    if (step.actionKind === 'build_first_station') {
+      const rwHex = step.focusHexKey ?? this.state.buildings[this.state.railworksId]?.hexKey ?? '0,0';
+      this.activeDrawer = 'none';
+      this.cb.onBuildFirstStation(rwHex);
+      return;
+    }
     if (step.actionKind === 'city_view' && step.focusHexKey) {
       const bldId = this.state.tiles[step.focusHexKey]?.buildingId;
       const bld = bldId ? this.state.buildings[bldId] : null;
@@ -1319,7 +1325,7 @@ export class GameHud {
       if (step.frameHexKeys && step.frameHexKeys.length > 0) {
         this.cb.onFrameHexes(step.frameHexKeys);
       } else if (step.focusHexKey) {
-        this.cb.onFocusHex(step.focusHexKey, true);
+        this.cb.onFocusHex(step.focusHexKey, false);
       }
       return;
     }
@@ -1327,7 +1333,7 @@ export class GameHud {
       this.activeDrawer = 'none';
       this.setTool(this.state.unlocked.steelRails ? 'steel' : 'select');
       if (step.focusHexKey) {
-        this.cb.onFocusHex(step.focusHexKey, true);
+        this.cb.onFocusHex(step.focusHexKey, false);
       }
       return;
     }
@@ -1361,8 +1367,10 @@ export class GameHud {
         return;
       }
       this.setTool('build', bt);
-      if (step.focusHexKey) {
-        this.cb.onFocusHex(step.focusHexKey, true);
+      if (step.frameHexKeys && step.frameHexKeys.length > 0) {
+        this.cb.onFrameHexes(step.frameHexKeys);
+      } else if (step.focusHexKey) {
+        this.cb.onFocusHex(step.focusHexKey, false);
       }
       return;
     }
@@ -1380,13 +1388,13 @@ export class GameHud {
       this.setTool('select');
       if (step.focusHexKey) {
         this.selectHex(step.focusHexKey);
-        this.cb.onFocusHex(step.focusHexKey, true);
+        this.cb.onFocusHex(step.focusHexKey, false);
       }
       return;
     }
     if (step.focusHexKey) {
       this.selectHex(step.focusHexKey);
-      this.cb.onFocusHex(step.focusHexKey, true);
+      this.cb.onFocusHex(step.focusHexKey, false);
     }
   }
 
@@ -1446,7 +1454,7 @@ export class GameHud {
       this.renderDrawer();
       this.renderDock();
       if (cue.focusHexKey) {
-        this.cb.onFocusHex(cue.focusHexKey, true);
+        this.cb.onFocusHex(cue.focusHexKey, false);
       }
       return;
     }
@@ -4767,7 +4775,9 @@ export class GameHud {
                 ? `⚠ Click Again to Confirm Extra Train ($${cost.cash})`
                 : this.composeLineId
                   ? 'Manufacture & Dispatch Full Train'
-                  : 'Manufacture Train & Pick Route →'
+                  : Object.values(this.state.buildings).filter((b) => b.type === 'train_stop').length >= 2
+                    ? 'Manufacture Train & Pick Route →'
+                    : 'Manufacture Train at Train Yard'
           }</button>
           ${actionableBuyBlock}
         </div>
@@ -5045,10 +5055,11 @@ export class GameHud {
             ? `Imported ${res.importedSummary} & built ${res.train.name}! (-$${res.totalCashSpent})`
             : `Built ${res.train.name}!`
         );
-        if (!res.train.lineId) {
+        const stopCount = Object.values(this.state.buildings).filter((b) => b.type === 'train_stop').length;
+        if (!res.train.lineId && stopCount >= 2) {
           this.startDefineLineForTrain(res.train.id);
         } else {
-          this.activeDrawer = 'fleet';
+          this.activeDrawer = 'none';
           this.renderHint();
           this.renderDrawer();
           this.renderDock();
@@ -5137,10 +5148,12 @@ export class GameHud {
         });
         this.cb.onPlaySound('whistle');
         this.pushToast(`Built ${res.train.name}!`);
-        if (!res.train.lineId) {
+        const stopCount = Object.values(this.state.buildings).filter((b) => b.type === 'train_stop').length;
+        if (!res.train.lineId && stopCount >= 2) {
           this.startDefineLineForTrain(res.train.id);
         } else {
-          this.activeDrawer = 'fleet';
+          this.activeDrawer = 'none';
+          this.renderHint();
           this.renderDrawer();
           this.renderDock();
         }

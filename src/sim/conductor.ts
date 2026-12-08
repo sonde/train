@@ -37,33 +37,21 @@ export interface ConductorCue {
 
 const GUIDE_STEP_NARRATION: Record<string, { headline: string; message: string; pointer: string }> = {
   ch1_millbrook_stop: {
-    headline: 'Open the gates of Millbrook!',
+    headline: 'Build Millbrook’s first Train Station!',
     message:
-      'Click "Build First Train Station" in Millbrook so locomotives can call beside town.',
+      'Click "Build Millbrook Station" to place your first platform right beside town and keep full valley oversight.',
     pointer: '👇 Build Town Station',
-  },
-  ch1_first_train: {
-    headline: 'Commission your starter locomotive!',
-    message:
-      'Open Workshop (W) and launch your starter Pen-y-darren with Hopper & Flatbed (2 wagons max until you extend track!).',
-    pointer: '👇 Buy Starter Train',
-  },
-  ch1_connect_iron_yard: {
-    headline: 'Connect Iron Rail Storage (-1,-2)!',
-    message:
-      'With "Lay Track (2)" selected, drag track from Millbrook Station (0,-1) west past Iron Rail Storage (-1,-2).',
-    pointer: '👇 Lay Track Past Iron Yard',
   },
   ch1_connect_timber_yard: {
     headline: 'Connect Railway Sleepers Yard (1,0)!',
     message:
-      'With "Lay Track (2)" selected, drag track from Millbrook Station east past Railway Sleepers Yard (1,0).',
+      'With "Lay Track (2)" selected, drag track from Millbrook Station (0,-1) east past Railway Sleepers Yard (1,0) on the way to Coal.',
     pointer: '👇 Lay Track Past Sleepers',
   },
   ch1_coal_track: {
-    headline: 'Run steel out beside the Coal Deposit!',
+    headline: 'Run rails out beside the Coal Deposit!',
     message:
-      'Use "Lay Track (2)" to draw rails east until track runs right next to the highlighted Coal hex.',
+      'Continue laying track east from Sleepers Yard until track runs right next to the highlighted Coal deposit.',
     pointer: '👇 Lay Track Beside Coal',
   },
   ch1_coal_stop: {
@@ -78,11 +66,23 @@ const GUIDE_STEP_NARRATION: Record<string, { headline: string; message: string; 
       'Select Build (5) → Coal Mine and click the highlighted Coal hex beside your new station.',
     pointer: '👇 Build Coal Mine',
   },
-  ch1_first_line: {
-    headline: 'Dispatch your maiden Coal line!',
+  ch1_first_train: {
+    headline: 'Commission your starter locomotive!',
     message:
-      'Open Lines (L), create a line between Millbrook Station and your Coal Station, then assign your locomotive.',
+      'Your Coal track, station, and mine are ready! Open Workshop (W) to build your starter Pen-y-darren at Millbrook Engine Works.',
+    pointer: '👇 Buy Starter Train',
+  },
+  ch1_first_line: {
+    headline: 'Start your maiden Coal line!',
+    message:
+      'Open Lines (L) to link Coal Station and Millbrook Station, then assign your new locomotive to begin hauling!',
     pointer: '👇 Create Freight Line',
+  },
+  ch2_connect_iron_yard: {
+    headline: 'Connect Iron Rail Storage (-1,-2)!',
+    message:
+      'With "Lay Track (2)" selected, drag track west from Millbrook Station (0,-1) past Iron Rail Storage (-1,-2) on the way to Iron Ore.',
+    pointer: '👇 Lay Track Past Iron Yard',
   },
   ch2_iron_stop: {
     headline: 'Charter rails to the Iron Ore ridge!',

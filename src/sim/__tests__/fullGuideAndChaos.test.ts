@@ -147,8 +147,8 @@ describe('Multi-Seed Full 7-Chapter Guide Playthrough & Random-Click Chaos Deadl
             }
             break;
           }
-          case 'ch1_connect_iron_yard':
           case 'ch1_connect_timber_yard':
+          case 'ch2_connect_iron_yard':
           case 'ch1_coal_track': {
             if (step.focusHexKey) {
               const ac = planAutoConnectToHex(state, step.focusHexKey, true);

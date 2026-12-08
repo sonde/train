@@ -112,11 +112,9 @@ export function getChapter1ProtectedReserve(state: GameState): ResourceCost {
     return hexNeighbors(tile.q, tile.r).some((nb) => rwHexes.has(nb.key));
   };
 
-  for (const name of ['Iron Rail Storage', 'Railway Sleepers Yard']) {
-    const yard = allBlds.find((b) => b.type === 'storage_yard' && b.name === name);
-    if (yard && !isConnected(yard)) {
-      addCostTo(reserve, RAIL_COSTS.flat);
-    }
+  const sleepersYard = allBlds.find((b) => b.type === 'storage_yard' && b.name === 'Railway Sleepers Yard');
+  if (sleepersYard && !isConnected(sleepersYard)) {
+    addCostTo(reserve, RAIL_COSTS.flat);
   }
 
   const hasExtractor = allBlds.some(

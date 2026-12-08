@@ -209,8 +209,9 @@ function finishStandaloneUnveiling(): void {
   if (wasIntro) {
     preShowcaseCamera = null;
     hud.setIntroActive(false);
-    focusHexInSafeArea(state.buildings[state.railworksId]?.hexKey ?? '0,0', true);
-    hud.pushToast('Follow Step 1 of the Quick Start Guide to build Millbrook’s first Train Station!');
+    // Keep a wide valley overview showing Millbrook, Train Yard, Sleepers Yard & Coal Deposit (never a tight closeup!)
+    frameHexKeys([state.buildings[state.railworksId]?.hexKey ?? '0,0', '0,-1', STARTER_WORKSHOP_HEX, '1,0', '4,-2'], 0.38, 0.50);
+    hud.pushToast('Step 1: Click "Build Millbrook Station" in the guide to start your railway!');
     triggerAutosave();
   } else {
     restorePreShowcaseCamera();
@@ -520,11 +521,11 @@ const hud = new GameHud(hudRoot, state, {
   },
   onFocusHex: (hexKey, closeZoom) => {
     if (hud.activeCityTownId) hud.setCityView(null);
-    focusHexInSafeArea(hexKey, closeZoom ?? true);
+    focusHexInSafeArea(hexKey, closeZoom ?? false);
   },
   onFrameHexes: (hexKeys) => {
     if (hud.activeCityTownId) hud.setCityView(null);
-    frameHexKeys(hexKeys, 0.30, 0.44);
+    frameHexKeys(hexKeys, 0.36, 0.48);
   },
   onEnterCityView: (townId) => {
     const bld = state.buildings[townId];
@@ -562,11 +563,13 @@ const hud = new GameHud(hudRoot, state, {
       sim.invalidateSignals();
       railRenderer.forceRebuild(state);
       terrainRenderer.refreshResources(state);
-      hud.selectHex(townHexKey);
+      if (hud.activeCityTownId) hud.setCityView(null);
       hud.renderDrawer();
       hud.renderHint();
-      focusHexInSafeArea(res.hexKey, true);
-      hud.pushToast(`Built ${res.building.name}! Next: Manufacture your first Train.`);
+      hud.renderDock();
+      // Keep full valley overview (skip City View popup & tight closeup so laying tracks has clear oversight!)
+      frameHexKeys([res.hexKey, '1,0', '4,-2'], 0.38, 0.50);
+      hud.pushToast(`Built ${res.building.name}! Next: Lay track east past Sleepers Yard toward Coal.`);
       triggerAutosave();
     } else if (res.reason) {
       hud.pushToast(res.reason);
