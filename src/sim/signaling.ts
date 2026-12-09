@@ -84,15 +84,20 @@ export function getRailParallelLayout(
   }
   const ca = Math.min(rawPortA, rawPortB);
   const cb = Math.max(rawPortA, rawPortB);
-  const rail = tile.rails.find((r) => r.portA === ca && r.portB === cb);
+  const rail = tile.rails.find(
+    (r) => (r.portA === ca && r.portB === cb) || (r.portA === cb && r.portB === ca)
+  );
   if (!rail || rail.kind !== 'flat') {
     return { parallelTracks: 1, fullAtA: false, fullAtB: false, laneSign: 1, isApproachHex: false };
   }
 
   const nbs = hexNeighbors(tile.q, tile.r);
-  const directPar = getStationParallelTracks(state, hexKey);
+  const directStationPar = getStationParallelTracks(state, hexKey);
+  const directDoubleTrack: 1 | 2 =
+    tile.doubleTrack && tile.rails.length === 1 && rail.kind === 'flat' ? 2 : 1;
+  const directPar = (directStationPar >= 2 ? directStationPar : directDoubleTrack) as 1 | 2 | 3;
 
-  // Case 1: Tile itself is a multi-track station (2 or 3 parallel tracks)
+  // Case 1: Tile itself is a multi-track station (2 or 3 parallel tracks) OR a Double-Track mainline hex (2 parallel tracks)
   if (directPar >= 2) {
     const checkNeighborParallel = (port: number, elev: number): boolean => {
       const nb = nbs[port];
@@ -100,7 +105,9 @@ export function getRailParallelLayout(
       const nbTile = state.tiles[nb.key];
       if (!nbTile || nbTile.rails.length === 0) return false;
       const opp = oppositePort(port);
-      const nbDirect = getStationParallelTracks(state, nb.key);
+      const nbDirectStation = getStationParallelTracks(state, nb.key);
+      const nbDirectDouble = nbTile.doubleTrack && nbTile.rails.length === 1 && nbTile.rails[0].kind === 'flat' ? 2 : 1;
+      const nbDirect = Math.max(nbDirectStation, nbDirectDouble);
       if (nbDirect >= 2) {
         return nbTile.rails.some(
           (nr) =>
@@ -109,6 +116,8 @@ export function getRailParallelLayout(
               (nr.portB === opp && Math.abs(nr.elevB - elev) < 0.01))
         );
       }
+      // Only multi-track stations auto-extend parallel tracks onto adjacent single-track approach hexes
+      if (directStationPar < 2) return false;
       if (!canHexCarryParallelApproach(state, nb.key)) return false;
       const nr = nbTile.rails[0];
       return (
@@ -126,7 +135,7 @@ export function getRailParallelLayout(
       fullAtB,
       laneSign,
       isApproachHex: false,
-      stationHexKey: hexKey,
+      stationHexKey: directStationPar >= 2 ? hexKey : undefined,
     };
   }
 
@@ -192,8 +201,37 @@ export function getHexParallelTracks(state: GameState, hexKey: string): 1 | 2 | 
   if (direct >= 2) return direct;
   const tile = state.tiles[hexKey];
   if (!tile || tile.rails.length !== 1) return 1;
+  if (tile.doubleTrack && tile.rails[0].kind === 'flat') return 2;
   const r = tile.rails[0];
   return getRailParallelLayout(state, hexKey, r.portA, r.portB).parallelTracks;
+}
+
+/**
+ * Returns the canonical lane index corresponding to the train's right-hand track in travel direction
+ * (inPort -> outPort), enabling seamless continuous right-hand double-track running across straights & curves!
+ */
+export function getTravelRightLane(
+  state: GameState,
+  hexKey: string,
+  inPort: number,
+  outPort: number,
+  tracks: number
+): number {
+  if (tracks <= 1) return 0;
+  const layout = getRailParallelLayout(state, hexKey, inPort, outPort);
+  const canonSign = (inPort < outPort ? 1 : -1) * layout.laneSign;
+  // Offsets are ordered negative -> positive along canonical right vector:
+  // If canonSign > 0, travel right === canonical right (+offset -> highest lane index).
+  // If canonSign < 0, travel right === -canonical right (-offset -> lane 0).
+  return canonSign > 0 ? tracks - 1 : 0;
+}
+
+export function isSafePassingHex(state: GameState, hexKey: string): boolean {
+  if (getHexParallelTracks(state, hexKey) >= 2) return true;
+  const tile = state.tiles[hexKey];
+  if (!tile?.buildingId) return false;
+  const bld = state.buildings[tile.buildingId];
+  return Boolean(bld && (bld.type === 'train_stop' || bld.type === 'railworks' || bld.type === 'depot'));
 }
 
 export type BlockKind = 'junction' | 'station' | 'corridor';
@@ -388,7 +426,9 @@ export function pickFreeStationLane(
   occ: BlockOccupancy,
   trainId: string,
   hexKey: string,
-  preferredLane?: number
+  preferredLane?: number,
+  travelInPort?: number,
+  travelOutPort?: number
 ): number {
   const tracks = getHexParallelTracks(state, hexKey);
   if (tracks <= 1) return 0;
@@ -396,11 +436,23 @@ export function pickFreeStationLane(
   const occupants = bId ? (occ.blockTrains.get(bId) ?? []).filter((o) => o.trainId !== trainId) : [];
   const usedHere = new Set<number>(occupants.map((o) => o.lane ?? 0));
 
-  // If entering an approach hex before a multi-track station, also look ahead into the station hex
-  // so arriving trains already steer into an open passing lane before reaching the platform!
+  // On Double-Track mainline hexes (non-station), strongly prefer right-hand running so opposing trains
+  // seamlessly pass side-by-side around straights and curves with zero lane-swapping!
   const tile = state.tiles[hexKey];
   const r0 = tile?.rails[0];
   const layout = r0 ? getRailParallelLayout(state, hexKey, r0.portA, r0.portB) : null;
+  const isDoubleMainline = Boolean(tile?.doubleTrack && !tile.buildingId);
+  const rightLane =
+    travelInPort !== undefined && travelOutPort !== undefined
+      ? getTravelRightLane(state, hexKey, travelInPort, travelOutPort, tracks)
+      : undefined;
+
+  if (isDoubleMainline && rightLane !== undefined && !usedHere.has(rightLane)) {
+    return rightLane;
+  }
+
+  // If entering an approach hex before a multi-track station, also look ahead into the station hex
+  // so arriving trains already steer into an open passing lane before reaching the platform!
   const usedAhead = new Set<number>();
   if (layout?.isApproachHex && layout.stationHexKey) {
     const stBlkId = index.hexToBlock.get(layout.stationHexKey);
@@ -408,21 +460,18 @@ export function pickFreeStationLane(
     for (const o of stOcc) usedAhead.add(o.lane ?? 0);
   }
 
-  // 1. Prefer keeping the train's current lane if free both here and in the station ahead (zero zig-zag!)
-  if (preferredLane !== undefined && preferredLane >= 0 && preferredLane < tracks) {
-    if (!usedHere.has(preferredLane) && !usedAhead.has(preferredLane)) {
-      return preferredLane;
-    }
-  }
-  // 2. Pick any lane free both here and in the station ahead
+  // 1. Prefer right-hand lane or keeping the train's current lane if free both here and in the station ahead
+  const candidates: number[] = [];
+  if (preferredLane !== undefined && preferredLane >= 0 && preferredLane < tracks) candidates.push(preferredLane);
+  if (rightLane !== undefined && !candidates.includes(rightLane)) candidates.push(rightLane);
   for (let lane = 0; lane < tracks; lane++) {
+    if (!candidates.includes(lane)) candidates.push(lane);
+  }
+
+  for (const lane of candidates) {
     if (!usedHere.has(lane) && !usedAhead.has(lane)) return lane;
   }
-  // 3. Fallback: prefer current lane if free here, else any lane free here
-  if (preferredLane !== undefined && preferredLane >= 0 && preferredLane < tracks && !usedHere.has(preferredLane)) {
-    return preferredLane;
-  }
-  for (let lane = 0; lane < tracks; lane++) {
+  for (const lane of candidates) {
     if (!usedHere.has(lane)) return lane;
   }
   return occupants.length % tracks;
@@ -519,7 +568,48 @@ export function canTrainEnterHex(
 
   const nextBlk = index.blocks.get(nextBlockId)!;
   const occupants = (occ.blockTrains.get(nextBlockId) ?? []).filter((o) => o.trainId !== train.id);
-  if (occupants.length === 0) return true;
+
+  // Chain-Signal Stretch Lookahead: before leaving a safe passing point onto a single-track stretch,
+  // OR before entering a junction, verify that the entire single-track stretch (corridors + junctions)
+  // up to the next safe passing hex (station / depot / double-track) is clear of opposing/blocking trains!
+  const checkStretchClear = (): boolean => {
+    const needsStretchLookahead =
+      nextBlk.kind === 'junction' ||
+      (nextBlk.kind === 'corridor' && isSafePassingHex(state, train.lastHexKey));
+    if (!needsStretchLookahead || train.path.length === 0) return true;
+
+    let startIdx = -1;
+    for (let i = Math.max(0, train.pathIndex); i < train.path.length; i++) {
+      if (train.path[i].hexKey === nextHexKey) {
+        startIdx = i;
+        break;
+      }
+    }
+    if (startIdx === -1) return true;
+
+    const checkedBlocks = new Set<string>([nextBlockId]);
+    if (curBlockId) checkedBlocks.add(curBlockId);
+
+    for (let i = startIdx + 1; i < Math.min(train.path.length, startIdx + 16); i++) {
+      const st = train.path[i];
+      if (isSafePassingHex(state, st.hexKey)) break;
+      const bId = index.hexToBlock.get(st.hexKey);
+      if (!bId || checkedBlocks.has(bId)) continue;
+      checkedBlocks.add(bId);
+      const blk = index.blocks.get(bId);
+      if (!blk || blk.kind === 'station') break;
+      const blkOcc = (occ.blockTrains.get(bId) ?? []).filter((o) => o.trainId !== train.id);
+      if (blkOcc.length > 0) {
+        // Stretch ahead is occupied before the next passing point — hold here so we never meet nose-to-nose!
+        return false;
+      }
+    }
+    return true;
+  };
+
+  if (occupants.length === 0) {
+    return checkStretchClear();
+  }
 
   if (nextBlk.kind === 'junction') {
     return false;
@@ -527,7 +617,7 @@ export function canTrainEnterHex(
 
   if (nextBlk.kind === 'station') {
     const parallelTracks = getHexParallelTracks(state, nextHexKey);
-    // Multi-track parallel stations & their approach/departure throats allow concurrent arrivals, passing, and overtaking!
+    // Multi-track parallel stations, double-track mainlines & approach throats allow concurrent passing/overtaking!
     if (parallelTracks >= 2 && occupants.length < parallelTracks) {
       return true;
     }
@@ -556,7 +646,7 @@ export function canTrainEnterHex(
           const dist = (o.idx - enterIdx) * enterDir + o.progress * enterDir;
           return dist >= 2.2;
         });
-        if (safeFollow) return true;
+        if (safeFollow) return checkStretchClear();
       }
     }
   }

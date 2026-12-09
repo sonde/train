@@ -56,6 +56,7 @@ export interface HexTile {
   resourceRichness: number;
   rails: RailConnection[];
   buildingId: string | null;
+  doubleTrack?: boolean;
 }
 
 export interface Building {
@@ -160,6 +161,7 @@ export interface TrainState {
   returningToYardId?: string | null;
   signalWaitSec?: number;
   platformLane?: number;
+  yieldingToHexKey?: string | null;
   lifetimeRevenue?: number;
   revenueLog?: Array<{ time: number; amount: number }>;
 }

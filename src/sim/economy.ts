@@ -711,12 +711,51 @@ export function getStationParallelTracks(state: GameState, hexKeyOrBuilding: str
   return raw >= 3 ? 3 : raw >= 2 ? 2 : 1;
 }
 
+export const DOUBLE_TRACK_UPGRADE_COST: ResourceCost = {
+  cash: 25,
+  iron: 2,
+  timber: 2,
+};
+
+export function upgradeTrackToDoubleTrack(
+  state: GameState,
+  hexKey: string
+): { ok: boolean; reason?: string } {
+  const tile = state.tiles[hexKey];
+  if (!tile || tile.rails.length === 0) {
+    return { ok: false, reason: 'No track on this hex' };
+  }
+  if (tile.buildingId) {
+    const bld = state.buildings[tile.buildingId];
+    if (bld?.type === 'train_stop') {
+      return upgradeStationParallelTracks(state, bld.id);
+    }
+    if (bld && bld.type !== 'signal_box') {
+      return { ok: false, reason: 'Only open flat track or Train Stations can be upgraded to Double Track' };
+    }
+  }
+  if (tile.rails.length !== 1 || tile.rails[0].kind !== 'flat') {
+    return { ok: false, reason: 'Double Track is supported on flat single-corridor track (no junctions, ramps, bridges, or tunnels)' };
+  }
+  if (tile.doubleTrack) {
+    return { ok: false, reason: 'Already Double Track' };
+  }
+  const resGuard = checkChapter1ReserveForOptionalSpend(state, DOUBLE_TRACK_UPGRADE_COST);
+  if (!resGuard.ok) return resGuard;
+  const afford = canAffordCost(state, DOUBLE_TRACK_UPGRADE_COST);
+  if (!afford.ok) return afford;
+
+  spendCost(state, DOUBLE_TRACK_UPGRADE_COST);
+  tile.doubleTrack = true;
+  return { ok: true };
+}
+
 export function getStationParallelUpgradeCost(currentTracks: 1 | 2 | 3): ResourceCost | null {
   if (currentTracks >= 3) return null;
   if (currentTracks === 1) {
-    return { cash: 75, iron: 6, timber: 8, coal: 2 };
+    return { cash: 50, iron: 4, timber: 5 };
   }
-  return { cash: 150, iron: 12, timber: 14, coal: 4 };
+  return { cash: 130, iron: 10, timber: 12, coal: 3 };
 }
 
 export function upgradeStationParallelTracks(

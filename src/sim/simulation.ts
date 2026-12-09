@@ -35,6 +35,7 @@ export class SimulationRunner {
     for (const t of Object.values(state.tiles)) {
       count += t.rails.length;
       if (t.buildingId) bCount++;
+      if (t.doubleTrack) parallelSum += 2;
     }
     for (const b of Object.values(state.buildings)) {
       if (b.type === 'train_stop') {

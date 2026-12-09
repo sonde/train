@@ -14,6 +14,7 @@ import {
   BANK_INTEREST_INTERVAL,
   BANK_INTEREST_RATE,
   DIRECT_SUPPLY_PRICES,
+  DOUBLE_TRACK_UPGRADE_COST,
   DirectSupplyCargo,
   EMERGENCY_SUPPLY_AMOUNT,
   EMERGENCY_SUPPLY_COST,
@@ -90,6 +91,7 @@ import {
   uncoupleWagonToYard,
   upgradeBuilding,
   upgradeStationParallelTracks,
+  upgradeTrackToDoubleTrack,
   upgradeTrain,
   upgradeTrainLocomotive,
 } from '../sim/economy';
@@ -6687,6 +6689,9 @@ export class GameHud {
             : null;
         const autoCost = autoConn?.plan.totalCost;
         const autoAfford = autoCost ? canAffordCost(this.state, autoCost) : null;
+        const canUpgradeDoubleTrack =
+          tile.rails.length === 1 && tile.rails[0].kind === 'flat' && !tile.doubleTrack;
+        const doubleTrackAfford = canUpgradeDoubleTrack ? canAffordCost(this.state, DOUBLE_TRACK_UPGRADE_COST) : null;
         const canUpgradeSteel =
           this.state.unlocked.steelRails && tile.rails.length > 0 && tile.rails.some((r) => r.tier !== 'steel');
         const steelAfford = canUpgradeSteel ? canAffordCost(this.state, STEEL_UPGRADE_COST) : null;
@@ -6731,7 +6736,7 @@ export class GameHud {
           </div>
           <div class="row"><span>Terrain</span><strong>${elevNames[tile.elevation]}</strong></div>
           <div class="row"><span>Resource</span><strong>${tile.resource === 'none' ? 'None' : `${tile.resource.toUpperCase()} (${Math.round(tile.resourceRichness * 100)}%)`}</strong></div>
-          <div class="row"><span>Tracks</span><strong>${tile.rails.length} (${tile.rails.map((r) => `${r.kind}/${r.tier}`).join(', ') || 'none'})</strong></div>
+          <div class="row"><span>Tracks</span><strong>${tile.rails.length}${tile.doubleTrack ? ' · Double Track (2 lanes)' : ''} (${tile.rails.map((r) => `${r.kind}/${r.tier}`).join(', ') || 'none'})</strong></div>
           ${blockedAdvice && this.blockedBuildType ? this.renderUnblockAdviceHtml(blockedAdvice, `Blocked: Build ${BUILDING_SPECS[this.blockedBuildType].label}`) : ''}
           ${
             snapPlan
@@ -6757,6 +6762,15 @@ export class GameHud {
               : ''
           }
           ${shortageCost ? this.renderShortageSupplyHtml(shortageCost) : ''}
+          ${
+            canUpgradeDoubleTrack
+              ? `<button class="btn btn-primary" id="btn-insp-double-track" style="width:100%;margin-top:6px;" ${!doubleTrackAfford?.ok ? 'disabled' : ''}>
+                   🛤 Upgrade to Double Track (${this.formatCost(DOUBLE_TRACK_UPGRADE_COST)})
+                 </button>`
+              : tile.doubleTrack
+                ? `<div class="muted" style="margin-top:5px;color:var(--accent-green);">✓ Double Track active — opposing trains pass at full speed</div>`
+                : ''
+          }
           ${
             canUpgradeSteel
               ? `<button class="btn" id="btn-insp-steel" style="width:100%;margin-top:6px;" ${!steelAfford?.ok ? 'disabled' : ''}>
@@ -6827,6 +6841,18 @@ export class GameHud {
             this.cb.onCommitTrackPlan(planSnap, tile.key);
           });
         }
+        this.inspectorEl.querySelector('#btn-insp-double-track')?.addEventListener('click', () => {
+          const res = upgradeTrackToDoubleTrack(this.state, tile.key);
+          if (res.ok) {
+            this.cb.onPlaySound('build');
+            this.pushToast('Upgraded hex to Double Track (2 parallel passing lanes)!');
+            this.renderInspector();
+            this.renderHint();
+            this.renderDock();
+          } else if (res.reason) {
+            this.pushToast(res.reason);
+          }
+        });
         this.inspectorEl.querySelector('#btn-insp-steel')?.addEventListener('click', () => {
           this.cb.onUpgradeSteel(tile.key);
         });

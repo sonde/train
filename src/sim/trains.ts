@@ -22,6 +22,7 @@ import {
   getRailParallelLayout,
   getSameDirectionCorridorLeader,
   getStationLaneOffsets,
+  isSafePassingHex,
   pickFreeStationLane,
   reserveBlockForTrain,
   stationRailLaneWeight,
@@ -1159,11 +1160,127 @@ function processStopCargo(state: GameState, train: TrainState, stop: LineStop, l
   return transferred;
 }
 
+function tileHasRailPorts(tile: { rails: Array<{ portA: number; portB: number }> } | undefined, p1: number, p2: number): boolean {
+  if (!tile || tile.rails.length === 0) return false;
+  return tile.rails.some((r) => (r.portA === p1 && r.portB === p2) || (r.portA === p2 && r.portB === p1));
+}
+
+/**
+ * Ensures an active train's anchor hex, port orientation, active path, and wagon trail
+ * always reference rails that still exist on the map. Recovers trains left stranded or
+ * "derailed" when track beneath them was reshaped, demolished, or rebuilt.
+ */
+export function ensureTrainOnValidRail(state: GameState, train: TrainState): boolean {
+  if (train.parkedInYard) return false;
+  let repaired = false;
+  let tile = state.tiles[train.lastHexKey];
+
+  // 1. If the train's tile has no rails at all, relocate it to an adjacent rail hex or Engine Works
+  if (!tile || tile.rails.length === 0) {
+    let rescueHex: string | null = null;
+    if (tile) {
+      for (const nb of hexNeighbors(tile.q, tile.r)) {
+        if ((state.tiles[nb.key]?.rails.length ?? 0) > 0) {
+          rescueHex = nb.key;
+          break;
+        }
+      }
+    }
+    if (!rescueHex) {
+      const works = Object.values(state.buildings).find(
+        (b) => (b.type === 'depot' || b.type === 'train_stop' || b.type === 'railworks') && (state.tiles[b.hexKey]?.rails.length ?? 0) > 0
+      );
+      rescueHex = works?.hexKey ?? Object.values(state.tiles).find((t) => t.rails.length > 0)?.key ?? null;
+    }
+    if (rescueHex) {
+      tile = state.tiles[rescueHex];
+      train.lastHexKey = rescueHex;
+      const r0 = tile.rails[0];
+      train.lastInPort = r0.portA;
+      train.lastOutPort = r0.portB;
+      train.segProgress = 0.5;
+      train.path = [];
+      train.pathIndex = 0;
+      train.trail = [];
+      train.speed = 0;
+      if (train.status === 'no_route') train.status = 'running';
+      return true;
+    }
+    return false;
+  }
+
+  // 2. If (lastInPort, lastOutPort) no longer matches any rail on this tile (e.g., track reshaped under train), snap onto valid rail
+  if (!tileHasRailPorts(tile, train.lastInPort, train.lastOutPort)) {
+    const bestRail =
+      tile.rails.find((r) => r.portA === train.lastOutPort || r.portB === train.lastOutPort) ??
+      tile.rails.find((r) => r.portA === train.lastInPort || r.portB === train.lastInPort) ??
+      tile.rails[0];
+    if (bestRail.portB === train.lastOutPort || bestRail.portA === train.lastInPort) {
+      train.lastInPort = bestRail.portA;
+      train.lastOutPort = bestRail.portB;
+    } else {
+      train.lastInPort = bestRail.portB;
+      train.lastOutPort = bestRail.portA;
+    }
+    train.segProgress = 0.5;
+    train.path = [];
+    train.pathIndex = 0;
+    train.trail = [];
+    train.speed = 0;
+    if (train.status === 'no_route' || train.status === 'waiting_signal') {
+      train.status = 'running';
+      train.signalWaitSec = 0;
+    }
+    repaired = true;
+  }
+
+  // 3. Validate current/upcoming path steps against live rails so trains never glide across deleted/reshaped curves
+  if (train.path.length > 0 && train.pathIndex < train.path.length) {
+    const curStep = train.path[train.pathIndex];
+    const nextStep = train.path[train.pathIndex + 1];
+    const curOk = tileHasRailPorts(state.tiles[curStep.hexKey], curStep.inPort, curStep.outPort);
+    const nextOk = !nextStep || tileHasRailPorts(state.tiles[nextStep.hexKey], nextStep.inPort, nextStep.outPort);
+    if (!curOk || !nextOk) {
+      train.path = [];
+      train.pathIndex = 0;
+      train.segProgress = 0.5;
+      if (train.status === 'no_route') train.status = 'running';
+      repaired = true;
+    }
+  }
+
+  // 4. Discard stale wagon trail if any trail segment no longer exists on its tile
+  if (train.trail.length > 0) {
+    const trailValid = train.trail.every((tr) => tileHasRailPorts(state.tiles[tr.hexKey], tr.inPort, tr.outPort));
+    if (!trailValid) {
+      train.trail = [];
+      repaired = true;
+    }
+  }
+
+  return repaired;
+}
+
 function getParkedStep(state: GameState, train: TrainState): PathStep {
   const tile = state.tiles[train.lastHexKey];
-  const r = tile?.rails[0];
-  const inP = train.lastInPort >= 0 ? train.lastInPort : r?.portA ?? 3;
-  const outP = train.lastOutPort >= 0 ? train.lastOutPort : r?.portB ?? 0;
+  const matched = tile?.rails.find(
+    (r) =>
+      (r.portA === train.lastInPort && r.portB === train.lastOutPort) ||
+      (r.portA === train.lastOutPort && r.portB === train.lastInPort)
+  );
+  const r = matched ?? tile?.rails[0];
+  let inP: number;
+  let outP: number;
+  if (matched) {
+    inP = train.lastInPort;
+    outP = train.lastOutPort;
+  } else if (r) {
+    inP = r.portA;
+    outP = r.portB;
+  } else {
+    inP = train.lastInPort >= 0 ? train.lastInPort : 3;
+    outP = train.lastOutPort >= 0 ? train.lastOutPort : 0;
+  }
   const eIn = r ? (r.portA === inP ? r.elevA : r.elevB) : tile?.elevation ?? 1;
   const eOut = r ? (r.portB === outP ? r.elevB : r.elevA) : tile?.elevation ?? 1;
   return {
@@ -1242,6 +1359,23 @@ function completeStopArrival(
 ): void {
   if (returnYard) {
     completeYardReturnArrival(state, train, returnYard);
+    return;
+  }
+  if (train.yieldingToHexKey && step.hexKey === train.yieldingToHexKey) {
+    // Yielding train finished backing out to a safe passing point — pause briefly so oncoming train clears!
+    train.yieldingToHexKey = null;
+    train.lastHexKey = step.hexKey;
+    train.lastInPort = step.inPort;
+    train.lastOutPort = step.outPort;
+    train.platformLane = step.platformLane ?? 0;
+    train.segProgress = 0.5;
+    train.speed = 0;
+    train.effort = 0.08;
+    train.path = [];
+    train.pathIndex = 0;
+    train.signalWaitSec = 0;
+    train.status = 'reversing';
+    train.waitTimer = 1.6;
     return;
   }
   train.lastHexKey = step.hexKey;
@@ -1348,11 +1482,174 @@ function canAdvanceOrBreakDeadlock(
   return true;
 }
 
+/**
+ * Walks backward along track behind `train` (exiting `train.lastInPort`) to find the nearest safe
+ * passing point (station, depot, or double-track hex) so a train in a nose-to-nose standoff can
+ * visibly back out and let the oncoming train pass cleanly.
+ */
+function findSafeRetreatHex(state: GameState, train: TrainState, avoidHexKey: string): string | null {
+  const startTile = state.tiles[train.lastHexKey];
+  if (!startTile) return null;
+  const startElev = getCurrentStep(state, train).elevIn;
+  const visited = new Set<string>([train.lastHexKey, avoidHexKey]);
+  const queue: Array<{ hexKey: string; outPort: number; elev: number; dist: number }> = [
+    { hexKey: train.lastHexKey, outPort: train.lastInPort, elev: startElev, dist: 0 },
+  ];
+
+  let fallbackHex: string | null = null;
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    if (cur.dist >= 8) continue;
+    const curTile = state.tiles[cur.hexKey];
+    if (!curTile) continue;
+    const nb = hexNeighbors(curTile.q, curTile.r)[cur.outPort];
+    if (!nb || visited.has(nb.key)) continue;
+    const nbTile = state.tiles[nb.key];
+    if (!nbTile || nbTile.rails.length === 0) continue;
+    const entryPort = oppositePort(cur.outPort);
+    const matchingRails = nbTile.rails.filter(
+      (r) =>
+        (r.portA === entryPort && Math.abs(r.elevA - cur.elev) < 0.01) ||
+        (r.portB === entryPort && Math.abs(r.elevB - cur.elev) < 0.01)
+    );
+    if (matchingRails.length === 0) continue;
+
+    visited.add(nb.key);
+    if (isSafePassingHex(state, nb.key)) {
+      return nb.key;
+    }
+    if (!fallbackHex && cur.dist >= 1 && nbTile.rails.length === 1) {
+      fallbackHex = nb.key;
+    }
+    for (const mr of matchingRails) {
+      const nextOut = mr.portA === entryPort ? mr.portB : mr.portA;
+      const nextElev = mr.portA === entryPort ? mr.elevB : mr.elevA;
+      queue.push({ hexKey: nb.key, outPort: nextOut, elev: nextElev, dist: cur.dist + 1 });
+    }
+  }
+  return fallbackHex;
+}
+
+/**
+ * Detects genuine nose-to-nose standoffs (two waiting trains mutually blocking each other's next hex/block)
+ * and smoothly backs the yielding train out to the nearest passing point so traffic clears without ghosting.
+ */
+function resolveNoseToNoseStandoffs(state: GameState, signalIndex: SignalIndex, occ: BlockOccupancy): void {
+  const waiters = Object.values(state.trains).filter(
+    (t) =>
+      !t.parkedInYard &&
+      !t.yieldingToHexKey &&
+      t.status === 'waiting_signal' &&
+      (t.signalWaitSec ?? 0) >= 2.2
+  );
+  if (waiters.length < 2) return;
+
+  const getWantedBlockIds = (t: TrainState): Set<string> => {
+    const wanted = new Set<string>();
+    const curBlk = signalIndex.hexToBlock.get(t.lastHexKey);
+    const step = t.path[t.pathIndex];
+    const startIdx = step && step.hexKey !== t.lastHexKey ? t.pathIndex : t.pathIndex + 1;
+    for (let k = startIdx; k < Math.min(t.path.length, startIdx + 16); k++) {
+      const st = t.path[k];
+      const bId = signalIndex.hexToBlock.get(st.hexKey);
+      if (bId && bId !== curBlk) {
+        wanted.add(bId);
+      }
+      if (isSafePassingHex(state, st.hexKey)) break;
+    }
+    return wanted;
+  };
+
+  const resolvedIds = new Set<string>();
+  for (let i = 0; i < waiters.length; i++) {
+    const a = waiters[i];
+    if (resolvedIds.has(a.id)) continue;
+    const aCurBlk = signalIndex.hexToBlock.get(a.lastHexKey);
+    const aWantBlks = getWantedBlockIds(a);
+    if (!aCurBlk || aWantBlks.size === 0) continue;
+
+    for (let j = i + 1; j < waiters.length; j++) {
+      const b = waiters[j];
+      if (resolvedIds.has(b.id)) continue;
+      const bCurBlk = signalIndex.hexToBlock.get(b.lastHexKey);
+      const bWantBlks = getWantedBlockIds(b);
+      if (!bCurBlk || bWantBlks.size === 0) continue;
+
+      let aBlockedByB = false;
+      for (const blkId of aWantBlks) {
+        if ((occ.blockTrains.get(blkId) ?? []).some((o) => o.trainId === b.id)) {
+          aBlockedByB = true;
+          break;
+        }
+      }
+      let bBlockedByA = false;
+      for (const blkId of bWantBlks) {
+        if ((occ.blockTrains.get(blkId) ?? []).some((o) => o.trainId === a.id)) {
+          bBlockedByA = true;
+          break;
+        }
+      }
+      if (!aBlockedByB || !bBlockedByA) continue;
+
+      // Pick which train backs out: prefer one with a safe passing point behind it (and not already in a station)
+      const aRetreat = !isSafePassingHex(state, a.lastHexKey) ? findSafeRetreatHex(state, a, b.lastHexKey) : null;
+      const bRetreat = !isSafePassingHex(state, b.lastHexKey) ? findSafeRetreatHex(state, b, a.lastHexKey) : null;
+
+      let yielder: TrainState | null = null;
+      let other: TrainState | null = null;
+      let retreatHex: string | null = null;
+      if (aRetreat && !bRetreat) {
+        yielder = a;
+        other = b;
+        retreatHex = aRetreat;
+      } else if (bRetreat && !aRetreat) {
+        yielder = b;
+        other = a;
+        retreatHex = bRetreat;
+      } else if (aRetreat && bRetreat) {
+        const aLoad = a.wagons.reduce((s, w) => s + w.amount, 0);
+        const bLoad = b.wagons.reduce((s, w) => s + w.amount, 0);
+        if (bLoad < aLoad || (bLoad === aLoad && b.id > a.id)) {
+          yielder = b;
+          other = a;
+          retreatHex = bRetreat;
+        } else {
+          yielder = a;
+          other = b;
+          retreatHex = aRetreat;
+        }
+      }
+
+      if (yielder && other && retreatHex) {
+        yielder.yieldingToHexKey = retreatHex;
+        yielder.signalWaitSec = 0;
+        triggerTrainReverse(state, yielder);
+        yielder.waitTimer = 0.65;
+        resolvedIds.add(a.id);
+        resolvedIds.add(b.id);
+        emitEvent(state, 'milestone', `Traffic Yield: ${yielder.name} backing out to let ${other.name} pass`, {
+          hexKey: yielder.lastHexKey,
+          trainId: yielder.id,
+        });
+        break;
+      }
+    }
+  }
+}
+
 export function tickTrains(state: GameState, dt: number, signalIndex: SignalIndex, occ: BlockOccupancy): void {
+  for (const train of Object.values(state.trains)) {
+    if (!train.parkedInYard) {
+      ensureTrainOnValidRail(state, train);
+    }
+  }
+  resolveNoseToNoseStandoffs(state, signalIndex, occ);
+
   for (const train of Object.values(state.trains)) {
     if (train.parkedInYard) {
       train.status = 'parked';
       train.returningToYardId = null;
+      train.yieldingToHexKey = null;
       train.signalWaitSec = 0;
       train.speed = 0;
       train.effort = 0;
@@ -1392,7 +1689,14 @@ export function tickTrains(state: GameState, dt: number, signalIndex: SignalInde
       train.currentStopIndex = 0;
     }
 
-    const destinationHexKey = returnYard ? returnYard.hexKey : line!.stops[train.currentStopIndex].hexKey;
+    if (train.yieldingToHexKey && train.lastHexKey === train.yieldingToHexKey && train.path.length === 0) {
+      train.yieldingToHexKey = null;
+    }
+    const destinationHexKey = returnYard
+      ? returnYard.hexKey
+      : train.yieldingToHexKey
+        ? train.yieldingToHexKey
+        : line!.stops[train.currentStopIndex].hexKey;
 
     // Retry disconnected route once per second
     if (train.status === 'no_route') {
@@ -1417,10 +1721,14 @@ export function tickTrains(state: GameState, dt: number, signalIndex: SignalInde
         processStopCargo(state, train, currentStop, line);
       }
       if (train.waitTimer <= 0) {
-        if (!returnYard && train.status === 'loading' && line) {
+        if (!returnYard && !train.yieldingToHexKey && train.status === 'loading' && line) {
           train.currentStopIndex = (train.currentStopIndex + 1) % line.stops.length;
         }
-        const nextHexKey = returnYard ? returnYard.hexKey : line!.stops[train.currentStopIndex].hexKey;
+        const nextHexKey = returnYard
+          ? returnYard.hexKey
+          : train.yieldingToHexKey
+            ? train.yieldingToHexKey
+            : line!.stops[train.currentStopIndex].hexKey;
         const curStepElev =
           train.status === 'reversing'
             ? getParkedStep(state, train).elevOut
@@ -1439,6 +1747,10 @@ export function tickTrains(state: GameState, dt: number, signalIndex: SignalInde
         } else if (path.length === 0) {
           if (returnYard) {
             completeYardReturnArrival(state, train, returnYard);
+          } else if (train.yieldingToHexKey) {
+            train.yieldingToHexKey = null;
+            train.status = 'reversing';
+            train.waitTimer = 1.2;
           } else {
             train.status = 'loading';
             train.waitTimer = (train.brakeLevel ?? 1) >= 2 ? 0.85 : 1.4;
@@ -1512,7 +1824,16 @@ export function tickTrains(state: GameState, dt: number, signalIndex: SignalInde
       if (train.trail.length === 0) {
         train.trail.unshift(getParkedStep(state, train));
       }
-      const assignedLane = pickFreeStationLane(state, signalIndex, occ, train.id, step.hexKey, train.platformLane);
+      const assignedLane = pickFreeStationLane(
+        state,
+        signalIndex,
+        occ,
+        train.id,
+        step.hexKey,
+        train.platformLane,
+        step.inPort,
+        step.outPort
+      );
       step.platformLane = assignedLane;
       train.platformLane = assignedLane;
       reserveBlockForTrain(signalIndex, occ, train.id, step.hexKey, 0, assignedLane);
@@ -1682,7 +2003,16 @@ export function tickTrains(state: GameState, dt: number, signalIndex: SignalInde
           triggerTrainReverse(state, train, nextS);
           break;
         }
-        const assignedLane = pickFreeStationLane(state, signalIndex, occ, train.id, nextS.hexKey, train.platformLane);
+        const assignedLane = pickFreeStationLane(
+          state,
+          signalIndex,
+          occ,
+          train.id,
+          nextS.hexKey,
+          train.platformLane,
+          nextS.inPort,
+          nextS.outPort
+        );
         nextS.platformLane = assignedLane;
         train.platformLane = assignedLane;
         reserveBlockForTrain(signalIndex, occ, train.id, nextS.hexKey, 0, assignedLane);
@@ -1921,7 +2251,10 @@ export function getTrainCarTransforms(state: GameState, train: TrainState): CarT
   let curProgress = pendingDepart ? 0.5 : train.segProgress;
   const cars: CarTransform[] = [];
 
-  const effectiveTrail = train.trail.length > 0 ? train.trail : buildVirtualBackTrail(state, curStep);
+  const trailStillValid =
+    train.trail.length > 0 &&
+    train.trail.every((tr) => tileHasRailPorts(state.tiles[tr.hexKey], tr.inPort, tr.outPort));
+  const effectiveTrail = trailStillValid ? train.trail : buildVirtualBackTrail(state, curStep);
   const hasTender = LOCO_SPECS[train.locoType].hasTender;
   const carCountAfterLoco = (hasTender ? 1 : 0) + train.wagons.length;
 

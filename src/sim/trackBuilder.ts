@@ -1014,6 +1014,7 @@ export function commitTrackPlan(state: GameState, plan: TrackPlanResult): { ok: 
     }
   }
 
+  const touchedHexes = new Set<string>();
   for (const seg of plan.segmentsToAdd) {
     if (seg.alreadyExists) continue;
     const tile = state.tiles[seg.hexKey];
@@ -1028,9 +1029,69 @@ export function commitTrackPlan(state: GameState, plan: TrackPlanResult): { ok: 
       tier: 'iron',
     };
     tile.rails.push(conn);
+    touchedHexes.add(seg.hexKey);
+  }
+
+  for (const hk of touchedHexes) {
+    completeJunctionWyeSwitches(state, hk);
   }
 
   return { ok: true };
+}
+
+/**
+ * Ensures any flat open junction hex with 3+ connected rail ports (e.g. a 3-way Y-intersection
+ * like {0, 2, 4} or 4-way crossing) has all valid 120°/180° curved/straight switch legs so trains
+ * can route smoothly in every direction across the intersection.
+ */
+export function completeJunctionWyeSwitches(state: GameState, specificHexKey?: string): number {
+  const keys = specificHexKey ? [specificHexKey] : Object.keys(state.tiles);
+  let added = 0;
+  for (const hk of keys) {
+    const tile = state.tiles[hk];
+    if (!tile || tile.rails.length < 2) continue;
+    if (tile.buildingId) {
+      const bld = state.buildings[tile.buildingId];
+      if (bld && bld.type !== 'signal_box') continue;
+    }
+    const flatRails = tile.rails.filter(
+      (r) =>
+        r.kind === 'flat' &&
+        Math.abs(r.elevA - tile.elevation) < 0.01 &&
+        Math.abs(r.elevB - tile.elevation) < 0.01
+    );
+    if (flatRails.length < 2) continue;
+
+    const ports = new Set<number>();
+    let hasSteel = false;
+    for (const r of flatRails) {
+      ports.add(r.portA);
+      ports.add(r.portB);
+      if (r.tier === 'steel') hasSteel = true;
+    }
+    if (ports.size < 3) continue;
+
+    const portList = Array.from(ports).sort((a, b) => a - b);
+    for (let i = 0; i < portList.length; i++) {
+      for (let j = i + 1; j < portList.length; j++) {
+        const p1 = portList[i];
+        const p2 = portList[j];
+        if (!isValidRailPair(p1, p2)) continue;
+        const [ca, cb] = canonicalPorts(p1, p2);
+        if (segmentExists(tile, ca, cb, tile.elevation, tile.elevation)) continue;
+        tile.rails.push({
+          portA: ca,
+          portB: cb,
+          elevA: tile.elevation,
+          elevB: tile.elevation,
+          kind: 'flat',
+          tier: hasSteel ? 'steel' : 'iron',
+        });
+        added++;
+      }
+    }
+  }
+  return added;
 }
 
 export function findNearbyTrackSnap(state: GameState, hexKeyStr: string): TrackPlanResult | null {

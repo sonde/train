@@ -58,7 +58,7 @@ export class RailRenderer {
       }
       if (tile.rails.length > 0) {
         const pt = getHexParallelTracks(state, tile.key);
-        if (pt > 1) parallelSig += `${tile.key}:${pt},`;
+        if (pt > 1 || tile.doubleTrack) parallelSig += `${tile.key}:${pt}${tile.doubleTrack ? 'D' : ''},`;
       }
     }
     const lineSig = Object.values(state.lines)

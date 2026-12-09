@@ -1,3 +1,5 @@
+import { completeJunctionWyeSwitches } from './trackBuilder';
+import { ensureTrainOnValidRail } from './trains';
 import { GameState } from './types';
 
 export const SAVE_STORAGE_KEY = 'iron_and_steam_save_v5';
@@ -98,6 +100,14 @@ export function migrateGameState(state: GameState): GameState {
       if (typeof train.parkedInYard !== 'boolean') {
         train.parkedInYard = false;
       }
+    }
+  }
+  if (state.tiles) {
+    completeJunctionWyeSwitches(state);
+  }
+  if (state.trains && state.tiles) {
+    for (const train of Object.values(state.trains)) {
+      ensureTrainOnValidRail(state, train);
     }
   }
   return state;
