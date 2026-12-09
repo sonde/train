@@ -376,4 +376,36 @@ describe('All-Direction Intersections, Chain-Signal Prevention, Nose-to-Nose Rec
     }
     expect(reachedHub).toBe(true);
   });
+
+  it('auto-resupplies stalled locomotives from the shared coal stockpile and stokes from own coal cargo', () => {
+    const state = createNewGame(4207);
+    const rw = state.buildings[state.railworksId];
+    const train = Object.values(state.trains)[0];
+    rw.storage.coal = 200;
+    rw.storage.water = 200;
+
+    // Stalled mid-line with plenty of coal in storage -> resupplied within a few seconds
+    train.coal = 0;
+    train.status = 'stalled_coal';
+    train.wagons.forEach((w) => {
+      w.cargo = null;
+      w.amount = 0;
+    });
+    const runner = new SimulationRunner();
+    for (let i = 0; i < 60; i++) runner.step(state, 0.1);
+    expect(train.status).not.toBe('stalled_coal');
+    expect(train.coal).toBeGreaterThan(1);
+    expect(rw.storage.coal).toBeLessThan(200);
+
+    // Stalled with empty storage but coal in own hopper -> shovels from cargo immediately
+    rw.storage.coal = 0;
+    for (const b of Object.values(state.buildings)) b.storage.coal = 0;
+    train.coal = 0;
+    train.status = 'stalled_coal';
+    train.wagons[0].cargo = 'coal';
+    train.wagons[0].amount = 10;
+    runner.step(state, 0.1);
+    expect(train.status).not.toBe('stalled_coal');
+    expect(train.coal).toBeGreaterThan(0);
+  });
 });

@@ -27,7 +27,7 @@ import {
   reserveBlockForTrain,
   stationRailLaneWeight,
 } from './signaling';
-import { getNetworkStock } from './trackBuilder';
+import { getIndustrialPoolBuildings, getNetworkStock } from './trackBuilder';
 import {
   Building,
   CargoType,
@@ -723,6 +723,92 @@ function refuelTrainAtHex(state: GameState, train: TrainState, hexKeyStr: string
       train.water += take;
     }
   }
+
+  // Any station / yard on the network is supplied from the shared Millbrook stockpile,
+  // so locomotives top up wherever they stop instead of only beside a mine or the hub.
+  const isServicePoint = sources.some(
+    (b) => b.type === 'train_stop' || b.type === 'depot' || b.type === 'railworks' || b.type === 'town'
+  );
+  if (isServicePoint) {
+    if (train.coal < train.maxCoal * 0.95) {
+      train.coal += drawNetworkFuel(state, 'coal', train.maxCoal - train.coal);
+    }
+    if (train.water < train.maxWater * 0.95) {
+      train.water += drawNetworkFuel(state, 'water', train.maxWater - train.water);
+    }
+  }
+
+  stokeFromOwnCargo(train);
+}
+
+/** Removes up to `amount` of coal/water from the shared industrial pool; returns what was taken. */
+function drawNetworkFuel(state: GameState, cargo: 'coal' | 'water', amount: number): number {
+  if (amount <= 0.05) return 0;
+  let remaining = amount;
+  for (const b of getIndustrialPoolBuildings(state)) {
+    const have = b.storage[cargo] ?? 0;
+    if (have <= 0.05) continue;
+    const take = Math.min(have, remaining);
+    b.storage[cargo] = have - take;
+    remaining -= take;
+    if (remaining <= 0.05) break;
+  }
+  return amount - remaining;
+}
+
+/** A train hauling coal in its own hoppers shovels some into the firebox when running low. */
+function stokeFromOwnCargo(train: TrainState): void {
+  if (train.coal >= train.maxCoal * 0.25) return;
+  for (const w of train.wagons) {
+    if (w.cargo !== 'coal' || w.amount <= 0.05) continue;
+    const take = Math.min(w.amount, train.maxCoal * 0.6 - train.coal);
+    if (take <= 0) break;
+    w.amount -= take;
+    train.coal += take;
+    if (w.amount <= 0.05) {
+      w.amount = 0;
+      w.cargo = null;
+    }
+    if (train.coal >= train.maxCoal * 0.6) break;
+  }
+}
+
+/**
+ * Stalled trains are resupplied automatically from the shared stockpile (a coal cart / water
+ * bowser is sent out) after a short delay, or by shovelling coal from their own hoppers.
+ */
+function tryAutoResupplyStalledTrain(state: GameState, train: TrainState, dt: number): boolean {
+  train.stallSec = (train.stallSec ?? 0) + dt;
+  if (train.status === 'stalled_coal') stokeFromOwnCargo(train);
+  if (train.status === 'stalled_coal' && train.coal > 0.5) {
+    train.stallSec = 0;
+    train.status = 'running';
+    return true;
+  }
+  if (train.stallSec < 4) return false;
+
+  const needCoal = train.status === 'stalled_coal';
+  const cargo: 'coal' | 'water' = needCoal ? 'coal' : 'water';
+  const max = needCoal ? train.maxCoal : train.maxWater;
+  const got = drawNetworkFuel(state, cargo, max * 0.6);
+  if (got < max * 0.1) {
+    // Nothing in storage: put back what we took and wait for the player (Fix button / deliveries)
+    if (got > 0) {
+      const rw = state.buildings[state.railworksId];
+      if (rw) rw.storage[cargo] = (rw.storage[cargo] ?? 0) + got;
+    }
+    train.stallSec = 0;
+    return false;
+  }
+  if (needCoal) train.coal += got;
+  else train.water += got;
+  train.stallSec = 0;
+  train.status = 'running';
+  emitEvent(state, 'refuel', `${train.name} resupplied with ${Math.round(got)} ${needCoal ? 'Coal' : 'Water'} from storage`, {
+    hexKey: train.lastHexKey,
+    trainId: train.id,
+  });
+  return true;
 }
 
 function processStopCargo(state: GameState, train: TrainState, stop: LineStop, line?: TrainLine | null): boolean {
@@ -1673,7 +1759,7 @@ export function tickTrains(state: GameState, dt: number, signalIndex: SignalInde
     if (!returnYard && (train.status === 'stalled_coal' || train.status === 'stalled_water')) {
       train.speed = 0;
       train.effort = 0;
-      continue;
+      if (!tryAutoResupplyStalledTrain(state, train, dt)) continue;
     }
 
     const line = train.lineId ? state.lines[train.lineId] : null;
@@ -1912,6 +1998,7 @@ export function tickTrains(state: GameState, dt: number, signalIndex: SignalInde
     train.condition = Math.max(20, (train.condition ?? 100) - 0.14 * train.effort * dt);
     if (train.condition < 55) train.polished = false;
 
+    stokeFromOwnCargo(train);
     // Burn Coal & Water (trains returning to yard maintain limp-home reserve so they never stall before docking)
     if (returnYard) {
       train.coal = Math.max(0.5, train.coal - spec.coalBurnRate * train.effort * dt);

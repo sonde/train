@@ -160,6 +160,8 @@ export interface TrainState {
   yardBuildingId?: string;
   returningToYardId?: string | null;
   signalWaitSec?: number;
+  /** Seconds spent stalled (out of coal/water) before automatic resupply from storage. */
+  stallSec?: number;
   platformLane?: number;
   yieldingToHexKey?: string | null;
   lifetimeRevenue?: number;
