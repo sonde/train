@@ -6,7 +6,6 @@ import {
   getHubStopBuilding,
   getPlatesStorageCap,
   getStationCargoProfile,
-  getStationParallelTracks,
 } from './economy';
 import {
   hexDistance,
@@ -20,11 +19,12 @@ import {
   BlockOccupancy,
   SignalIndex,
   canTrainEnterHex,
+  getRailParallelLayout,
   getSameDirectionCorridorLeader,
   getStationLaneOffsets,
   pickFreeStationLane,
   reserveBlockForTrain,
-  stationLaneWeight,
+  stationRailLaneWeight,
 } from './signaling';
 import { getNetworkStock } from './trackBuilder';
 import {
@@ -1512,7 +1512,7 @@ export function tickTrains(state: GameState, dt: number, signalIndex: SignalInde
       if (train.trail.length === 0) {
         train.trail.unshift(getParkedStep(state, train));
       }
-      const assignedLane = pickFreeStationLane(state, signalIndex, occ, train.id, step.hexKey);
+      const assignedLane = pickFreeStationLane(state, signalIndex, occ, train.id, step.hexKey, train.platformLane);
       step.platformLane = assignedLane;
       train.platformLane = assignedLane;
       reserveBlockForTrain(signalIndex, occ, train.id, step.hexKey, 0, assignedLane);
@@ -1682,7 +1682,7 @@ export function tickTrains(state: GameState, dt: number, signalIndex: SignalInde
           triggerTrainReverse(state, train, nextS);
           break;
         }
-        const assignedLane = pickFreeStationLane(state, signalIndex, occ, train.id, nextS.hexKey);
+        const assignedLane = pickFreeStationLane(state, signalIndex, occ, train.id, nextS.hexKey, train.platformLane);
         nextS.platformLane = assignedLane;
         train.platformLane = assignedLane;
         reserveBlockForTrain(signalIndex, occ, train.id, nextS.hexKey, 0, assignedLane);
@@ -1792,21 +1792,23 @@ function sampleStepWithLane(
   const tile = state.tiles[step.hexKey];
   if (!tile) return { x: 0, y: 0.45, z: 0, tx: 1, ty: 0, tz: 0 };
   const base = sampleRailBezier(tile.q, tile.r, step.inPort, step.outPort, step.elevIn, step.elevOut, t);
-  const parallelTracks = getStationParallelTracks(state, step.hexKey);
-  if (parallelTracks <= 1) return base;
+  const layout = getRailParallelLayout(state, step.hexKey, step.inPort, step.outPort);
+  if (layout.parallelTracks <= 1) return base;
 
-  const offsets = getStationLaneOffsets(parallelTracks);
+  const offsets = getStationLaneOffsets(layout.parallelTracks);
   const laneIdx = Math.max(0, Math.min(offsets.length - 1, step.platformLane ?? 0));
   const laneOff = offsets[laneIdx] ?? 0;
   if (Math.abs(laneOff) < 1e-4) return base;
 
-  // Use canonical rail direction (min port -> max port) so lane 0/1/2 match the rendered parallel tracks in both travel directions
-  const canonSign = step.inPort < step.outPort ? 1 : -1;
+  // Match canonical rail orientation & station-boundary sign so lanes align seamlessly across station + approach hexes
+  const isCanonDir = step.inPort < step.outPort;
+  const canonSign = (isCanonDir ? 1 : -1) * layout.laneSign;
   const evalAt = (u: number) => {
     const s = sampleRailBezier(tile.q, tile.r, step.inPort, step.outPort, step.elevIn, step.elevOut, u);
     const rx = -s.tz * canonSign;
     const rz = s.tx * canonSign;
-    const off = laneOff * stationLaneWeight(u);
+    const uCanon = isCanonDir ? u : 1 - u;
+    const off = laneOff * stationRailLaneWeight(uCanon, layout.fullAtA, layout.fullAtB);
     return { x: s.x + rx * off, y: s.y, z: s.z + rz * off };
   };
 

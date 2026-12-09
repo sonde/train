@@ -31,11 +31,17 @@ export class SimulationRunner {
   private computeRailSignature(state: GameState): string {
     let count = 0;
     let bCount = 0;
+    let parallelSum = 0;
     for (const t of Object.values(state.tiles)) {
       count += t.rails.length;
       if (t.buildingId) bCount++;
     }
-    return `${count}:${bCount}:${Object.keys(state.buildings).length}`;
+    for (const b of Object.values(state.buildings)) {
+      if (b.type === 'train_stop') {
+        parallelSum += b.parallelTracks ?? (b.level >= 3 ? 3 : b.level >= 2 ? 2 : 1);
+      }
+    }
+    return `${count}:${bCount}:${Object.keys(state.buildings).length}:${parallelSum}`;
   }
 
   invalidateSignals(): void {

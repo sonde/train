@@ -9,17 +9,191 @@ export function getStationLaneOffsets(parallelTracks: number): number[] {
 }
 
 export function stationLaneWeight(t: number): number {
-  const edge = 0.24;
-  if (t <= 0 || t >= 1) return 0;
-  if (t < edge) {
-    const u = t / edge;
+  return stationRailLaneWeight(t, false, false);
+}
+
+export function stationRailLaneWeight(t: number, fullAtA: boolean, fullAtB: boolean): number {
+  if (fullAtA && fullAtB) return 1;
+  if (!fullAtA && !fullAtB) {
+    const edge = 0.24;
+    if (t <= 0 || t >= 1) return 0;
+    if (t < edge) {
+      const u = t / edge;
+      return u * u * (3 - 2 * u);
+    }
+    if (t > 1 - edge) {
+      const u = (1 - t) / edge;
+      return u * u * (3 - 2 * u);
+    }
+    return 1;
+  }
+  const throat = 0.55;
+  if (!fullAtA) {
+    if (t <= 0) return 0;
+    if (t >= throat) return 1;
+    const u = t / throat;
     return u * u * (3 - 2 * u);
   }
-  if (t > 1 - edge) {
-    const u = (1 - t) / edge;
-    return u * u * (3 - 2 * u);
-  }
+  if (t >= 1) return 0;
+  if (t <= 1 - throat) return 1;
+  const u = (1 - t) / throat;
+  return u * u * (3 - 2 * u);
+}
+
+export interface RailParallelLayout {
+  parallelTracks: 1 | 2 | 3;
+  fullAtA: boolean;
+  fullAtB: boolean;
+  laneSign: 1 | -1;
+  isApproachHex: boolean;
+  stationHexKey?: string;
+}
+
+function canHexCarryParallelApproach(state: GameState, hexKey: string): boolean {
+  const tile = state.tiles[hexKey];
+  if (!tile || tile.rails.length !== 1 || tile.rails[0].kind !== 'flat') return false;
+  if (!tile.buildingId) return true;
+  const bld = state.buildings[tile.buildingId];
+  return Boolean(bld && (bld.type === 'train_stop' || bld.type === 'signal_box'));
+}
+
+function getStationRailLaneSign(state: GameState, stationHexKey: string, portA: number, portB: number): 1 | -1 {
+  const tile = state.tiles[stationHexKey];
+  if (!tile || tile.rails.length <= 1) return 1;
+  const primary = tile.rails[0];
+  const ca = Math.min(portA, portB);
+  const cb = Math.max(portA, portB);
+  if (primary.portA === ca && primary.portB === cb) return 1;
+  if (ca === primary.portB || cb === primary.portA) return -1;
   return 1;
+}
+
+/**
+ * Computes the parallel track count, smooth turnout endpoint flags, and canonical lateral lane sign
+ * for any rail segment on a multi-track station OR on the approach/departure hexes directly before and after it.
+ */
+export function getRailParallelLayout(
+  state: GameState,
+  hexKey: string,
+  rawPortA: number,
+  rawPortB: number
+): RailParallelLayout {
+  const tile = state.tiles[hexKey];
+  if (!tile || tile.rails.length === 0) {
+    return { parallelTracks: 1, fullAtA: false, fullAtB: false, laneSign: 1, isApproachHex: false };
+  }
+  const ca = Math.min(rawPortA, rawPortB);
+  const cb = Math.max(rawPortA, rawPortB);
+  const rail = tile.rails.find((r) => r.portA === ca && r.portB === cb);
+  if (!rail || rail.kind !== 'flat') {
+    return { parallelTracks: 1, fullAtA: false, fullAtB: false, laneSign: 1, isApproachHex: false };
+  }
+
+  const nbs = hexNeighbors(tile.q, tile.r);
+  const directPar = getStationParallelTracks(state, hexKey);
+
+  // Case 1: Tile itself is a multi-track station (2 or 3 parallel tracks)
+  if (directPar >= 2) {
+    const checkNeighborParallel = (port: number, elev: number): boolean => {
+      const nb = nbs[port];
+      if (!nb) return false;
+      const nbTile = state.tiles[nb.key];
+      if (!nbTile || nbTile.rails.length === 0) return false;
+      const opp = oppositePort(port);
+      const nbDirect = getStationParallelTracks(state, nb.key);
+      if (nbDirect >= 2) {
+        return nbTile.rails.some(
+          (nr) =>
+            nr.kind === 'flat' &&
+            ((nr.portA === opp && Math.abs(nr.elevA - elev) < 0.01) ||
+              (nr.portB === opp && Math.abs(nr.elevB - elev) < 0.01))
+        );
+      }
+      if (!canHexCarryParallelApproach(state, nb.key)) return false;
+      const nr = nbTile.rails[0];
+      return (
+        (nr.portA === opp && Math.abs(nr.elevA - elev) < 0.01) ||
+        (nr.portB === opp && Math.abs(nr.elevB - elev) < 0.01)
+      );
+    };
+
+    const fullAtA = checkNeighborParallel(rail.portA, rail.elevA);
+    const fullAtB = checkNeighborParallel(rail.portB, rail.elevB);
+    const laneSign = getStationRailLaneSign(state, hexKey, rail.portA, rail.portB);
+    return {
+      parallelTracks: directPar,
+      fullAtA,
+      fullAtB,
+      laneSign,
+      isApproachHex: false,
+      stationHexKey: hexKey,
+    };
+  }
+
+  // Case 2: Non-station flat hex directly before or after a multi-track station
+  if (!canHexCarryParallelApproach(state, hexKey)) {
+    return { parallelTracks: 1, fullAtA: false, fullAtB: false, laneSign: 1, isApproachHex: false };
+  }
+
+  const checkEndStation = (
+    port: number,
+    elev: number,
+    isPortAOnThisTile: boolean
+  ): { par: 1 | 2 | 3; sign: 1 | -1; stationKey?: string } => {
+    const nb = nbs[port];
+    if (!nb) return { par: 1, sign: 1 };
+    const nbPar = getStationParallelTracks(state, nb.key);
+    if (nbPar < 2) return { par: 1, sign: 1 };
+    const nbTile = state.tiles[nb.key];
+    if (!nbTile) return { par: 1, sign: 1 };
+    const opp = oppositePort(port);
+    const matchRail = nbTile.rails.find(
+      (nr) =>
+        nr.kind === 'flat' &&
+        ((nr.portA === opp && Math.abs(nr.elevA - elev) < 0.01) ||
+          (nr.portB === opp && Math.abs(nr.elevB - elev) < 0.01))
+    );
+    if (!matchRail) return { par: 1, sign: 1 };
+    const isPortAOnStation = matchRail.portA === opp;
+    const stationSign = getStationRailLaneSign(state, nb.key, matchRail.portA, matchRail.portB);
+    // If both rails treat the shared edge as portA (or both as portB), canonical tangents oppose -> flip sign!
+    const boundaryFlip: 1 | -1 = isPortAOnThisTile === isPortAOnStation ? -1 : 1;
+    return {
+      par: nbPar,
+      sign: (stationSign * boundaryFlip) as 1 | -1,
+      stationKey: nb.key,
+    };
+  };
+
+  const endA = checkEndStation(rail.portA, rail.elevA, true);
+  const endB = checkEndStation(rail.portB, rail.elevB, false);
+  if (endA.par >= 2 || endB.par >= 2) {
+    const par = (endA.par >= 2 && endB.par >= 2 ? Math.min(endA.par, endB.par) : Math.max(endA.par, endB.par)) as
+      | 1
+      | 2
+      | 3;
+    const laneSign = endA.par >= endB.par ? endA.sign : endB.sign;
+    const stationHexKey = endA.par >= endB.par ? endA.stationKey : endB.stationKey;
+    return {
+      parallelTracks: par,
+      fullAtA: endA.par >= 2,
+      fullAtB: endB.par >= 2,
+      laneSign,
+      isApproachHex: true,
+      stationHexKey,
+    };
+  }
+
+  return { parallelTracks: 1, fullAtA: false, fullAtB: false, laneSign: 1, isApproachHex: false };
+}
+
+export function getHexParallelTracks(state: GameState, hexKey: string): 1 | 2 | 3 {
+  const direct = getStationParallelTracks(state, hexKey);
+  if (direct >= 2) return direct;
+  const tile = state.tiles[hexKey];
+  if (!tile || tile.rails.length !== 1) return 1;
+  const r = tile.rails[0];
+  return getRailParallelLayout(state, hexKey, r.portA, r.portB).parallelTracks;
 }
 
 export type BlockKind = 'junction' | 'station' | 'corridor';
@@ -38,9 +212,13 @@ export interface SignalIndex {
 
 function isStationHex(state: GameState, key: string): boolean {
   const tile = state.tiles[key];
-  if (!tile || !tile.buildingId) return false;
-  const bld = state.buildings[tile.buildingId];
-  return Boolean(bld && BUILDING_SPECS[bld.type].trackMounted);
+  if (!tile) return false;
+  if (tile.buildingId) {
+    const bld = state.buildings[tile.buildingId];
+    if (bld && BUILDING_SPECS[bld.type].trackMounted) return true;
+  }
+  // Approach/departure parallel tracks right before & after a multi-track station form multi-lane blocks too!
+  return getHexParallelTracks(state, key) >= 2;
 }
 
 function isJunctionHex(state: GameState, key: string): boolean {
@@ -209,15 +387,43 @@ export function pickFreeStationLane(
   index: SignalIndex,
   occ: BlockOccupancy,
   trainId: string,
-  hexKey: string
+  hexKey: string,
+  preferredLane?: number
 ): number {
-  const tracks = getStationParallelTracks(state, hexKey);
+  const tracks = getHexParallelTracks(state, hexKey);
   if (tracks <= 1) return 0;
   const bId = index.hexToBlock.get(hexKey);
   const occupants = bId ? (occ.blockTrains.get(bId) ?? []).filter((o) => o.trainId !== trainId) : [];
-  const usedLanes = new Set<number>(occupants.map((o) => o.lane ?? 0));
+  const usedHere = new Set<number>(occupants.map((o) => o.lane ?? 0));
+
+  // If entering an approach hex before a multi-track station, also look ahead into the station hex
+  // so arriving trains already steer into an open passing lane before reaching the platform!
+  const tile = state.tiles[hexKey];
+  const r0 = tile?.rails[0];
+  const layout = r0 ? getRailParallelLayout(state, hexKey, r0.portA, r0.portB) : null;
+  const usedAhead = new Set<number>();
+  if (layout?.isApproachHex && layout.stationHexKey) {
+    const stBlkId = index.hexToBlock.get(layout.stationHexKey);
+    const stOcc = stBlkId ? (occ.blockTrains.get(stBlkId) ?? []).filter((o) => o.trainId !== trainId) : [];
+    for (const o of stOcc) usedAhead.add(o.lane ?? 0);
+  }
+
+  // 1. Prefer keeping the train's current lane if free both here and in the station ahead (zero zig-zag!)
+  if (preferredLane !== undefined && preferredLane >= 0 && preferredLane < tracks) {
+    if (!usedHere.has(preferredLane) && !usedAhead.has(preferredLane)) {
+      return preferredLane;
+    }
+  }
+  // 2. Pick any lane free both here and in the station ahead
   for (let lane = 0; lane < tracks; lane++) {
-    if (!usedLanes.has(lane)) return lane;
+    if (!usedHere.has(lane) && !usedAhead.has(lane)) return lane;
+  }
+  // 3. Fallback: prefer current lane if free here, else any lane free here
+  if (preferredLane !== undefined && preferredLane >= 0 && preferredLane < tracks && !usedHere.has(preferredLane)) {
+    return preferredLane;
+  }
+  for (let lane = 0; lane < tracks; lane++) {
+    if (!usedHere.has(lane)) return lane;
   }
   return occupants.length % tracks;
 }
@@ -320,8 +526,8 @@ export function canTrainEnterHex(
   }
 
   if (nextBlk.kind === 'station') {
-    const parallelTracks = getStationParallelTracks(state, nextHexKey);
-    // Multi-track parallel stations allow concurrent arrivals, passing, and overtaking on distinct open lanes!
+    const parallelTracks = getHexParallelTracks(state, nextHexKey);
+    // Multi-track parallel stations & their approach/departure throats allow concurrent arrivals, passing, and overtaking!
     if (parallelTracks >= 2 && occupants.length < parallelTracks) {
       return true;
     }

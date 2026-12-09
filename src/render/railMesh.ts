@@ -1,7 +1,13 @@
 import * as THREE from 'three';
-import { getStationParallelTracks } from '../sim/economy';
 import { elevationToY, hexNeighbors, hexToWorld, oppositePort, parseHexKey, sampleRailBezier } from '../sim/hex';
-import { BlockOccupancy, SignalIndex, getStationLaneOffsets, stationLaneWeight } from '../sim/signaling';
+import {
+  BlockOccupancy,
+  SignalIndex,
+  getHexParallelTracks,
+  getRailParallelLayout,
+  getStationLaneOffsets,
+  stationRailLaneWeight,
+} from '../sim/signaling';
 import { TrackPlanResult, TrackReshapePlan } from '../sim/trackBuilder';
 import { findTrainPath } from '../sim/trains';
 import { GameState, PathStep } from '../sim/types';
@@ -50,8 +56,8 @@ export class RailRenderer {
       for (const r of tile.rails) {
         if (r.tier === 'steel') steelCount++;
       }
-      if (tile.buildingId) {
-        const pt = getStationParallelTracks(state, tile.key);
+      if (tile.rails.length > 0) {
+        const pt = getHexParallelTracks(state, tile.key);
         if (pt > 1) parallelSig += `${tile.key}:${pt},`;
       }
     }
@@ -140,11 +146,11 @@ export class RailRenderer {
     for (const tile of Object.values(state.tiles)) {
       if (tile.rails.length === 0) continue;
       const tileGroundY = tile.elevation === 0 ? 0.08 : elevationToY(tile.elevation);
-      const parallelTracks = getStationParallelTracks(state, tile.key);
-      const laneOffsets = getStationLaneOffsets(parallelTracks);
 
       for (const r of tile.rails) {
-        const steps = parallelTracks > 1 ? 14 : 10;
+        const layout = getRailParallelLayout(state, tile.key, r.portA, r.portB);
+        const laneOffsets = getStationLaneOffsets(layout.parallelTracks);
+        const steps = layout.parallelTracks > 1 ? 14 : 10;
         const gauge = 0.072;
         const activeLaneOffsets = r.kind === 'flat' ? laneOffsets : [0];
 
@@ -153,7 +159,7 @@ export class RailRenderer {
           if (Math.abs(laneOff) < 1e-4) return base;
           const evalAt = (u: number) => {
             const s = sampleRailBezier(tile.q, tile.r, r.portA, r.portB, r.elevA, r.elevB, u);
-            const off = laneOff * stationLaneWeight(u);
+            const off = laneOff * layout.laneSign * stationRailLaneWeight(u, layout.fullAtA, layout.fullAtB);
             return { x: s.x - s.tz * off, y: s.y, z: s.z + s.tx * off };
           };
           const p = evalAt(t);

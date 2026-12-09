@@ -6127,10 +6127,10 @@ export class GameHud {
                     <div class="muted" style="font-size:10px;margin-bottom:5px;">
                       ${
                         curTracks === 1
-                          ? 'Single track — expand to 2 or 3 parallel tracks so faster trains can pass, overtake, and load side-by-side! (Also auto-expands at Town Lv 2 & Lv 3.)'
+                          ? 'Single track — expand to 2 or 3 parallel tracks across this station and its approach/departure hexes so faster trains pass, overtake, and load side-by-side! (Also auto-expands at Town Lv 2 & Lv 3.)'
                           : curTracks === 2
-                            ? '2 parallel tracks active — trains dynamically pick an open platform and overtake cleanly!'
-                            : '3-track Grand Terminal active — full express passing & simultaneous multi-train loading!'
+                            ? '2 parallel tracks active across station + approach/departure hexes — trains steer into an open lane early and overtake cleanly!'
+                            : '3-track Grand Terminal active across station + approach/departure hexes — full express passing & simultaneous multi-train loading!'
                       }
                     </div>
                     ${
