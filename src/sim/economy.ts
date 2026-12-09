@@ -293,10 +293,16 @@ export function expandTownStationOnGrowth(
   const primaryStop = adjStops.find((s) => s.hexKey === '0,-1') ?? adjStops[0];
   let expanded = false;
   let upgradedStop: Building | undefined;
+  const targetParallel: 1 | 2 | 3 = town.level >= 3 ? 3 : town.level >= 2 ? 2 : 1;
   for (const st of adjStops) {
     if (st.level < town.level) {
       st.level = town.level;
       st.capacity = BUILDING_SPECS.train_stop.baseCapacity + (st.level - 1) * 55;
+      upgradedStop = st;
+      expanded = true;
+    }
+    if ((st.parallelTracks ?? 1) < targetParallel) {
+      st.parallelTracks = targetParallel;
       upgradedStop = st;
       expanded = true;
     }
@@ -624,6 +630,18 @@ export function placeBuilding(
     storage.water = 40;
   }
 
+  const adjTownMaxLv =
+    type === 'train_stop'
+      ? Math.max(
+          1,
+          ...getAdjacentBuildings(state, hexKeyStr)
+            .filter((b) => b.type === 'town')
+            .map((b) => b.level)
+        )
+      : 1;
+  const initialParallel: 1 | 2 | 3 | undefined =
+    type === 'train_stop' ? (adjTownMaxLv >= 3 ? 3 : adjTownMaxLv >= 2 ? 2 : 1) : undefined;
+
   const building: Building = {
     id,
     type,
@@ -631,6 +649,7 @@ export function placeBuilding(
     name: defaultBuildingName(state, type, hexKeyStr),
     level: 1,
     trackAxis,
+    parallelTracks: initialParallel,
     storage,
     capacity: spec.baseCapacity,
     totalDelivered: 0,
@@ -671,7 +690,61 @@ export function upgradeBuilding(state: GameState, buildingId: string): { ok: boo
   spendCost(state, cost);
   bld.level = (bld.level + 1) as 2 | 3 | 4;
   bld.capacity = Math.round(BUILDING_SPECS[bld.type].baseCapacity * (1 + 0.5 * (bld.level - 1)));
+  if (bld.type === 'train_stop') {
+    const autoPar: 1 | 2 | 3 = bld.level >= 3 ? 3 : bld.level >= 2 ? 2 : 1;
+    if ((bld.parallelTracks ?? 1) < autoPar) {
+      bld.parallelTracks = autoPar;
+    }
+  }
   return { ok: true };
+}
+
+export function getStationParallelTracks(state: GameState, hexKeyOrBuilding: string | Building): 1 | 2 | 3 {
+  const bld =
+    typeof hexKeyOrBuilding === 'string'
+      ? state.tiles[hexKeyOrBuilding]?.buildingId
+        ? state.buildings[state.tiles[hexKeyOrBuilding].buildingId!]
+        : null
+      : hexKeyOrBuilding;
+  if (!bld || bld.type !== 'train_stop') return 1;
+  const raw = bld.parallelTracks ?? (bld.level >= 3 ? 3 : bld.level >= 2 ? 2 : 1);
+  return raw >= 3 ? 3 : raw >= 2 ? 2 : 1;
+}
+
+export function getStationParallelUpgradeCost(currentTracks: 1 | 2 | 3): ResourceCost | null {
+  if (currentTracks >= 3) return null;
+  if (currentTracks === 1) {
+    return { cash: 75, iron: 6, timber: 8, coal: 2 };
+  }
+  return { cash: 150, iron: 12, timber: 14, coal: 4 };
+}
+
+export function upgradeStationParallelTracks(
+  state: GameState,
+  buildingId: string
+): { ok: boolean; parallelTracks?: 1 | 2 | 3; reason?: string } {
+  const bld = state.buildings[buildingId];
+  if (!bld || bld.type !== 'train_stop') {
+    return { ok: false, reason: 'Only Train Stations support parallel passing tracks' };
+  }
+  const cur = getStationParallelTracks(state, bld);
+  const cost = getStationParallelUpgradeCost(cur);
+  if (!cost) {
+    return { ok: false, reason: 'Station already has maximum 3 parallel tracks' };
+  }
+  const resGuard = checkChapter1ReserveForOptionalSpend(state, cost);
+  if (!resGuard.ok) return resGuard;
+  const afford = canAffordCost(state, cost);
+  if (!afford.ok) return afford;
+
+  spendCost(state, cost);
+  const next = (cur + 1) as 2 | 3;
+  bld.parallelTracks = next;
+  if (bld.level < next) {
+    bld.level = next;
+    bld.capacity = Math.round(BUILDING_SPECS.train_stop.baseCapacity * (1 + 0.5 * (bld.level - 1)));
+  }
+  return { ok: true, parallelTracks: next };
 }
 
 export function createTrainLine(state: GameState, name?: string): TrainLine {
@@ -2489,6 +2562,16 @@ export function addStopToExistingLine(
   let bld = state.buildings[bldId];
   if (!line || !bld) return { ok: false, reason: 'Line or building not found' };
 
+  if (bld.type === 'depot') {
+    const hasAnyStation = Object.values(state.buildings).some((b) => b.type === 'train_stop');
+    if (hasAnyStation) {
+      return {
+        ok: false,
+        reason: `${bld.name} is your Train Yard — click a Train Station (e.g. Millbrook Station) for line stops!`,
+      };
+    }
+  }
+
   if (!BUILDING_SPECS[bld.type].trackMounted) {
     const adjStop = getAdjacentBuildings(state, bld.hexKey).find((a) => a.type === 'train_stop');
     if (!adjStop) {
@@ -2742,7 +2825,7 @@ export function getHubStopBuilding(state: GameState, forStopHexKey?: string): Bu
     const adjHubs = getAdjacentBuildings(state, rw.hexKey)
       .filter(
         (b) =>
-          (b.type === 'train_stop' || b.type === 'depot' || b.type === 'railworks') &&
+          (b.type === 'train_stop' || b.type === 'railworks') &&
           (state.tiles[b.hexKey]?.rails.length ?? 0) > 0
       )
       .sort((a, b) => orderNum(a) - orderNum(b));
@@ -2763,14 +2846,14 @@ export function getHubStopBuilding(state: GameState, forStopHexKey?: string): Bu
       return adjHubs[0];
     }
   }
-  const anyDepot = Object.values(state.buildings).find(
-    (b) => b.type === 'depot' && (state.tiles[b.hexKey]?.rails.length ?? 0) > 0
-  );
-  if (anyDepot) return anyDepot;
   const anyStop = Object.values(state.buildings).find(
     (b) => b.type === 'train_stop' && (state.tiles[b.hexKey]?.rails.length ?? 0) > 0
   );
-  return anyStop ?? null;
+  if (anyStop) return anyStop;
+  const anyDepot = Object.values(state.buildings).find(
+    (b) => b.type === 'depot' && (state.tiles[b.hexKey]?.rails.length ?? 0) > 0
+  );
+  return anyDepot ?? null;
 }
 
 export function findBestNewStationHexBeside(

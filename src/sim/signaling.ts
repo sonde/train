@@ -1,5 +1,26 @@
+import { getStationParallelTracks } from './economy';
 import { hexNeighbors, oppositePort } from './hex';
 import { BUILDING_SPECS, GameState, TrainState } from './types';
+
+export function getStationLaneOffsets(parallelTracks: number): number[] {
+  if (parallelTracks >= 3) return [-0.23, 0, 0.23];
+  if (parallelTracks === 2) return [-0.175, 0.175];
+  return [0];
+}
+
+export function stationLaneWeight(t: number): number {
+  const edge = 0.24;
+  if (t <= 0 || t >= 1) return 0;
+  if (t < edge) {
+    const u = t / edge;
+    return u * u * (3 - 2 * u);
+  }
+  if (t > 1 - edge) {
+    const u = (1 - t) / edge;
+    return u * u * (3 - 2 * u);
+  }
+  return 1;
+}
 
 export type BlockKind = 'junction' | 'station' | 'corridor';
 
@@ -97,8 +118,16 @@ export function buildSignalBlocks(state: GameState): SignalIndex {
   return { blocks, hexToBlock };
 }
 
+export interface BlockOccupant {
+  trainId: string;
+  dir: number;
+  idx: number;
+  progress: number;
+  lane?: number;
+}
+
 export interface BlockOccupancy {
-  blockTrains: Map<string, Array<{ trainId: string; dir: number; idx: number; progress: number }>>;
+  blockTrains: Map<string, BlockOccupant[]>;
 }
 
 function getTrainCorridorDirection(state: GameState, train: TrainState, block: SignalBlock): number {
@@ -131,7 +160,7 @@ function getTrainCorridorDirection(state: GameState, train: TrainState, block: S
 }
 
 export function computeBlockOccupancy(state: GameState, index: SignalIndex): BlockOccupancy {
-  const blockTrains = new Map<string, Array<{ trainId: string; dir: number; idx: number; progress: number }>>();
+  const blockTrains = new Map<string, BlockOccupant[]>();
 
   for (const train of Object.values(state.trains)) {
     if (train.parkedInYard) continue;
@@ -144,6 +173,7 @@ export function computeBlockOccupancy(state: GameState, index: SignalIndex): Blo
         dir: headBlock.kind === 'corridor' ? getTrainCorridorDirection(state, train, headBlock) : 0,
         idx: headBlock.orderedIndex.get(train.lastHexKey) ?? 0,
         progress: train.segProgress,
+        lane: headBlock.kind === 'station' ? (train.platformLane ?? 0) : undefined,
       });
       blockTrains.set(bId, list);
     }
@@ -174,27 +204,83 @@ export function computeBlockOccupancy(state: GameState, index: SignalIndex): Blo
   return { blockTrains };
 }
 
+export function pickFreeStationLane(
+  state: GameState,
+  index: SignalIndex,
+  occ: BlockOccupancy,
+  trainId: string,
+  hexKey: string
+): number {
+  const tracks = getStationParallelTracks(state, hexKey);
+  if (tracks <= 1) return 0;
+  const bId = index.hexToBlock.get(hexKey);
+  const occupants = bId ? (occ.blockTrains.get(bId) ?? []).filter((o) => o.trainId !== trainId) : [];
+  const usedLanes = new Set<number>(occupants.map((o) => o.lane ?? 0));
+  for (let lane = 0; lane < tracks; lane++) {
+    if (!usedLanes.has(lane)) return lane;
+  }
+  return occupants.length % tracks;
+}
+
 export function reserveBlockForTrain(
   index: SignalIndex,
   occ: BlockOccupancy,
   trainId: string,
   hexKey: string,
-  dir = 0
+  dir = 0,
+  lane?: number
 ): void {
   const bId = index.hexToBlock.get(hexKey);
   if (!bId) return;
   const blk = index.blocks.get(bId);
   if (!blk) return;
   const list = occ.blockTrains.get(bId) ?? [];
-  if (!list.some((o) => o.trainId === trainId)) {
+  const existing = list.find((o) => o.trainId === trainId);
+  if (!existing) {
     list.push({
       trainId,
       dir,
       idx: blk.orderedIndex.get(hexKey) ?? 0,
       progress: 0,
+      lane,
     });
     occ.blockTrains.set(bId, list);
+  } else if (lane !== undefined) {
+    existing.lane = lane;
   }
+}
+
+export function getSameDirectionCorridorLeader(
+  state: GameState,
+  index: SignalIndex,
+  occ: BlockOccupancy,
+  train: TrainState,
+  nextHexKey?: string
+): { leader: TrainState; distHexes: number } | null {
+  const curBlockId = index.hexToBlock.get(train.lastHexKey);
+  if (!curBlockId) return null;
+  const blk = index.blocks.get(curBlockId);
+  if (!blk || blk.kind !== 'corridor') return null;
+
+  const myIdx = blk.orderedIndex.get(train.lastHexKey);
+  if (myIdx === undefined) return null;
+  const nextIdx = nextHexKey ? blk.orderedIndex.get(nextHexKey) : undefined;
+  const myDir = nextIdx !== undefined ? Math.sign(nextIdx - myIdx) : getTrainCorridorDirection(state, train, blk);
+  if (myDir === 0) return null;
+
+  let closest: { leader: TrainState; distHexes: number } | null = null;
+  for (const other of occ.blockTrains.get(curBlockId) ?? []) {
+    if (other.trainId === train.id) continue;
+    if (other.dir !== myDir) continue;
+    const dist = (other.idx - myIdx) * myDir + (other.progress - train.segProgress) * myDir;
+    if (dist > 0 && (!closest || dist < closest.distHexes)) {
+      const lt = state.trains[other.trainId];
+      if (lt && !lt.parkedInYard) {
+        closest = { leader: lt, distHexes: dist };
+      }
+    }
+  }
+  return closest;
 }
 
 export function canTrainEnterHex(
@@ -219,7 +305,7 @@ export function canTrainEnterHex(
       for (const other of occupants) {
         if (other.dir !== 0 && other.dir !== dir) return false;
         const dist = (other.idx - myIdx) * dir + (other.progress - train.segProgress) * dir;
-        if (dist > 0 && dist < 1.6) return false;
+        if (dist > 0 && dist < 1.35) return false;
       }
     }
     return true;
@@ -234,7 +320,12 @@ export function canTrainEnterHex(
   }
 
   if (nextBlk.kind === 'station') {
-    // Allow entry so arriving trains can clear the single-track corridor while another waits/loads at station
+    const parallelTracks = getStationParallelTracks(state, nextHexKey);
+    // Multi-track parallel stations allow concurrent arrivals, passing, and overtaking on distinct open lanes!
+    if (parallelTracks >= 2 && occupants.length < parallelTracks) {
+      return true;
+    }
+    // Allow entry so arriving trains can clear the single-track corridor while others wait/load at station
     if (occupants.length >= 4) return false;
     return occupants.every((o) => {
       const occTrain = state.trains[o.trainId];
@@ -243,6 +334,27 @@ export function canTrainEnterHex(
     });
   }
 
-  // Strict single-track corridor exclusivity: only 1 train allowed on corridor between stations/junctions
+  // Corridor block: keep short single-track spurs strictly 1-train exclusive;
+  // on longer trunk corridors (4+ hexes), allow safe same-direction following with wide headway
+  if (nextBlk.kind === 'corridor' && nextBlk.hexKeys.length >= 4) {
+    const enterIdx = nextBlk.orderedIndex.get(nextHexKey);
+    if (enterIdx !== undefined) {
+      let enterDir = lookaheadDir ?? 0;
+      if (enterDir === 0) {
+        if (enterIdx === 0 && nextBlk.hexKeys.length > 1) enterDir = 1;
+        else if (enterIdx === nextBlk.hexKeys.length - 1 && nextBlk.hexKeys.length > 1) enterDir = -1;
+      }
+      if (enterDir !== 0) {
+        const safeFollow = occupants.every((o) => {
+          if (o.dir !== enterDir) return false;
+          const dist = (o.idx - enterIdx) * enterDir + o.progress * enterDir;
+          return dist >= 2.2;
+        });
+        if (safeFollow) return true;
+      }
+    }
+  }
+
+  // Opposing traffic or close headway: single-track corridor remains exclusive
   return false;
 }

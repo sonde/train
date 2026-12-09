@@ -195,6 +195,7 @@ describe('Multi-Seed Full 7-Chapter Guide Playthrough & Random-Click Chaos Deadl
             }
             break;
           }
+          case 'ch2_iron_track':
           case 'ch2_iron_stop': {
             ensureTrackAndStopBeside(state, STARTER_IRON_HEX);
             break;
@@ -234,6 +235,7 @@ describe('Multi-Seed Full 7-Chapter Guide Playthrough & Random-Click Chaos Deadl
             }
             break;
           }
+          case 'ch2_timber_track':
           case 'ch2_timber_stop': {
             const forestHex =
               Object.values(state.tiles)
@@ -241,6 +243,13 @@ describe('Multi-Seed Full 7-Chapter Guide Playthrough & Random-Click Chaos Deadl
                 .sort((a, b) => hexDistance(0, 0, a.q, a.r) - hexDistance(0, 0, b.q, b.r))[0]?.key ??
               STARTER_FOREST_HEX;
             ensureTrackAndStopBeside(state, forestHex);
+            break;
+          }
+          case 'ch2_lumber_camp': {
+            const lumTarget = step.focusHexKey ?? STARTER_FOREST_HEX;
+            if (!Object.values(state.buildings).some((b) => b.type === 'lumber_camp')) {
+              placeBuilding(state, 'lumber_camp', lumTarget);
+            }
             break;
           }
           case 'ch2_lumber_line': {
@@ -299,6 +308,7 @@ describe('Multi-Seed Full 7-Chapter Guide Playthrough & Random-Click Chaos Deadl
             }
             break;
           }
+          case 'ch4_village_track':
           case 'ch4_village_stop': {
             const village = Object.values(state.buildings)
               .filter((b) => b.type === 'town' && b.id !== state.railworksId)
@@ -466,7 +476,8 @@ describe('Multi-Seed Full 7-Chapter Guide Playthrough & Random-Click Chaos Deadl
             }
             break;
           }
-          case 'ch7_unveil_1901': {
+          case 'ch7_unveil_1901':
+          case 'ch7_pacific_train': {
             if ((state.currentEraIndex ?? 0) >= 6 && dispatchDepotId) {
               const targetLine = Object.values(state.lines).find((l) => diagnoseLineConnectivity(state, l).ok);
               if (targetLine) {

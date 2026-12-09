@@ -36,6 +36,15 @@ export class TrainRenderer {
   public readonly group = new THREE.Group();
   private visuals = new Map<string, TrainVisual>();
 
+  public clear(): void {
+    for (const vis of this.visuals.values()) {
+      for (const c of vis.cars) {
+        this.group.remove(c.root);
+      }
+    }
+    this.visuals.clear();
+  }
+
   private orientCar(obj: THREE.Object3D, x: number, y: number, z: number, tx: number, ty: number, tz: number): void {
     obj.position.set(x, y + 0.025, z);
     const forward = new THREE.Vector3(tx, ty, tz).normalize();

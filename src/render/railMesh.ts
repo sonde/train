@@ -1,6 +1,7 @@
 import * as THREE from 'three';
+import { getStationParallelTracks } from '../sim/economy';
 import { elevationToY, hexNeighbors, hexToWorld, oppositePort, parseHexKey, sampleRailBezier } from '../sim/hex';
-import { BlockOccupancy, SignalIndex } from '../sim/signaling';
+import { BlockOccupancy, SignalIndex, getStationLaneOffsets, stationLaneWeight } from '../sim/signaling';
 import { TrackPlanResult, TrackReshapePlan } from '../sim/trackBuilder';
 import { findTrainPath } from '../sim/trains';
 import { GameState, PathStep } from '../sim/types';
@@ -43,16 +44,21 @@ export class RailRenderer {
   private computeSignature(state: GameState): string {
     let railCount = 0;
     let steelCount = 0;
+    let parallelSig = '';
     for (const tile of Object.values(state.tiles)) {
       railCount += tile.rails.length;
       for (const r of tile.rails) {
         if (r.tier === 'steel') steelCount++;
       }
+      if (tile.buildingId) {
+        const pt = getStationParallelTracks(state, tile.key);
+        if (pt > 1) parallelSig += `${tile.key}:${pt},`;
+      }
     }
     const lineSig = Object.values(state.lines)
       .map((l) => `${l.id}:${l.color}:${l.stops.map((s) => s.hexKey).join(',')}`)
       .join('|');
-    return `${railCount}:${steelCount}:${lineSig}`;
+    return `${railCount}:${steelCount}:${parallelSig}:${lineSig}`;
   }
 
   rebuildIfNeeded(state: GameState): void {
@@ -134,10 +140,32 @@ export class RailRenderer {
     for (const tile of Object.values(state.tiles)) {
       if (tile.rails.length === 0) continue;
       const tileGroundY = tile.elevation === 0 ? 0.08 : elevationToY(tile.elevation);
+      const parallelTracks = getStationParallelTracks(state, tile.key);
+      const laneOffsets = getStationLaneOffsets(parallelTracks);
 
       for (const r of tile.rails) {
-        const steps = 10;
+        const steps = parallelTracks > 1 ? 14 : 10;
         const gauge = 0.072;
+        const activeLaneOffsets = r.kind === 'flat' ? laneOffsets : [0];
+
+        const sampleLane = (t: number, laneOff: number) => {
+          const base = sampleRailBezier(tile.q, tile.r, r.portA, r.portB, r.elevA, r.elevB, t);
+          if (Math.abs(laneOff) < 1e-4) return base;
+          const evalAt = (u: number) => {
+            const s = sampleRailBezier(tile.q, tile.r, r.portA, r.portB, r.elevA, r.elevB, u);
+            const off = laneOff * stationLaneWeight(u);
+            return { x: s.x - s.tz * off, y: s.y, z: s.z + s.tx * off };
+          };
+          const p = evalAt(t);
+          const eps = 0.02;
+          const p0 = evalAt(Math.max(0, t - eps));
+          const p1 = evalAt(Math.min(1, t + eps));
+          const dtx = p1.x - p0.x;
+          const dty = p1.y - p0.y;
+          const dtz = p1.z - p0.z;
+          const dLen = Math.hypot(dtx, dty, dtz) || 1;
+          return { x: p.x, y: p.y, z: p.z, tx: dtx / dLen, ty: dty / dLen, tz: dtz / dLen };
+        };
 
         // Continuous sloped trapezoidal embankment for ramps
         if (r.kind === 'ramp') {
@@ -172,115 +200,117 @@ export class RailRenderer {
           pushQuad(rampPositions, br1, bl1, tl1, tr1);
         }
 
-        let prevSample = sampleRailBezier(tile.q, tile.r, r.portA, r.portB, r.elevA, r.elevB, 0);
-        for (let i = 1; i <= steps; i++) {
-          const t = i / steps;
-          const curSample = sampleRailBezier(tile.q, tile.r, r.portA, r.portB, r.elevA, r.elevB, t);
+        for (const laneOff of activeLaneOffsets) {
+          let prevSample = sampleLane(0, laneOff);
+          for (let i = 1; i <= steps; i++) {
+            const t = i / steps;
+            const curSample = sampleLane(t, laneOff);
 
-          const pRightX = -prevSample.tz;
-          const pRightZ = prevSample.tx;
-          const cRightX = -curSample.tz;
-          const cRightZ = curSample.tx;
+            const pRightX = -prevSample.tz;
+            const pRightZ = prevSample.tx;
+            const cRightX = -curSample.tz;
+            const cRightZ = curSample.tx;
 
-          const targetList = r.tier === 'steel' ? steelRailMatrices : ironRailMatrices;
-          for (const side of [-1, 1]) {
-            const x0 = prevSample.x + pRightX * gauge * side;
-            const y0 = prevSample.y + 0.036;
-            const z0 = prevSample.z + pRightZ * gauge * side;
-            const x1 = curSample.x + cRightX * gauge * side;
-            const y1 = curSample.y + 0.036;
-            const z1 = curSample.z + cRightZ * gauge * side;
+            const targetList = r.tier === 'steel' ? steelRailMatrices : ironRailMatrices;
+            for (const side of [-1, 1]) {
+              const x0 = prevSample.x + pRightX * gauge * side;
+              const y0 = prevSample.y + 0.036;
+              const z0 = prevSample.z + pRightZ * gauge * side;
+              const x1 = curSample.x + cRightX * gauge * side;
+              const y1 = curSample.y + 0.036;
+              const z1 = curSample.z + cRightZ * gauge * side;
 
-            dirVec.set(x1 - x0, y1 - y0, z1 - z0);
-            const segLen = dirVec.length();
-            if (segLen > 1e-4) {
+              dirVec.set(x1 - x0, y1 - y0, z1 - z0);
+              const segLen = dirVec.length();
+              if (segLen > 1e-4) {
+                dirVec.normalize();
+                dummy.position.set((x0 + x1) * 0.5, (y0 + y1) * 0.5, (z0 + z1) * 0.5);
+                dummy.quaternion.setFromUnitVectors(zAxis, dirVec);
+                dummy.scale.set(1, 1, segLen * 1.06);
+                dummy.updateMatrix();
+                targetList.push(dummy.matrix.clone());
+              }
+            }
+
+            // Bold 2D schematic dark track segments elevated cleanly above tile top
+            const y2d0 = Math.max(prevSample.y, tileGroundY) + 0.085;
+            const y2d1 = Math.max(curSample.y, tileGroundY) + 0.085;
+            dirVec.set(curSample.x - prevSample.x, y2d1 - y2d0, curSample.z - prevSample.z);
+            const len2d = dirVec.length();
+            if (len2d > 1e-4) {
               dirVec.normalize();
-              dummy.position.set((x0 + x1) * 0.5, (y0 + y1) * 0.5, (z0 + z1) * 0.5);
+              dummy.position.set((prevSample.x + curSample.x) * 0.5, (y2d0 + y2d1) * 0.5, (prevSample.z + curSample.z) * 0.5);
               dummy.quaternion.setFromUnitVectors(zAxis, dirVec);
-              dummy.scale.set(1, 1, segLen * 1.06);
+              dummy.scale.set(1, 1, len2d * 1.08);
               dummy.updateMatrix();
-              targetList.push(dummy.matrix.clone());
+              map2DRailMatrices.push(dummy.matrix.clone());
             }
+
+            // Continuous crushed-stone ballast bed under flat track
+            if (r.kind === 'flat') {
+              const bwTop = activeLaneOffsets.length > 1 ? 0.135 : 0.145;
+              const bwBot = activeLaneOffsets.length > 1 ? 0.175 : 0.19;
+              const yTop = prevSample.y + 0.008;
+              const yTopNext = curSample.y + 0.008;
+              const yBot = prevSample.y + 0.001;
+              const yBotNext = curSample.y + 0.001;
+
+              const tL0: [number, number, number] = [prevSample.x - pRightX * bwTop, yTop, prevSample.z - pRightZ * bwTop];
+              const tR0: [number, number, number] = [prevSample.x + pRightX * bwTop, yTop, prevSample.z + pRightZ * bwTop];
+              const tL1: [number, number, number] = [curSample.x - cRightX * bwTop, yTopNext, curSample.z - cRightZ * bwTop];
+              const tR1: [number, number, number] = [curSample.x + cRightX * bwTop, yTopNext, curSample.z + cRightZ * bwTop];
+
+              const bL0: [number, number, number] = [prevSample.x - pRightX * bwBot, yBot, prevSample.z - pRightZ * bwBot];
+              const bR0: [number, number, number] = [prevSample.x + pRightX * bwBot, yBot, prevSample.z + pRightZ * bwBot];
+              const bL1: [number, number, number] = [curSample.x - cRightX * bwBot, yBotNext, curSample.z - cRightZ * bwBot];
+              const bR1: [number, number, number] = [curSample.x + cRightX * bwBot, yBotNext, curSample.z + cRightZ * bwBot];
+
+              pushQuad(ballastPositions, tL0, tR0, tR1, tL1);
+              pushQuad(ballastPositions, bL0, tL0, tL1, bL1);
+              pushQuad(ballastPositions, tR0, bR0, bR1, tR1);
+              const u0 = (i - 1) / steps;
+              const u1 = i / steps;
+              for (let f = 0; f < 3; f++) {
+                ballastUvs.push(0, u0, 1, u0, 1, u1, 0, u0, 1, u1, 0, u1);
+              }
+            }
+
+            prevSample = curSample;
           }
 
-          // Bold 2D schematic dark track segments elevated cleanly above tile top
-          const y2d0 = Math.max(prevSample.y, tileGroundY) + 0.085;
-          const y2d1 = Math.max(curSample.y, tileGroundY) + 0.085;
-          dirVec.set(curSample.x - prevSample.x, y2d1 - y2d0, curSample.z - prevSample.z);
-          const len2d = dirVec.length();
-          if (len2d > 1e-4) {
-            dirVec.normalize();
-            dummy.position.set((prevSample.x + curSample.x) * 0.5, (y2d0 + y2d1) * 0.5, (prevSample.z + curSample.z) * 0.5);
+          // Sleepers along curve for this lane
+          const sleeperCount = 6;
+          for (let s = 0; s < sleeperCount; s++) {
+            const t = (s + 0.5) / sleeperCount;
+            const smp = sampleLane(t, laneOff);
+            dummy.position.set(smp.x, smp.y + 0.016, smp.z);
+            dirVec.set(smp.tx, smp.ty, smp.tz).normalize();
             dummy.quaternion.setFromUnitVectors(zAxis, dirVec);
-            dummy.scale.set(1, 1, len2d * 1.08);
+            dummy.scale.set(1, 1, 1);
             dummy.updateMatrix();
-            map2DRailMatrices.push(dummy.matrix.clone());
-          }
+            sleeperMatrices.push(dummy.matrix.clone());
 
-          // Continuous crushed-stone ballast bed under flat track
-          if (r.kind === 'flat') {
-            const bwTop = 0.145;
-            const bwBot = 0.19;
-            const yTop = prevSample.y + 0.008;
-            const yTopNext = curSample.y + 0.008;
-            const yBot = prevSample.y + 0.001;
-            const yBotNext = curSample.y + 0.001;
-
-            const tL0: [number, number, number] = [prevSample.x - pRightX * bwTop, yTop, prevSample.z - pRightZ * bwTop];
-            const tR0: [number, number, number] = [prevSample.x + pRightX * bwTop, yTop, prevSample.z + pRightZ * bwTop];
-            const tL1: [number, number, number] = [curSample.x - cRightX * bwTop, yTopNext, curSample.z - cRightZ * bwTop];
-            const tR1: [number, number, number] = [curSample.x + cRightX * bwTop, yTopNext, curSample.z + cRightZ * bwTop];
-
-            const bL0: [number, number, number] = [prevSample.x - pRightX * bwBot, yBot, prevSample.z - pRightZ * bwBot];
-            const bR0: [number, number, number] = [prevSample.x + pRightX * bwBot, yBot, prevSample.z + pRightZ * bwBot];
-            const bL1: [number, number, number] = [curSample.x - cRightX * bwBot, yBotNext, curSample.z - cRightZ * bwBot];
-            const bR1: [number, number, number] = [curSample.x + cRightX * bwBot, yBotNext, curSample.z + cRightZ * bwBot];
-
-            pushQuad(ballastPositions, tL0, tR0, tR1, tL1);
-            pushQuad(ballastPositions, bL0, tL0, tL1, bL1);
-            pushQuad(ballastPositions, tR0, bR0, bR1, tR1);
-            const u0 = (i - 1) / steps;
-            const u1 = i / steps;
-            for (let f = 0; f < 3; f++) {
-              ballastUvs.push(0, u0, 1, u0, 1, u1, 0, u0, 1, u1, 0, u1);
-            }
-          }
-
-          prevSample = curSample;
-        }
-
-        // Sleepers along curve
-        const sleeperCount = 6;
-        for (let s = 0; s < sleeperCount; s++) {
-          const t = (s + 0.5) / sleeperCount;
-          const smp = sampleRailBezier(tile.q, tile.r, r.portA, r.portB, r.elevA, r.elevB, t);
-          dummy.position.set(smp.x, smp.y + 0.016, smp.z);
-          dirVec.set(smp.tx, smp.ty, smp.tz).normalize();
-          dummy.quaternion.setFromUnitVectors(zAxis, dirVec);
-          dummy.scale.set(1, 1, 1);
-          dummy.updateMatrix();
-          sleeperMatrices.push(dummy.matrix.clone());
-
-          // Bridge deck & trestle pilings (supports both flat and sloped trestle bridges)
-          if (r.kind === 'bridge') {
-            const isSlopedBridge = Math.abs(r.elevA - r.elevB) > 0.01;
-            dummy.position.set(smp.x, smp.y - 0.015, smp.z);
-            dummy.quaternion.setFromUnitVectors(
-              zAxis,
-              isSlopedBridge ? dirVec : new THREE.Vector3(smp.tx, 0, smp.tz).normalize()
-            );
-            dummy.scale.set(1, 1, isSlopedBridge ? 1.18 : 1);
-            dummy.updateMatrix();
-            bridgeDeckMatrices.push(dummy.matrix.clone());
-
-            if (s === 1 || s === 4) {
-              const groundY = tile.elevation === 0 ? 0.02 : elevationToY(tile.elevation);
-              const h = Math.max(0.15, smp.y - groundY);
-              dummy.position.set(smp.x, groundY + h * 0.5, smp.z);
-              dummy.quaternion.setFromUnitVectors(zAxis, new THREE.Vector3(smp.tx, 0, smp.tz).normalize());
-              dummy.scale.set(1, h, 1);
+            // Bridge deck & trestle pilings (supports both flat and sloped trestle bridges)
+            if (r.kind === 'bridge') {
+              const isSlopedBridge = Math.abs(r.elevA - r.elevB) > 0.01;
+              dummy.position.set(smp.x, smp.y - 0.015, smp.z);
+              dummy.quaternion.setFromUnitVectors(
+                zAxis,
+                isSlopedBridge ? dirVec : new THREE.Vector3(smp.tx, 0, smp.tz).normalize()
+              );
+              dummy.scale.set(1, 1, isSlopedBridge ? 1.18 : 1);
               dummy.updateMatrix();
-              bridgeMatrices.push(dummy.matrix.clone());
+              bridgeDeckMatrices.push(dummy.matrix.clone());
+
+              if (s === 1 || s === 4) {
+                const groundY = tile.elevation === 0 ? 0.02 : elevationToY(tile.elevation);
+                const h = Math.max(0.15, smp.y - groundY);
+                dummy.position.set(smp.x, groundY + h * 0.5, smp.z);
+                dummy.quaternion.setFromUnitVectors(zAxis, new THREE.Vector3(smp.tx, 0, smp.tz).normalize());
+                dummy.scale.set(1, h, 1);
+                dummy.updateMatrix();
+                bridgeMatrices.push(dummy.matrix.clone());
+              }
             }
           }
         }

@@ -122,19 +122,18 @@ describe('end-to-end guide playthrough (commissioning first 3 trains)', () => {
           tr1.path = [];
           tr1.status = 'running';
         }
-      } else if (nextStep.id === 'ch2_iron_stop') {
+      } else if (nextStep.id === 'ch2_iron_track' || nextStep.id === 'ch2_iron_stop') {
         const target = nextStep.focusHexKey;
         if (target) {
-          const ac = planAutoConnectToHex(state, target, true);
-          if (ac) {
-            const acAff = canAffordCost(state, ac.plan.totalCost).ok;
-            if (acAff && commitTrackPlan(state, ac.plan).ok) {
-              placeBuilding(state, 'train_stop', ac.targetHexKey);
-            }
+          if (nextStep.id === 'ch2_iron_stop' && state.tiles[target]?.rails.length > 0 && !state.tiles[target]?.buildingId) {
+            placeBuilding(state, 'train_stop', target);
           } else {
-            // Track already adjacent; place station directly if affordable
-            const stopHex = getAdjacentBuildings(state, target).length === 0 ? undefined : undefined;
-            void stopHex;
+            const ac = planAutoConnectToHex(state, target, true);
+            if (ac && canAffordCost(state, ac.plan.totalCost).ok) {
+              if (commitTrackPlan(state, ac.plan).ok && nextStep.id === 'ch2_iron_stop') {
+                placeBuilding(state, 'train_stop', ac.targetHexKey);
+              }
+            }
           }
         }
       } else if (nextStep.id === 'ch2_iron_mine') {
@@ -159,15 +158,24 @@ describe('end-to-end guide playthrough (commissioning first 3 trains)', () => {
             optimizeLineStopOrder(state, line.id);
           }
         }
-      } else if (nextStep.id === 'ch2_timber_stop') {
+      } else if (nextStep.id === 'ch2_timber_track' || nextStep.id === 'ch2_timber_stop') {
         const target = nextStep.focusHexKey;
         if (target) {
-          const ac = planAutoConnectToHex(state, target, true);
-          if (ac && canAffordCost(state, ac.plan.totalCost).ok) {
-            if (commitTrackPlan(state, ac.plan).ok) {
-              placeBuilding(state, 'train_stop', ac.targetHexKey);
+          if (nextStep.id === 'ch2_timber_stop' && state.tiles[target]?.rails.length > 0 && !state.tiles[target]?.buildingId) {
+            placeBuilding(state, 'train_stop', target);
+          } else {
+            const ac = planAutoConnectToHex(state, target, true);
+            if (ac && canAffordCost(state, ac.plan.totalCost).ok) {
+              if (commitTrackPlan(state, ac.plan).ok && nextStep.id === 'ch2_timber_stop') {
+                placeBuilding(state, 'train_stop', ac.targetHexKey);
+              }
             }
           }
+        }
+      } else if (nextStep.id === 'ch2_lumber_camp') {
+        const forestHex = nextStep.focusHexKey;
+        if (forestHex && canAffordCost(state, BUILDING_SPECS.lumber_camp.cost).ok) {
+          placeBuilding(state, 'lumber_camp', forestHex);
         }
       } else if (nextStep.id === 'ch2_lumber_line') {
         const forestHex = nextStep.focusHexKey;

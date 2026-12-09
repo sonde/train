@@ -34,7 +34,7 @@ export interface GuideStep {
   done: boolean;
   focusHexKey?: string;
   frameHexKeys?: string[];
-  highlightTool?: 'track' | 'build' | 'lines' | 'workshop' | 'city' | 'steel';
+  highlightTool?: 'track' | 'build' | 'lines' | 'fleet' | 'workshop' | 'city' | 'steel';
   highlightBuildType?: BuildingType;
   requiredCost?: ResourceCost;
   actionKind: GuideActionKind;
@@ -66,16 +66,20 @@ export const STEP_REWARDS: Record<string, { cash: number; iron?: number; timber?
   ch1_coal_mine: { cash: 40, label: 'Mining Permit Grant' },
   ch1_first_train: { cash: 45, label: 'Locomotive Charter Grant' },
   ch2_connect_iron_yard: { cash: 40, label: 'Iron Yard Connection Grant' },
-  ch2_iron_stop: { cash: 60, timber: 8, label: 'Iron Siding Wood Grant' },
+  ch2_iron_track: { cash: 35, label: 'Iron Spur Track Grant' },
+  ch2_iron_stop: { cash: 45, timber: 8, label: 'Iron Siding Wood Grant' },
   ch2_iron_mine: { cash: 50, coal: 6, label: 'Ore Charter Grant' },
   ch2_iron_line: { cash: 65, timber: 10, label: 'Ore Freight Contract' },
-  ch2_timber_stop: { cash: 60, iron: 8, label: 'Forest Siding Grant' },
-  ch2_lumber_line: { cash: 75, coal: 6, label: 'Wood Supply Contract' },
+  ch2_timber_track: { cash: 35, label: 'Forest Spur Track Grant' },
+  ch2_timber_stop: { cash: 45, iron: 8, label: 'Forest Siding Grant' },
+  ch2_lumber_camp: { cash: 45, label: 'Timber Permit Grant' },
+  ch2_lumber_line: { cash: 65, coal: 6, label: 'Wood Supply Contract' },
   ch2_unveil_1825: { cash: 90, iron: 8, timber: 8, label: 'Locomotion Era Bonus' },
   ch3_unveil_1829: { cash: 100, iron: 8, timber: 8, coal: 6, label: 'Rainhill Trials Bonus' },
   ch3_second_train: { cash: 95, label: 'Second Locomotive Grant' },
   ch4_bridge: { cash: 90, timber: 10, label: 'River Bridge Engineering Grant' },
-  ch4_village_stop: { cash: 110, iron: 6, label: 'Regional Village Charter' },
+  ch4_village_track: { cash: 60, label: 'Village Track Grant' },
+  ch4_village_stop: { cash: 75, iron: 6, label: 'Regional Village Charter' },
   ch4_passenger_line: { cash: 130, coal: 6, label: 'Passenger Coach Franchise' },
   ch4_unveil_1845: { cash: 140, iron: 10, timber: 10, label: 'Branch Steam Grant' },
   ch5_signal_box: { cash: 85, iron: 6, label: 'Semaphore Signal Bonus' },
@@ -88,6 +92,7 @@ export const STEP_REWARDS: Record<string, { cash: number; iron?: number; timber?
   ch6_unveil_1880: { cash: 220, iron: 14, coal: 10, label: 'Bessemer Steel Grant' },
   ch7_steel_rails: { cash: 200, iron: 14, label: 'Steel Trunkline Bonus' },
   ch7_metropolis: { cash: 300, label: 'Metropolitan Civic Grant' },
+  ch7_unveil_1901: { cash: 200, label: 'Pacific Unveiling Bonus' },
 };
 
 function findNearestDepositHex(state: GameState, resource: 'iron' | 'forest' | 'coal'): string | undefined {
@@ -309,7 +314,7 @@ export function evaluateGuide(state: GameState): GuideSnapshot {
       id: 'ch1_first_train',
       label: 'Buy Starter Train (Hopper + Flatbed)',
       done: hasBoughtFirstTrain,
-      highlightTool: 'workshop',
+      highlightTool: 'fleet',
       requiredCost: computeTrainComposeCost('penydarren_1804', ['hopper', 'flatbed']),
       actionKind: 'fleet_flatbed',
       actionLabel: 'Buy Train',
@@ -336,7 +341,9 @@ export function evaluateGuide(state: GameState): GuideSnapshot {
       ? STARTER_IRON_HEX
       : nearestIron);
   const ironStopHex = findStopHexForExtractor(state, 'iron_mine') ?? (connectedIronDeposit ? findAdjacentTrackForStop(state, connectedIronDeposit, rwHexes) ?? undefined : undefined);
+  const ironTrackHex = ironTargetHex ? findAdjacentTrackForStop(state, ironTargetHex, rwHexes) ?? undefined : undefined;
   const ironStopDone = Boolean(connectedIronDeposit);
+  const ironTrackDone = Boolean(ironTrackHex || ironStopDone);
   const ironMineDone = ironMines.length >= 1;
   const ironServedByLine = isDepositServedByRunningLine(state, rwHexes, linesWithTrains, 'iron_mine');
 
@@ -347,7 +354,9 @@ export function evaluateGuide(state: GameState): GuideSnapshot {
       ? STARTER_FOREST_HEX
       : nearestForest);
   const timberStopHex = findStopHexForExtractor(state, 'lumber_camp');
+  const timberTrackHex = forestTargetHex ? findAdjacentTrackForStop(state, forestTargetHex, rwHexes) ?? undefined : undefined;
   const timberStopDone = Boolean(connectedForestDeposit);
+  const timberTrackDone = Boolean(timberTrackHex || timberStopDone);
   const timberServedByLine = isDepositServedByRunningLine(state, rwHexes, linesWithTrains, 'lumber_camp');
   const maxTownLv = getHighestTownLevel(state);
 
@@ -365,17 +374,28 @@ export function evaluateGuide(state: GameState): GuideSnapshot {
       actionLabel: 'Lay Track',
     },
     {
-      id: 'ch2_iron_stop',
-      label: 'Lay track past Iron Ore & build Train Station',
-      done: ironStopDone,
+      id: 'ch2_iron_track',
+      label: 'Lay Track beside Iron Ore Deposit',
+      done: ironTrackDone,
       focusHexKey: ironTargetHex,
+      frameHexKeys: ironTargetHex ? [hubStopHex, ironTargetHex] : undefined,
       highlightTool: 'track',
-      actionKind: 'focus',
-      actionLabel: 'Go Ore',
+      actionKind: 'track',
+      actionLabel: 'Lay Track',
+    },
+    {
+      id: 'ch2_iron_stop',
+      label: 'Build Train Station beside Iron Ore',
+      done: ironStopDone,
+      focusHexKey: ironTrackHex ?? ironTargetHex,
+      highlightTool: 'build',
+      highlightBuildType: 'train_stop',
+      actionKind: 'build_stop',
+      actionLabel: 'Build Station',
     },
     {
       id: 'ch2_iron_mine',
-      label: 'Build Iron Mine at the Ore deposit',
+      label: 'Build Iron Mine on the Ore deposit',
       done: ironMineDone,
       focusHexKey: ironTargetHex,
       highlightTool: 'build',
@@ -399,25 +419,48 @@ export function evaluateGuide(state: GameState): GuideSnapshot {
           : 'Add Ore Station to a Freight Line',
       done: ironServedByLine,
       focusHexKey: ironStopHex ?? ironTargetHex,
-      highlightTool: allTrains.length < 2 && eraIdx >= 1 ? 'workshop' : ironStopHex ? undefined : 'lines',
-      actionKind: allTrains.length < 2 && eraIdx >= 1 ? 'fleet' : ironStopHex ? 'focus' : 'lines',
-      actionLabel: allTrains.length < 2 && eraIdx >= 1 ? 'Build Locomotion' : ironStopHex ? 'Go Station' : 'Open Lines',
+      highlightTool: allTrains.length < 2 && eraIdx >= 1 ? 'fleet' : 'lines',
+      actionKind: allTrains.length < 2 && eraIdx >= 1 ? 'fleet' : 'lines',
+      actionLabel: allTrains.length < 2 && eraIdx >= 1 ? 'Open Trains' : 'Open Lines',
+    },
+    {
+      id: 'ch2_timber_track',
+      label: 'Lay Track beside Forest Wood',
+      done: timberTrackDone,
+      focusHexKey: forestTargetHex,
+      frameHexKeys: forestTargetHex ? [hubStopHex, forestTargetHex] : undefined,
+      highlightTool: 'track',
+      actionKind: 'track',
+      actionLabel: 'Lay Track',
     },
     {
       id: 'ch2_timber_stop',
-      label: 'Lay track past Forest Wood & build Train Station',
+      label: 'Build Train Station beside Forest',
       done: timberStopDone,
+      focusHexKey: timberTrackHex ?? forestTargetHex,
+      highlightTool: 'build',
+      highlightBuildType: 'train_stop',
+      actionKind: 'build_stop',
+      actionLabel: 'Build Station',
+    },
+    {
+      id: 'ch2_lumber_camp',
+      label: 'Build Lumber Camp in the Forest',
+      done: lumberCamps.length >= 1,
       focusHexKey: forestTargetHex,
-      actionKind: 'focus',
-      actionLabel: 'Go Forest',
+      highlightTool: 'build',
+      highlightBuildType: 'lumber_camp',
+      actionKind: 'build_lumber_camp',
+      actionLabel: 'Build Camp',
     },
     {
       id: 'ch2_lumber_line',
-      label: 'Build Lumber Camp & connect Wood Line',
-      done: lumberCamps.length >= 1 && timberServedByLine,
-      focusHexKey: lumberCamps.length === 0 ? forestTargetHex : (timberStopHex ?? forestTargetHex),
-      actionKind: 'focus',
-      actionLabel: lumberCamps.length === 0 ? 'Build Camp' : 'Go Station',
+      label: 'Start a Wood Freight Line',
+      done: timberServedByLine,
+      focusHexKey: timberStopHex ?? forestTargetHex,
+      highlightTool: 'lines',
+      actionKind: 'lines',
+      actionLabel: 'Open Lines',
     },
     {
       id: 'ch2_town_lv2',
@@ -435,9 +478,9 @@ export function evaluateGuide(state: GameState): GuideSnapshot {
       id: 'ch3_second_train',
       label: 'Operate 2 Distinct Steam Trains (Pen-y-darren + Locomotion No. 1)',
       done: allTrains.length >= 2,
-      highlightTool: 'workshop',
+      highlightTool: 'fleet',
       actionKind: 'fleet',
-      actionLabel: 'Workshop',
+      actionLabel: 'Open Trains',
     },
     {
       id: 'ch3_unveil_1829',
@@ -451,9 +494,9 @@ export function evaluateGuide(state: GameState): GuideSnapshot {
       id: 'ch3_third_train',
       label: 'Commission 1829 Rocket as your 3rd Train',
       done: allTrains.length >= 3,
-      highlightTool: 'workshop',
+      highlightTool: 'fleet',
       actionKind: 'fleet',
-      actionLabel: 'Build Rocket',
+      actionLabel: 'Open Trains',
     },
   ];
 
@@ -474,6 +517,11 @@ export function evaluateGuide(state: GameState): GuideSnapshot {
   const closestVillage = otherTowns[0];
   const villageStopDone = otherTowns.some((town) =>
     getAdjacentBuildings(state, town.hexKey).some((b) => b.type === 'train_stop' && rwHexes.has(b.hexKey))
+  );
+  const villageTrackHex = closestVillage ? findAdjacentTrackForStop(state, closestVillage.hexKey, rwHexes) ?? undefined : undefined;
+  const villageTrackDone = Boolean(
+    villageStopDone ||
+      otherTowns.some((town) => Boolean(findAdjacentTrackForStop(state, town.hexKey, rwHexes)))
   );
   const hasPassengerExpress = allTrains.some((t) => {
     if (!t.lineId || !t.wagons.some((w) => w.type === 'coach')) return false;
@@ -498,23 +546,33 @@ export function evaluateGuide(state: GameState): GuideSnapshot {
       actionLabel: 'Lay Bridge',
     },
     {
-      id: 'ch4_village_stop',
-      label: `Connect track & build Station at ${closestVillage?.name ?? 'nearest Village'}`,
-      done: villageStopDone,
+      id: 'ch4_village_track',
+      label: `Lay Track beside ${closestVillage?.name ?? 'nearest Village'}`,
+      done: villageTrackDone,
       focusHexKey: closestVillage?.hexKey,
       frameHexKeys: closestVillage ? [hubStopHex, closestVillage.hexKey] : undefined,
       highlightTool: 'track',
-      actionKind: 'focus',
-      actionLabel: closestVillage ? `Go ${closestVillage.name}` : 'Find Village',
+      actionKind: 'track',
+      actionLabel: 'Lay Track',
+    },
+    {
+      id: 'ch4_village_stop',
+      label: `Build Train Station at ${closestVillage?.name ?? 'nearest Village'}`,
+      done: villageStopDone,
+      focusHexKey: villageTrackHex ?? closestVillage?.hexKey,
+      highlightTool: 'build',
+      highlightBuildType: 'train_stop',
+      actionKind: 'build_stop',
+      actionLabel: 'Build Station',
     },
     {
       id: 'ch4_passenger_line',
       label: 'Run a Passenger Coach Express linking 2 Towns',
       done: hasPassengerExpress,
       focusHexKey: closestVillage?.hexKey ?? hubStopHex,
-      highlightTool: 'workshop',
+      highlightTool: 'fleet',
       actionKind: 'fleet',
-      actionLabel: 'Passenger Express',
+      actionLabel: 'Open Trains',
     },
     {
       id: 'ch4_unveil_1845',
@@ -572,9 +630,9 @@ export function evaluateGuide(state: GameState): GuideSnapshot {
       label: 'Haul Livestock to Town using Cattle Cars',
       done: cattleServed,
       focusHexKey: cattleRanches[0]?.hexKey ?? openPastureHex?.key,
-      highlightTool: 'workshop',
+      highlightTool: 'fleet',
       actionKind: 'fleet',
-      actionLabel: 'Cattle Train',
+      actionLabel: 'Open Trains',
     },
     {
       id: 'ch5_unveil_1855',
@@ -677,11 +735,19 @@ export function evaluateGuide(state: GameState): GuideSnapshot {
     },
     {
       id: 'ch7_unveil_1901',
-      label: 'Unveil 1901 Pacific Express & put a 4-6-2 Pacific on the rails',
-      done: eraIdx >= 6 && allTrains.some((t) => t.locoType === 'pacific_462'),
+      label: 'Hold 1901 Pacific Express Grand Unveiling',
+      done: eraIdx >= 6,
       focusHexKey: millbrook?.hexKey,
-      actionKind: eraIdx >= 6 ? 'fleet' : 'trigger_unveiling',
-      actionLabel: eraIdx >= 6 ? 'Build Pacific' : 'Grand Unveiling',
+      actionKind: 'trigger_unveiling',
+      actionLabel: 'Grand Unveiling',
+    },
+    {
+      id: 'ch7_pacific_train',
+      label: 'Commission a 4-6-2 Pacific Express in Trains HQ',
+      done: allTrains.some((t) => t.locoType === 'pacific_462'),
+      highlightTool: 'fleet',
+      actionKind: 'fleet',
+      actionLabel: 'Open Trains',
     },
   ];
 

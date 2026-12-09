@@ -16,7 +16,11 @@ interface BuildingVisual {
   group2D: THREE.Group;
   waterwheel?: THREE.Object3D;
   waterRing?: THREE.Mesh;
+  hexKey: string;
+  type: BuildingType;
+  elevation: number;
   level: number;
+  parallelTracks: number;
   yardStockSig?: string;
 }
 
@@ -49,6 +53,16 @@ export class BuildingRenderer {
 
   constructor() {
     this.group.add(this.linksGroup);
+  }
+
+  public clear(): void {
+    for (const vis of this.visuals.values()) {
+      this.group.remove(vis.root);
+    }
+    this.visuals.clear();
+    this.linksGroup.clear();
+    this.lastLinkSig = '';
+    this.hiddenBuildingId = null;
   }
 
   private build3DModel(state: GameState, bld: Building): { group: THREE.Group; waterwheel?: THREE.Object3D; waterRing?: THREE.Mesh } {
@@ -249,26 +263,27 @@ export class BuildingRenderer {
       pipe.position.set(-0.15, 0.28, 0);
       g.add(pipe);
     } else if (bld.type === 'train_stop') {
-      const multiTrack = (tile?.rails.length ?? 1) >= 2;
-      const platZ = multiTrack ? 0.43 : 0.365;
-      const oppPlatZ = multiTrack ? -0.42 : -0.34;
-      // Shift platform & awning cleanly clear of track ballast and multi-track diverging turnouts
-      const curb = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.03, 0.24), stoneMat);
+      const parallelCount = Math.max(1, Math.min(3, bld.parallelTracks ?? 1));
+      const multiTrack = (tile?.rails.length ?? 1) >= 2 || parallelCount >= 2;
+      const platZ = parallelCount >= 3 ? 0.5 : parallelCount >= 2 ? 0.455 : multiTrack ? 0.43 : 0.365;
+      const oppPlatZ = parallelCount >= 3 ? -0.49 : parallelCount >= 2 ? -0.445 : multiTrack ? -0.42 : -0.34;
+      // Shift platform & awning cleanly clear of track ballast and parallel station tracks
+      const curb = new THREE.Mesh(new THREE.BoxGeometry(0.78, 0.03, 0.22), stoneMat);
       curb.position.set(0, 0.015, platZ);
       curb.receiveShadow = true;
       g.add(curb);
 
-      const plat = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.045, 0.21), woodMat);
+      const plat = new THREE.Mesh(new THREE.BoxGeometry(0.74, 0.045, 0.19), woodMat);
       plat.position.set(0, 0.042, platZ);
       plat.receiveShadow = true;
       g.add(plat);
 
       // Neat pitched slate station platform awning with Victorian brick ticket kiosk
-      const canopy = createPitchedRoof(0.64, 0.052, 0.21, roofMat, ironMat);
+      const canopy = createPitchedRoof(0.66, 0.052, 0.2, roofMat, ironMat);
       canopy.position.set(0, 0.242, platZ + 0.01);
       g.add(canopy);
 
-      for (const px of [-0.24, 0.24]) {
+      for (const px of [-0.25, 0.25]) {
         const post = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.024, 0.19, 6), ironMat);
         post.position.set(px, 0.145, platZ + 0.01);
         g.add(post);
@@ -286,25 +301,25 @@ export class BuildingRenderer {
 
       // Warm station platform lantern clear of awning
       const lampPost = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.017, 0.15, 6), ironMat);
-      lampPost.position.set(0.34, 0.135, platZ - 0.075);
+      lampPost.position.set(0.35, 0.135, platZ - 0.065);
       g.add(lampPost);
       const lantern = new THREE.Mesh(new THREE.SphereGeometry(0.026, 8, 6), warmWinMat);
-      lantern.position.set(0.34, 0.215, platZ - 0.075);
+      lantern.position.set(0.35, 0.215, platZ - 0.065);
       g.add(lantern);
 
-      if (bld.level >= 2) {
-        // Level 2+: opposite freight platform, goods depot shed, & brass station clock!
-        const oppositePlat = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.045, 0.18), stoneMat);
+      if (bld.level >= 2 || parallelCount >= 2) {
+        // Opposite platform for parallel passing tracks, goods depot shed, & brass station clock!
+        const oppositePlat = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.045, 0.18), stoneMat);
         oppositePlat.position.set(0, 0.04, oppPlatZ);
         oppositePlat.receiveShadow = true;
         g.add(oppositePlat);
 
-        const goodsShed = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.16, 0.14), brickMat);
+        const goodsShed = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.16, 0.13), brickMat);
         goodsShed.position.set(-0.18, 0.13, oppPlatZ - 0.01);
         goodsShed.castShadow = true;
         g.add(goodsShed);
 
-        const goodsRoof = createPitchedRoof(0.28, 0.06, 0.18, roofMat, ironMat);
+        const goodsRoof = createPitchedRoof(0.28, 0.06, 0.17, roofMat, ironMat);
         goodsRoof.position.set(-0.18, 0.23, oppPlatZ - 0.01);
         g.add(goodsRoof);
 
@@ -312,6 +327,39 @@ export class BuildingRenderer {
         clock.rotation.x = Math.PI / 2;
         clock.position.set(0, 0.215, platZ - 0.025);
         g.add(clock);
+
+        // Victorian iron footbridge spanning across parallel tracks so passengers cross safely
+        const spanZ = Math.abs(platZ - oppPlatZ);
+        const bridgeY = 0.295;
+        const deck = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.024, spanZ), ironMat);
+        deck.position.set(0.2, bridgeY, (platZ + oppPlatZ) * 0.5);
+        deck.castShadow = true;
+        g.add(deck);
+        for (const railSide of [-0.048, 0.048]) {
+          const railing = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.045, spanZ), brassMat);
+          railing.position.set(0.2 + railSide, bridgeY + 0.03, (platZ + oppPlatZ) * 0.5);
+          g.add(railing);
+        }
+        for (const legZ of [platZ - 0.04, oppPlatZ + 0.04]) {
+          const stairTower = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.26, 0.07), ironMat);
+          stairTower.position.set(0.2, 0.165, legZ);
+          g.add(stairTower);
+        }
+      }
+      if (parallelCount >= 3) {
+        // Grand 3-track terminal roof arches spanning the entire triple-track station bay
+        const archMat = new THREE.MeshStandardMaterial({
+          color: '#dce8f0',
+          roughness: 0.25,
+          metalness: 0.15,
+          transparent: true,
+          opacity: 0.52,
+        });
+        const spanZ = Math.abs(platZ - oppPlatZ) - 0.08;
+        const shedArch = new THREE.Mesh(new THREE.CylinderGeometry(spanZ * 0.5, spanZ * 0.5, 0.42, 12, 1, true, 0, Math.PI), archMat);
+        shedArch.rotation.z = Math.PI / 2;
+        shedArch.position.set(-0.08, 0.27, (platZ + oppPlatZ) * 0.5);
+        g.add(shedArch);
       }
 
       if (bld.level >= 3) {
@@ -1017,6 +1065,8 @@ export class BuildingRenderer {
 
     for (const bld of Object.values(state.buildings)) {
       const tileForSig = state.tiles[bld.hexKey];
+      const tileElev = tileForSig?.elevation ?? 1;
+      const parallelTracks = bld.parallelTracks ?? 1;
       const yardStockSig =
         bld.type === 'depot'
           ? `${Object.values(state.trains)
@@ -1024,10 +1074,18 @@ export class BuildingRenderer {
               .map((t) => `${t.id}:${t.liveryColor ?? ''}`)
               .join(',')}|${(state.yardWagons ?? []).join(',')}`
           : bld.type === 'train_stop'
-            ? `rails:${tileForSig?.rails.length ?? 0}`
+            ? `rails:${tileForSig?.rails.length ?? 0}:par:${parallelTracks}`
             : undefined;
       let vis = this.visuals.get(bld.id);
-      if (!vis || vis.level !== bld.level || vis.yardStockSig !== yardStockSig) {
+      if (
+        !vis ||
+        vis.hexKey !== bld.hexKey ||
+        vis.type !== bld.type ||
+        vis.elevation !== tileElev ||
+        vis.level !== bld.level ||
+        vis.parallelTracks !== parallelTracks ||
+        vis.yardStockSig !== yardStockSig
+      ) {
         if (vis) this.group.remove(vis.root);
         const root = new THREE.Group();
         const tile = state.tiles[bld.hexKey];
@@ -1046,7 +1104,11 @@ export class BuildingRenderer {
           group2D: m2,
           waterwheel: m3.waterwheel,
           waterRing: m3.waterRing,
+          hexKey: bld.hexKey,
+          type: bld.type,
+          elevation: tileElev,
           level: bld.level,
+          parallelTracks,
           yardStockSig,
         };
         this.visuals.set(bld.id, vis);

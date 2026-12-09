@@ -330,7 +330,18 @@ function doPlaceBuilding(type: BuildingType, hexKey: string, keepBuildMode = fal
     if (!keepBuildMode && hud.activeTool === 'build') {
       hud.setTool('select');
     }
-    hud.selectHex(hexKey);
+    const quietPlacement =
+      type === 'coal_mine' ||
+      type === 'iron_mine' ||
+      type === 'lumber_camp' ||
+      type === 'train_stop' ||
+      type === 'cattle_ranch';
+    if (!quietPlacement) {
+      hud.selectHex(hexKey);
+    } else {
+      hud.renderHint();
+      hud.renderDock();
+    }
     if (
       type === 'smelter' ||
       type === 'rolling_mill' ||
@@ -688,6 +699,9 @@ function rebuildWorldFromState(newState: GameState): void {
   sceneMgr.scene.remove(terrainRenderer.group);
   terrainRenderer = new TerrainRenderer(state);
   sceneMgr.scene.add(terrainRenderer.group);
+  buildingRenderer.clear();
+  trainRenderer.clear();
+  peopleRenderer.clear();
   railRenderer.forceRebuild(state);
   lastSeenSimEventId = state.events[state.events.length - 1]?.id ?? 0;
   hud.setState(state);
@@ -1073,8 +1087,7 @@ window.addEventListener('keydown', (e) => {
     hud.trackDrawMode = hud.trackDrawMode === 'auto' ? 'follow' : 'auto';
     hud.renderDock();
   } else if (e.key.toLowerCase() === 'l') hud.toggleDrawer('lines');
-  else if (e.key.toLowerCase() === 't') hud.toggleDrawer('fleet');
-  else if (e.key.toLowerCase() === 'w') hud.toggleDrawer('workshop');
+  else if (e.key.toLowerCase() === 't' || e.key.toLowerCase() === 'w') hud.toggleDrawer('fleet');
   else if (e.key.toLowerCase() === 'b') hud.toggleDrawer('bank');
   else if (e.key.toLowerCase() === 'c') {
     if (hud.activeCityTownId) {

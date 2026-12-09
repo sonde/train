@@ -192,6 +192,12 @@ export class PeopleRenderer {
   private agents: PedestrianAgent[] = [];
   private lastBuildSig = '';
 
+  public clear(): void {
+    this.group.clear();
+    this.agents = [];
+    this.lastBuildSig = '';
+  }
+
   private buildPersonMesh(role: 'citizen' | 'worker' | 'passenger', rng: () => number): THREE.Group {
     const g = new THREE.Group();
     const skinMat = new THREE.MeshStandardMaterial({ color: '#e6c2a2', roughness: 0.78 });

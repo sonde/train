@@ -6,6 +6,7 @@ import {
   getHubStopBuilding,
   getPlatesStorageCap,
   getStationCargoProfile,
+  getStationParallelTracks,
 } from './economy';
 import {
   hexDistance,
@@ -15,7 +16,16 @@ import {
   railSegmentLength,
   sampleRailBezier,
 } from './hex';
-import { BlockOccupancy, SignalIndex, canTrainEnterHex, reserveBlockForTrain } from './signaling';
+import {
+  BlockOccupancy,
+  SignalIndex,
+  canTrainEnterHex,
+  getSameDirectionCorridorLeader,
+  getStationLaneOffsets,
+  pickFreeStationLane,
+  reserveBlockForTrain,
+  stationLaneWeight,
+} from './signaling';
 import { getNetworkStock } from './trackBuilder';
 import {
   Building,
@@ -1163,6 +1173,7 @@ function getParkedStep(state: GameState, train: TrainState): PathStep {
     elevIn: eIn,
     elevOut: eOut,
     length: railSegmentLength(inP, outP, eIn, eOut),
+    platformLane: train.platformLane,
   };
 }
 
@@ -1236,6 +1247,7 @@ function completeStopArrival(
   train.lastHexKey = step.hexKey;
   train.lastInPort = step.inPort;
   train.lastOutPort = step.outPort;
+  train.platformLane = step.platformLane ?? 0;
   train.segProgress = 0.5;
   train.speed = 0;
   train.effort = 0.08;
@@ -1500,7 +1512,10 @@ export function tickTrains(state: GameState, dt: number, signalIndex: SignalInde
       if (train.trail.length === 0) {
         train.trail.unshift(getParkedStep(state, train));
       }
-      reserveBlockForTrain(signalIndex, occ, train.id, step.hexKey);
+      const assignedLane = pickFreeStationLane(state, signalIndex, occ, train.id, step.hexKey);
+      step.platformLane = assignedLane;
+      train.platformLane = assignedLane;
+      reserveBlockForTrain(signalIndex, occ, train.id, step.hexKey, 0, assignedLane);
       train.lastHexKey = step.hexKey;
       train.lastInPort = step.inPort;
       train.lastOutPort = step.outPort;
@@ -1550,6 +1565,17 @@ export function tickTrains(state: GameState, dt: number, signalIndex: SignalInde
     const polishMult = train.polished ? 1.06 : 1.0;
     const accelRate = (train.brakeLevel ?? 1) >= 2 ? 5.2 : 3.5;
     let targetSpeed = ((train.maxSpeed * railSpeedMult) / (1 + gradeLoad + overloadPenalty)) * condMult * polishMult;
+
+    // Smooth speed-matching behind a slower same-direction train on a shared corridor
+    // (until reaching a multi-track parallel station where the faster train overtakes!)
+    const corridorLeader = getSameDirectionCorridorLeader(state, signalIndex, occ, train, nextStep?.hexKey);
+    if (corridorLeader && corridorLeader.distHexes < 2.6) {
+      const gapFactor = Math.max(0.15, Math.min(1, (corridorLeader.distHexes - 1.2) / 1.4));
+      const matchCap = Math.max(0.18, corridorLeader.leader.speed * (0.94 + 0.06 * gapFactor));
+      if (targetSpeed > matchCap) {
+        targetSpeed = matchCap;
+      }
+    }
 
     const isFinalStopStep = train.pathIndex === train.path.length - 1;
     const isMidRouteReverseStep = Boolean(train.path[train.pathIndex + 1]?.reverseBefore);
@@ -1634,6 +1660,7 @@ export function tickTrains(state: GameState, dt: number, signalIndex: SignalInde
         elevIn: step.elevIn,
         elevOut: step.elevOut,
         length: step.length,
+        platformLane: step.platformLane,
       });
       if (train.trail.length > 14) train.trail.length = 14;
 
@@ -1655,7 +1682,10 @@ export function tickTrains(state: GameState, dt: number, signalIndex: SignalInde
           triggerTrainReverse(state, train, nextS);
           break;
         }
-        reserveBlockForTrain(signalIndex, occ, train.id, nextS.hexKey);
+        const assignedLane = pickFreeStationLane(state, signalIndex, occ, train.id, nextS.hexKey);
+        nextS.platformLane = assignedLane;
+        train.platformLane = assignedLane;
+        reserveBlockForTrain(signalIndex, occ, train.id, nextS.hexKey, 0, assignedLane);
         train.lastHexKey = nextS.hexKey;
         train.lastInPort = nextS.inPort;
         train.lastOutPort = nextS.outPort;
@@ -1747,6 +1777,57 @@ export interface CarTransform {
   tz: number;
 }
 
+function sampleStepWithLane(
+  state: GameState,
+  step: {
+    hexKey: string;
+    inPort: number;
+    outPort: number;
+    elevIn: number;
+    elevOut: number;
+    platformLane?: number;
+  },
+  t: number
+): { x: number; y: number; z: number; tx: number; ty: number; tz: number } {
+  const tile = state.tiles[step.hexKey];
+  if (!tile) return { x: 0, y: 0.45, z: 0, tx: 1, ty: 0, tz: 0 };
+  const base = sampleRailBezier(tile.q, tile.r, step.inPort, step.outPort, step.elevIn, step.elevOut, t);
+  const parallelTracks = getStationParallelTracks(state, step.hexKey);
+  if (parallelTracks <= 1) return base;
+
+  const offsets = getStationLaneOffsets(parallelTracks);
+  const laneIdx = Math.max(0, Math.min(offsets.length - 1, step.platformLane ?? 0));
+  const laneOff = offsets[laneIdx] ?? 0;
+  if (Math.abs(laneOff) < 1e-4) return base;
+
+  // Use canonical rail direction (min port -> max port) so lane 0/1/2 match the rendered parallel tracks in both travel directions
+  const canonSign = step.inPort < step.outPort ? 1 : -1;
+  const evalAt = (u: number) => {
+    const s = sampleRailBezier(tile.q, tile.r, step.inPort, step.outPort, step.elevIn, step.elevOut, u);
+    const rx = -s.tz * canonSign;
+    const rz = s.tx * canonSign;
+    const off = laneOff * stationLaneWeight(u);
+    return { x: s.x + rx * off, y: s.y, z: s.z + rz * off };
+  };
+
+  const p = evalAt(t);
+  const eps = 0.02;
+  const p0 = evalAt(Math.max(0, t - eps));
+  const p1 = evalAt(Math.min(1, t + eps));
+  const dtx = p1.x - p0.x;
+  const dty = p1.y - p0.y;
+  const dtz = p1.z - p0.z;
+  const dLen = Math.hypot(dtx, dty, dtz) || 1;
+  return {
+    x: p.x,
+    y: p.y,
+    z: p.z,
+    tx: dtx / dLen,
+    ty: dty / dLen,
+    tz: dtz / dLen,
+  };
+}
+
 function sampleDistanceBack(
   state: GameState,
   curStep: PathStep,
@@ -1758,30 +1839,21 @@ function sampleDistanceBack(
   const distOnCur = curProgress * curStep.length;
   if (rem <= distOnCur) {
     const t = Math.max(0, curProgress - rem / Math.max(0.1, curStep.length));
-    const tile = state.tiles[curStep.hexKey];
-    if (tile) {
-      return sampleRailBezier(tile.q, tile.r, curStep.inPort, curStep.outPort, curStep.elevIn, curStep.elevOut, t);
-    }
+    return sampleStepWithLane(state, curStep, t);
   }
   rem -= distOnCur;
 
   for (const tr of trail) {
     if (rem <= tr.length) {
       const t = Math.max(0, 1 - rem / Math.max(0.1, tr.length));
-      const tile = state.tiles[tr.hexKey];
-      if (tile) {
-        return sampleRailBezier(tile.q, tile.r, tr.inPort, tr.outPort, tr.elevIn, tr.elevOut, t);
-      }
+      return sampleStepWithLane(state, tr, t);
     }
     rem -= tr.length;
   }
 
   // Fallback extrapolate behind curStep/trail tail
   const tail = trail[trail.length - 1] ?? curStep;
-  const tile = state.tiles[tail.hexKey];
-  const s = tile
-    ? sampleRailBezier(tile.q, tile.r, tail.inPort, tail.outPort, tail.elevIn, tail.elevOut, 0)
-    : { x: 0, y: 0.45, z: 0, tx: 1, ty: 0, tz: 0 };
+  const s = sampleStepWithLane(state, tail, 0);
   return {
     x: s.x - s.tx * rem,
     y: s.y - s.ty * rem,

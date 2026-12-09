@@ -65,6 +65,7 @@ export interface Building {
   name: string;
   level: 1 | 2 | 3 | 4;
   trackAxis?: number;
+  parallelTracks?: 1 | 2 | 3;
   storage: Record<CargoType, number>;
   capacity: number;
   totalDelivered: number;
@@ -100,6 +101,7 @@ export interface PathStep {
   elevOut: number;
   length: number;
   reverseBefore?: boolean;
+  platformLane?: number;
 }
 
 export interface TrailStep {
@@ -109,6 +111,7 @@ export interface TrailStep {
   elevIn: number;
   elevOut: number;
   length: number;
+  platformLane?: number;
 }
 
 export type TrainStatus =
@@ -156,6 +159,7 @@ export interface TrainState {
   yardBuildingId?: string;
   returningToYardId?: string | null;
   signalWaitSec?: number;
+  platformLane?: number;
   lifetimeRevenue?: number;
   revenueLog?: Array<{ time: number; amount: number }>;
 }
