@@ -2829,8 +2829,21 @@ export class GameHud {
     this.lineDefineBannerEl.querySelectorAll('[data-define-rm-wag]').forEach((el) => {
       el.addEventListener('click', () => {
         const idx = Number((el as HTMLElement).dataset.defineRmWag);
+        const prevWagon = train.wagons[idx] ? { ...train.wagons[idx] } : null;
         const res = removeWagonFromTrain(this.state, train.id, idx);
         if (res.ok) {
+          if (prevWagon && res.refund) {
+            this.cb.onRecordUndo({
+              kind: 'sell_train_wagon',
+              label: `Scrap ${WAGON_SPECS[prevWagon.type].label} from ${train.name}`,
+              trainId: train.id,
+              wagonIndex: idx,
+              prevWagon,
+              refundGiven: { ...res.refund },
+              returnedCargo: res.returnedCargo,
+              returnedAmount: res.returnedAmount,
+            });
+          }
           this.cb.onPlaySound('build');
           this.renderLineDefineBanner();
           this.renderInspector();
@@ -3927,6 +3940,7 @@ export class GameHud {
             </div>
           </div>
           <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+            <button class="btn" id="btn-hq-undo" ${!this.cb.canUndo() ? 'disabled' : ''} title="${this.cb.getUndoLabel() ? `Undo: ${this.cb.getUndoLabel()} (Ctrl/Cmd+Z)` : 'Nothing to undo (Ctrl/Cmd+Z)'}">↩ Undo</button>
             <button class="btn ${cloggedTrafficCount > 0 ? 'btn-primary' : ''}" id="btn-hq-unclog" title="Clear signal deadlocks &amp; reset blocked paths">🧹 Unclog${cloggedTrafficCount > 0 ? ` (${cloggedTrafficCount})` : ''}</button>
             <button class="btn" id="btn-hq-pause">${this.state.speedMultiplier === 0 ? '▶ Resume' : '⏸ Pause'}</button>
             <button class="btn" id="btn-hq-lines">Lines (L)</button>
@@ -3938,21 +3952,7 @@ export class GameHud {
           trainsList.length > 0
             ? `<div class="hq-order-strip">
                  <div class="hq-order-group">
-                   <strong style="font-size:11px;color:var(--accent-gold);">+ Order Wagon:</strong>
-                   <select id="hq-order-wagon-type">
-                     ${unlockedWagons
-                       .map((wt) => `<option value="${wt}" ${wt === this.hqOrderWagonType ? 'selected' : ''}>${WAGON_SPECS[wt].label} ($${WAGON_SPECS[wt].cost.cash})</option>`)
-                       .join('')}
-                   </select>
-                   <button class="btn btn-primary" id="hq-btn-order-couple" ${coupleBlockedByLen || !canAffordWagon ? 'disabled' : ''} title="${coupleBlockedByLen ? 'Select a train with <5 wagons' : !canAffordWagon ? `Need ${this.formatCost(wagonOrderCost)} or $${wagonCashFallback}` : `Build & couple onto ${targetTrain?.name}`}">
-                     + Build &amp; Couple${targetTrain ? ` → ${targetTrain.name}` : ''}
-                   </button>
-                   <button class="btn" id="hq-btn-order-spare" ${!canAffordWagon ? 'disabled' : ''}>
-                     + Build to Spare Pool
-                   </button>
-                 </div>
-                 <div class="hq-order-group">
-                   <strong style="font-size:11px;color:var(--accent-gold);">+ Commission Train:</strong>
+                   <strong style="font-size:11px;color:var(--accent-gold);min-width:118px;">+ Commission Train:</strong>
                    <select id="hq-order-loco-type">
                      ${[...unlockedLocos]
                        .reverse()
@@ -3964,6 +3964,20 @@ export class GameHud {
                    </button>
                    <button class="btn" id="hq-btn-order-loco" ${stallsFull || !canAffordLoco ? 'disabled' : ''} title="${stallsFull ? 'Engine Stalls full — upgrade or build another Engine Yard' : 'Order bare locomotive parked into Millbrook Engine Works'}">
                      + Bare Loco to Yard (${yardCap.usedLocoStalls}/${yardCap.maxLocoStalls})
+                   </button>
+                 </div>
+                 <div class="hq-order-group">
+                   <strong style="font-size:11px;color:var(--accent-gold);min-width:118px;">+ Order Wagon:</strong>
+                   <select id="hq-order-wagon-type">
+                     ${unlockedWagons
+                       .map((wt) => `<option value="${wt}" ${wt === this.hqOrderWagonType ? 'selected' : ''}>${WAGON_SPECS[wt].label} ($${WAGON_SPECS[wt].cost.cash})</option>`)
+                       .join('')}
+                   </select>
+                   <button class="btn btn-primary" id="hq-btn-order-couple" ${coupleBlockedByLen || !canAffordWagon ? 'disabled' : ''} title="${coupleBlockedByLen ? 'Select a train with <5 wagons' : !canAffordWagon ? `Need ${this.formatCost(wagonOrderCost)} or $${wagonCashFallback}` : `Build & couple onto ${targetTrain?.name}`}">
+                     + Build &amp; Couple${targetTrain ? ` → ${targetTrain.name}` : ''}
+                   </button>
+                   <button class="btn" id="hq-btn-order-spare" ${!canAffordWagon ? 'disabled' : ''}>
+                     + Build to Spare Pool
                    </button>
                  </div>
                </div>`
@@ -4018,9 +4032,28 @@ export class GameHud {
     };
 
     // Header actions
+    this.drawerEl.querySelector('#btn-hq-undo')?.addEventListener('click', () => this.cb.onUndo());
     this.drawerEl.querySelector('#btn-close-drawer')!.addEventListener('click', () => this.toggleDrawer('none'));
     this.drawerEl.querySelector('#btn-hq-lines')!.addEventListener('click', () => this.toggleDrawer('lines'));
     this.bindUnblockButtons(this.drawerEl);
+    const snapshotStock = () => {
+      const rw = this.state.buildings[this.state.railworksId];
+      return {
+        cash: this.state.cash,
+        iron: rw?.storage.iron ?? 0,
+        timber: rw?.storage.timber ?? 0,
+        coal: rw?.storage.coal ?? 0,
+      };
+    };
+    const spentDelta = (before: { cash: number; iron: number; timber: number; coal: number }): ResourceCost => {
+      const after = snapshotStock();
+      return {
+        cash: Math.max(0, Math.round(before.cash - after.cash)),
+        iron: Math.max(0, Math.round(before.iron - after.iron)),
+        timber: Math.max(0, Math.round(before.timber - after.timber)),
+        coal: Math.max(0, Math.round(before.coal - after.coal)),
+      };
+    };
     this.drawerEl.querySelector('#hq-btn-buy-starter')?.addEventListener('click', () => {
       ensurePermanentEngineWorks(this.state);
       const works = Object.values(this.state.buildings).find(
@@ -4029,10 +4062,17 @@ export class GameHud {
       const depotId = works?.id ?? this.findDispatchDepotId() ?? this.state.railworksId;
       const wagons: WagonType[] = ['hopper', 'flatbed'];
       const cost = computeTrainComposeCost('penydarren_1804', wagons);
+      const before = snapshotStock();
       const res = canAffordCost(this.state, cost).ok
         ? buildTrainAtDepot(this.state, depotId, 'penydarren_1804', wagons, null)
         : buyAndBuildTrainWithCash(this.state, depotId, 'penydarren_1804', wagons, null);
       if (res.ok && res.train) {
+        this.cb.onRecordUndo({
+          kind: 'build_train',
+          label: `Buy ${res.train.name}`,
+          trainId: res.train.id,
+          cost: spentDelta(before),
+        });
         this.composerTrainId = res.train.id;
         this.hqSelection = { kind: 'train', trainId: res.train.id };
         this.cb.onPlaySound('whistle');
@@ -4082,6 +4122,7 @@ export class GameHud {
         return;
       }
       const wt = this.hqOrderWagonType;
+      const before = snapshotStock();
       let res = addWagonToTrain(this.state, targetTrain.id, wt);
       if (!res.ok) {
         const specCost = WAGON_SPECS[wt].cost;
@@ -4103,6 +4144,13 @@ export class GameHud {
         }
       }
       if (res.ok) {
+        this.cb.onRecordUndo({
+          kind: 'add_train_wagon',
+          label: `Buy & Couple ${WAGON_SPECS[wt].label} onto ${targetTrain.name}`,
+          trainId: targetTrain.id,
+          wagonIndex: targetTrain.wagons.length - 1,
+          cost: spentDelta(before),
+        });
         this.cb.onPlaySound('build');
         this.pushToast(`Ordered & coupled ${WAGON_SPECS[wt].label} onto ${targetTrain.name}!`);
         this.renderFleetDrawer();
@@ -4121,10 +4169,17 @@ export class GameHud {
       const depotId = works?.id ?? this.findDispatchDepotId() ?? this.state.railworksId;
       const wagons = getDefaultWagonsForLoco(lt);
       const cost = computeTrainComposeCost(lt, wagons);
+      const before = snapshotStock();
       const res = canAffordCost(this.state, cost).ok
         ? buildTrainAtDepot(this.state, depotId, lt, wagons, null)
         : buyAndBuildTrainWithCash(this.state, depotId, lt, wagons, null);
       if (res.ok && res.train) {
+        this.cb.onRecordUndo({
+          kind: 'build_train',
+          label: `Commission ${res.train.name}`,
+          trainId: res.train.id,
+          cost: spentDelta(before),
+        });
         this.composerTrainId = res.train.id;
         this.hqSelection = { kind: 'train', trainId: res.train.id };
         this.cb.onPlaySound('whistle');
@@ -4139,10 +4194,17 @@ export class GameHud {
     });
     this.drawerEl.querySelector('#hq-btn-order-spare')?.addEventListener('click', () => {
       const wt = this.hqOrderWagonType;
+      const before = snapshotStock();
       const res = canAffordCost(this.state, WAGON_SPECS[wt].cost).ok
         ? manufactureWagonToYard(this.state, wt)
         : buyAndManufactureWagonToYardWithCash(this.state, wt);
       if (res.ok) {
+        this.cb.onRecordUndo({
+          kind: 'add_spare_wagon',
+          label: `Build Spare ${WAGON_SPECS[wt].label}`,
+          spareIndex: (this.state.yardWagons?.length ?? 1) - 1,
+          cost: spentDelta(before),
+        });
         this.cb.onPlaySound('build');
         this.pushToast(`Built ${WAGON_SPECS[wt].label} into Spare Wagons Pool!`);
         this.renderFleetDrawer();
@@ -4157,10 +4219,17 @@ export class GameHud {
       const works = Object.values(this.state.buildings).find(
         (b) => b.type === 'depot' && (b.hexKey === STARTER_WORKSHOP_HEX || b.name === 'Millbrook Engine Works')
       );
+      const before = snapshotStock();
       const res = canAffordCost(this.state, LOCO_SPECS[lt].cost).ok
         ? manufactureLocomotiveToYard(this.state, lt, works?.id)
         : buyAndManufactureLocomotiveToYardWithCash(this.state, lt, works?.id);
       if (res.ok && res.train) {
+        this.cb.onRecordUndo({
+          kind: 'build_train',
+          label: `Order ${res.train.name}`,
+          trainId: res.train.id,
+          cost: spentDelta(before),
+        });
         this.cb.onPlaySound('whistle');
         this.composerTrainId = res.train.id;
         this.hqSelection = { kind: 'train', trainId: res.train.id };
@@ -4306,8 +4375,23 @@ export class GameHud {
       el.addEventListener('click', (e) => {
         e.stopPropagation();
         const [tid, idxStr] = (el as HTMLElement).dataset.hqScrapWagon!.split(':');
-        const res = removeWagonFromTrain(this.state, tid, Number(idxStr));
+        const idx = Number(idxStr);
+        const tr = this.state.trains[tid];
+        const prevWagon = tr?.wagons[idx] ? { ...tr.wagons[idx] } : null;
+        const res = removeWagonFromTrain(this.state, tid, idx);
         if (res.ok) {
+          if (tr && prevWagon && res.refund) {
+            this.cb.onRecordUndo({
+              kind: 'sell_train_wagon',
+              label: `Scrap ${WAGON_SPECS[prevWagon.type].label} from ${tr.name}`,
+              trainId: tid,
+              wagonIndex: idx,
+              prevWagon,
+              refundGiven: { ...res.refund },
+              returnedCargo: res.returnedCargo,
+              returnedAmount: res.returnedAmount,
+            });
+          }
           this.cb.onPlaySound('cash');
           const cargoNote =
             res.returnedAmount && res.returnedCargo ? ` · ${res.returnedAmount} ${res.returnedCargo} saved to Hub` : '';
@@ -4345,6 +4429,15 @@ export class GameHud {
         const idx = Number((el as HTMLElement).dataset.hqScrapSpare);
         const res = scrapYardWagon(this.state, idx);
         if (res.ok) {
+          if (res.wagonType && res.refund) {
+            this.cb.onRecordUndo({
+              kind: 'sell_spare_wagon',
+              label: `Scrap Spare ${WAGON_SPECS[res.wagonType].label}`,
+              spareIndex: idx,
+              wagonType: res.wagonType,
+              refundGiven: { ...res.refund },
+            });
+          }
           this.cb.onPlaySound('cash');
           this.pushToast(`Scrapped spare wagon (+$${res.refund?.cash ?? 0} + materials)`);
           this.renderFleetDrawer();
@@ -4397,8 +4490,22 @@ export class GameHud {
         }
       });
       this.drawerEl.querySelector('#hq-btn-detail-scrap')?.addEventListener('click', () => {
+        const tr = this.state.trains[trainId];
+        const prevWagon = tr?.wagons[wagonIndex] ? { ...tr.wagons[wagonIndex] } : null;
         const res = removeWagonFromTrain(this.state, trainId, wagonIndex);
         if (res.ok) {
+          if (tr && prevWagon && res.refund) {
+            this.cb.onRecordUndo({
+              kind: 'sell_train_wagon',
+              label: `Scrap ${WAGON_SPECS[prevWagon.type].label} from ${tr.name}`,
+              trainId,
+              wagonIndex,
+              prevWagon,
+              refundGiven: { ...res.refund },
+              returnedCargo: res.returnedCargo,
+              returnedAmount: res.returnedAmount,
+            });
+          }
           this.cb.onPlaySound('cash');
           this.hqSelection = { kind: 'train', trainId };
           this.pushToast(`Scrapped wagon (+$${res.refund?.cash ?? 0})`);
@@ -4429,6 +4536,15 @@ export class GameHud {
       this.drawerEl.querySelector('#hq-btn-spare-scrap')?.addEventListener('click', () => {
         const res = scrapYardWagon(this.state, spareIdx);
         if (res.ok) {
+          if (res.wagonType && res.refund) {
+            this.cb.onRecordUndo({
+              kind: 'sell_spare_wagon',
+              label: `Scrap Spare ${WAGON_SPECS[res.wagonType].label}`,
+              spareIndex: spareIdx,
+              wagonType: res.wagonType,
+              refundGiven: { ...res.refund },
+            });
+          }
           this.cb.onPlaySound('cash');
           this.hqSelection = null;
           this.pushToast(`Scrapped spare wagon (+$${res.refund?.cash ?? 0})`);
@@ -4583,8 +4699,17 @@ export class GameHud {
           return;
         }
         this.clearArmedDuplicate();
+        const prevTrainJson = JSON.stringify(targetTrain);
         const res = decommissionTrain(this.state, targetTrain.id);
         if (res.ok) {
+          if (res.refund) {
+            this.cb.onRecordUndo({
+              kind: 'sell_train',
+              label: `Scrap ${targetTrain.name}`,
+              prevTrainJson,
+              refundGiven: { ...res.refund },
+            });
+          }
           this.cb.onPlaySound('cash');
           if (this.selectedTrainId === targetTrain.id) this.selectedTrainId = null;
           this.hqSelection = null;
@@ -5409,8 +5534,17 @@ export class GameHud {
         }
       });
       this.drawerEl.querySelector('#ws-decomm-btn')?.addEventListener('click', () => {
+        const prevTrainJson = JSON.stringify(ot);
         const res = decommissionTrain(this.state, ot.id);
         if (res.ok) {
+          if (res.refund) {
+            this.cb.onRecordUndo({
+              kind: 'sell_train',
+              label: `Scrap ${ot.name}`,
+              prevTrainJson,
+              refundGiven: { ...res.refund },
+            });
+          }
           this.cb.onPlaySound('cash');
           this.pushToast(`Scrapped ${res.name} (+$${res.refund?.cash ?? 0})`);
           if (this.selectedTrainId === ot.id) this.selectedTrainId = null;

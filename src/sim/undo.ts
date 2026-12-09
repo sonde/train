@@ -1,10 +1,14 @@
 import {
   Building,
+  CargoType,
   GameState,
   RailConnection,
   RailTier,
   ResourceCost,
   TrainLine,
+  TrainState,
+  WagonState,
+  WagonType,
 } from './types';
 
 export interface UndoTrackSegment {
@@ -71,6 +75,42 @@ export type UndoAction =
       oldSegments: Array<{ hexKey: string; rail: RailConnection }>;
       newSegments: UndoTrackSegment[];
       deltaCost: ResourceCost;
+    }
+  | {
+      kind: 'sell_train';
+      label: string;
+      prevTrainJson: string;
+      refundGiven: ResourceCost;
+    }
+  | {
+      kind: 'sell_train_wagon';
+      label: string;
+      trainId: string;
+      wagonIndex: number;
+      prevWagon: WagonState;
+      refundGiven: ResourceCost;
+      returnedCargo?: CargoType | null;
+      returnedAmount?: number;
+    }
+  | {
+      kind: 'sell_spare_wagon';
+      label: string;
+      spareIndex: number;
+      wagonType: WagonType;
+      refundGiven: ResourceCost;
+    }
+  | {
+      kind: 'add_train_wagon';
+      label: string;
+      trainId: string;
+      wagonIndex: number;
+      cost: ResourceCost;
+    }
+  | {
+      kind: 'add_spare_wagon';
+      label: string;
+      spareIndex: number;
+      cost: ResourceCost;
     };
 
 export interface UndoResult {
@@ -91,6 +131,19 @@ function refundCost(state: GameState, cost: ResourceCost): void {
     if (cost.ingots) rw.storage.ingots = Math.min(rw.capacity, (rw.storage.ingots ?? 0) + cost.ingots);
     if (cost.plates) rw.storage.plates = Math.min(rw.capacity, (rw.storage.plates ?? 0) + cost.plates);
     if (cost.parts) rw.storage.parts = Math.min(rw.capacity, (rw.storage.parts ?? 0) + cost.parts);
+  }
+}
+
+function deductRefund(state: GameState, refund: ResourceCost): void {
+  state.cash = Math.max(0, state.cash - refund.cash);
+  const rw = state.buildings[state.railworksId];
+  if (rw) {
+    rw.storage.iron = Math.max(0, (rw.storage.iron ?? 0) - refund.iron);
+    rw.storage.timber = Math.max(0, (rw.storage.timber ?? 0) - refund.timber);
+    if (refund.coal) rw.storage.coal = Math.max(0, (rw.storage.coal ?? 0) - refund.coal);
+    if (refund.ingots) rw.storage.ingots = Math.max(0, (rw.storage.ingots ?? 0) - refund.ingots);
+    if (refund.plates) rw.storage.plates = Math.max(0, (rw.storage.plates ?? 0) - refund.plates);
+    if (refund.parts) rw.storage.parts = Math.max(0, (rw.storage.parts ?? 0) - refund.parts);
   }
 }
 
@@ -309,6 +362,82 @@ export class UndoStack {
         rw.storage.timber = Math.max(0, Math.min(rw.capacity, rw.storage.timber + action.deltaCost.timber));
       }
       return { ok: true, label: action.label, touchedRails: true };
+    }
+
+    if (action.kind === 'sell_train') {
+      this.stack.pop();
+      const restored = JSON.parse(action.prevTrainJson) as TrainState;
+      if (restored.lineId && !state.lines[restored.lineId]) {
+        restored.lineId = null;
+        if (!restored.parkedInYard) {
+          restored.status = 'idle';
+        }
+      }
+      restored.path = [];
+      restored.pathIndex = 0;
+      state.trains[restored.id] = restored;
+      deductRefund(state, action.refundGiven);
+      return { ok: true, label: action.label };
+    }
+
+    if (action.kind === 'sell_train_wagon') {
+      const train = state.trains[action.trainId];
+      if (!train) {
+        this.stack.pop();
+        return { ok: false, reason: 'Train no longer exists' };
+      }
+      if (train.wagons.length >= 5) {
+        return { ok: false, reason: `${train.name} already has maximum 5 wagons` };
+      }
+      this.stack.pop();
+      const insertAt = Math.max(0, Math.min(train.wagons.length, action.wagonIndex));
+      train.wagons.splice(insertAt, 0, { ...action.prevWagon });
+      deductRefund(state, action.refundGiven);
+      if (action.returnedCargo && action.returnedAmount && action.returnedAmount > 0) {
+        const rw = state.buildings[state.railworksId];
+        if (rw) {
+          rw.storage[action.returnedCargo] = Math.max(
+            0,
+            (rw.storage[action.returnedCargo] ?? 0) - action.returnedAmount
+          );
+        }
+      }
+      return { ok: true, label: action.label };
+    }
+
+    if (action.kind === 'sell_spare_wagon') {
+      this.stack.pop();
+      if (!Array.isArray(state.yardWagons)) state.yardWagons = [];
+      const insertAt = Math.max(0, Math.min(state.yardWagons.length, action.spareIndex));
+      state.yardWagons.splice(insertAt, 0, action.wagonType);
+      deductRefund(state, action.refundGiven);
+      return { ok: true, label: action.label };
+    }
+
+    if (action.kind === 'add_train_wagon') {
+      const train = state.trains[action.trainId];
+      if (!train || train.wagons.length === 0) {
+        this.stack.pop();
+        return { ok: false, reason: 'Train or wagon no longer exists' };
+      }
+      this.stack.pop();
+      const rmIdx = Math.max(0, Math.min(train.wagons.length - 1, action.wagonIndex));
+      train.wagons.splice(rmIdx, 1);
+      refundCost(state, action.cost);
+      return { ok: true, label: action.label };
+    }
+
+    if (action.kind === 'add_spare_wagon') {
+      const pool = state.yardWagons ?? [];
+      if (pool.length === 0) {
+        this.stack.pop();
+        return { ok: false, reason: 'Spare wagon no longer in pool' };
+      }
+      this.stack.pop();
+      const rmIdx = Math.max(0, Math.min(pool.length - 1, action.spareIndex));
+      pool.splice(rmIdx, 1);
+      refundCost(state, action.cost);
+      return { ok: true, label: action.label };
     }
 
     return { ok: false, reason: 'Unsupported undo action' };

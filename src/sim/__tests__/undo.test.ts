@@ -1,10 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
+  addWagonToTrain,
   buildTrainAtDepot,
   computeTrainComposeCost,
   createTrainLine,
+  decommissionTrain,
   getBuildingUpgradeCost,
+  manufactureWagonToYard,
   placeBuilding,
+  removeWagonFromTrain,
+  scrapYardWagon,
   upgradeBuilding,
 } from '../economy';
 import { commitTrackPlan, commitTrackReshape, demolishHex, planTrackPath, planTrackReshape, upgradeTrackToSteel } from '../trackBuilder';
@@ -249,5 +254,109 @@ describe('UndoStack', () => {
     expect(state.tiles['-2,-1'].rails.length).toBe(0);
     expect(state.tiles['-2,0'].rails.length).toBe(1);
     expect(state.cash).toBe(cashAfterLay);
+  });
+
+  it('undoes train sales (decommission), train wagon sales (with cargo), spare wagon sales, and wagon purchases', () => {
+    const state = createNewGame(4207);
+    const undo = new UndoStack();
+    const rw = state.buildings[state.railworksId];
+    state.cash = 1000;
+    rw.storage.iron = 100;
+    rw.storage.timber = 100;
+    rw.storage.coal = 50;
+
+    const train = Object.values(state.trains)[0];
+    expect(train).toBeDefined();
+
+    // 1. Purchase & couple a wagon -> undo removes wagon & refunds cost
+    const cashBeforeAdd = state.cash;
+    const ironBeforeAdd = rw.storage.iron;
+    const timberBeforeAdd = rw.storage.timber;
+    const wCountBefore = train.wagons.length;
+    expect(addWagonToTrain(state, train.id, 'flatbed').ok).toBe(true);
+    undo.push({
+      kind: 'add_train_wagon',
+      label: 'Buy Flatbed',
+      trainId: train.id,
+      wagonIndex: train.wagons.length - 1,
+      cost: {
+        cash: cashBeforeAdd - state.cash,
+        iron: ironBeforeAdd - rw.storage.iron,
+        timber: timberBeforeAdd - rw.storage.timber,
+      },
+    });
+    expect(train.wagons.length).toBe(wCountBefore + 1);
+    expect(undo.undo(state).ok).toBe(true);
+    expect(train.wagons.length).toBe(wCountBefore);
+    expect(state.cash).toBe(cashBeforeAdd);
+    expect(rw.storage.iron).toBe(ironBeforeAdd);
+
+    // 2. Scrap/sell a loaded wagon off a train -> undo restores wagon + cargo & reverses refund
+    train.wagons[0].cargo = 'coal';
+    train.wagons[0].amount = 10;
+    const cashBeforeScrapW = state.cash;
+    const coalBeforeScrapW = rw.storage.coal;
+    const prevWagon = { ...train.wagons[0] };
+    const rmW = removeWagonFromTrain(state, train.id, 0);
+    expect(rmW.ok).toBe(true);
+    undo.push({
+      kind: 'sell_train_wagon',
+      label: 'Scrap Hopper',
+      trainId: train.id,
+      wagonIndex: 0,
+      prevWagon,
+      refundGiven: { ...rmW.refund! },
+      returnedCargo: rmW.returnedCargo,
+      returnedAmount: rmW.returnedAmount,
+    });
+    expect(state.cash).toBeGreaterThan(cashBeforeScrapW);
+    expect(undo.undo(state).ok).toBe(true);
+    expect(train.wagons.length).toBe(wCountBefore);
+    expect(train.wagons[0].cargo).toBe('coal');
+    expect(train.wagons[0].amount).toBe(10);
+    expect(state.cash).toBe(cashBeforeScrapW);
+    expect(rw.storage.coal).toBe(coalBeforeScrapW);
+
+    // 3. Build & scrap a spare wagon -> undo restores spare wagon & reverses refund, then undo purchase
+    expect(manufactureWagonToYard(state, 'hopper').ok).toBe(true);
+    const spareIdx = (state.yardWagons?.length ?? 1) - 1;
+    const cashBeforeSpareScrap = state.cash;
+    const spRes = scrapYardWagon(state, spareIdx);
+    expect(spRes.ok).toBe(true);
+    undo.push({
+      kind: 'sell_spare_wagon',
+      label: 'Scrap Spare Hopper',
+      spareIndex: spareIdx,
+      wagonType: spRes.wagonType!,
+      refundGiven: { ...spRes.refund! },
+    });
+    expect(state.yardWagons?.length ?? 0).toBe(spareIdx);
+    expect(undo.undo(state).ok).toBe(true);
+    expect(state.yardWagons?.[spareIdx]).toBe('hopper');
+    expect(state.cash).toBe(cashBeforeSpareScrap);
+
+    // 4. Sell / decommission entire train -> undo restores exact train & reverses salvage refund
+    const cashBeforeTrainSale = state.cash;
+    const ironBeforeTrainSale = rw.storage.iron;
+    const timberBeforeTrainSale = rw.storage.timber;
+    const prevTrainJson = JSON.stringify(train);
+    const decommRes = decommissionTrain(state, train.id);
+    expect(decommRes.ok).toBe(true);
+    expect(state.trains[train.id]).toBeUndefined();
+    undo.push({
+      kind: 'sell_train',
+      label: `Scrap ${train.name}`,
+      prevTrainJson,
+      refundGiven: { ...decommRes.refund! },
+    });
+    expect(state.cash).toBeGreaterThan(cashBeforeTrainSale);
+
+    expect(undo.undo(state).ok).toBe(true);
+    expect(state.trains[train.id]).toBeDefined();
+    expect(state.trains[train.id].name).toBe(train.name);
+    expect(state.trains[train.id].wagons.length).toBe(wCountBefore);
+    expect(state.cash).toBe(cashBeforeTrainSale);
+    expect(rw.storage.iron).toBe(ironBeforeTrainSale);
+    expect(rw.storage.timber).toBe(timberBeforeTrainSale);
   });
 });

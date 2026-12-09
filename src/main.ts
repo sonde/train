@@ -427,6 +427,7 @@ function performUndo(): void {
   if (res.touchedTerrain) {
     terrainRenderer.refreshResources(state);
   }
+  hud.renderHint();
   hud.renderDrawer();
   hud.renderInspector();
   hud.renderDock();

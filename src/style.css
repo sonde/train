@@ -1068,13 +1068,12 @@ input[type='text'] {
 
 .hq-order-strip {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
   padding: 7px 14px;
   background: rgba(247, 238, 218, 0.94);
   border-bottom: 1px solid var(--border-subtle);
-  flex-wrap: wrap;
 }
 
 .hq-order-group {
