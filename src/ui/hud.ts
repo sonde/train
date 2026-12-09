@@ -228,9 +228,10 @@ export class GameHud {
   private upgradeTargetLoco: LocoType | null = null;
   private storyStageChapter = 0;
   private celebratingChapterIndex: number | null = null;
-  private compareOpen = false;
   private lastDrawerLiveSig = '';
   private lastLineDefineBannerSig = '';
+  private isPointerDownInDrawer = false;
+  private lastDrawerScrollMs = 0;
   private armedDuplicateKey: string | null = null;
   private armedDuplicateUntil = 0;
   private hqSelection:
@@ -291,6 +292,22 @@ export class GameHud {
     this.drawerEl = document.createElement('div');
     this.drawerEl.className = 'side-drawer panel hud-interactive';
     this.drawerEl.style.display = 'none';
+    this.drawerEl.addEventListener('pointerdown', () => {
+      this.isPointerDownInDrawer = true;
+    });
+    window.addEventListener('pointerup', () => {
+      this.isPointerDownInDrawer = false;
+    });
+    window.addEventListener('pointercancel', () => {
+      this.isPointerDownInDrawer = false;
+    });
+    this.drawerEl.addEventListener(
+      'scroll',
+      () => {
+        this.lastDrawerScrollMs = Date.now();
+      },
+      true
+    );
 
     this.inspectorEl = document.createElement('div');
     this.inspectorEl.className = 'inspector panel hud-interactive';
@@ -761,6 +778,8 @@ export class GameHud {
   }
 
   setTool(tool: ToolMode, buildType?: BuildingType): void {
+    const toolChanged = tool !== this.activeTool;
+    const buildChanged = Boolean(buildType && buildType !== this.activeBuildType);
     this.activeTool = tool;
     if (buildType) this.activeBuildType = buildType;
     if (tool !== 'select') {
@@ -768,9 +787,13 @@ export class GameHud {
       this.definingLineForTrainId = null;
       this.renderLineDefineBanner();
     }
-    this.tooltipEl.style.display = 'none';
+    if (toolChanged || buildChanged) {
+      this.tooltipEl.style.display = 'none';
+    }
     this.renderDock();
-    this.cb.onToolChanged();
+    if (toolChanged) {
+      this.cb.onToolChanged();
+    }
   }
 
   toggleDrawer(mode: DrawerMode): void {
@@ -959,7 +982,9 @@ export class GameHud {
         this.activeDrawer === 'workshop' ||
         this.activeDrawer === 'lines') &&
       !this.dragStopInfo &&
-      !this.hqDragPayload
+      !this.hqDragPayload &&
+      !this.isPointerDownInDrawer &&
+      Date.now() - this.lastDrawerScrollMs > 450
     ) {
       const activeEl = document.activeElement;
       const editingInsideDrawer = Boolean(
@@ -977,7 +1002,7 @@ export class GameHud {
             : '';
         const fleetSig =
           this.activeDrawer === 'fleet' || this.activeDrawer === 'workshop'
-            ? `${this.workshopTab}:${this.composerTrainId ?? ''}:${this.hqSelection ? JSON.stringify(this.hqSelection) : ''}:${this.compareOpen ? 1 : 0}:${(this.state.yardWagons ?? []).join(',')}:${Object.values(
+            ? `${this.composerTrainId ?? ''}:${this.hqSelection ? JSON.stringify(this.hqSelection) : ''}:${(this.state.yardWagons ?? []).join(',')}:${Object.values(
                 this.state.trains
               )
                 .map(
@@ -986,7 +1011,12 @@ export class GameHud {
                 )
                 .join(',')}`
             : '';
-        const sig = `${this.activeDrawer}:${fleetSig}:${Math.floor(this.state.cash)}:${Math.floor(st.iron)}:${Math.floor(st.timber)}:${Math.floor(st.coal)}:${Object.keys(this.state.trains).length}:${this.state.currentEraIndex ?? 0}:${wagonSig}`;
+        const cashBucket = this.activeDrawer === 'fleet' ? Math.floor(this.state.cash / 25) : Math.floor(this.state.cash);
+        const matBucket =
+          this.activeDrawer === 'fleet'
+            ? `${Math.floor(st.iron / 10)}:${Math.floor(st.timber / 10)}:${Math.floor(st.coal / 10)}`
+            : `${Math.floor(st.iron)}:${Math.floor(st.timber)}:${Math.floor(st.coal)}`;
+        const sig = `${this.activeDrawer}:${fleetSig}:${cashBucket}:${matBucket}:${Object.keys(this.state.trains).length}:${this.state.currentEraIndex ?? 0}:${wagonSig}`;
         if (sig !== this.lastDrawerLiveSig) {
           this.lastDrawerLiveSig = sig;
           this.renderDrawer();
@@ -1336,19 +1366,11 @@ export class GameHud {
     if (step.actionKind === 'track') {
       this.activeDrawer = 'none';
       this.setTool('track');
-      if (step.frameHexKeys && step.frameHexKeys.length > 0) {
-        this.cb.onFrameHexes(step.frameHexKeys);
-      } else if (step.focusHexKey) {
-        this.cb.onFocusHex(step.focusHexKey, false);
-      }
       return;
     }
     if (step.actionKind === 'steel_rail') {
       this.activeDrawer = 'none';
       this.setTool(this.state.unlocked.steelRails ? 'steel' : 'select');
-      if (step.focusHexKey) {
-        this.cb.onFocusHex(step.focusHexKey, false);
-      }
       return;
     }
     if (
@@ -1381,11 +1403,6 @@ export class GameHud {
         return;
       }
       this.setTool('build', bt);
-      if (step.frameHexKeys && step.frameHexKeys.length > 0) {
-        this.cb.onFrameHexes(step.frameHexKeys);
-      } else if (step.focusHexKey) {
-        this.cb.onFocusHex(step.focusHexKey, false);
-      }
       return;
     }
     if (step.actionKind === 'trigger_unveiling') {
@@ -2002,6 +2019,21 @@ export class GameHud {
     this.dockEl.querySelector('#btn-drawer-bank')?.addEventListener('click', () => this.toggleDrawer('bank'));
   }
 
+  private preserveDrawerScroll(renderFn: () => void): void {
+    const drawerScroll = this.drawerEl.scrollTop;
+    const trainsScroll = this.drawerEl.querySelector('.hq-trains-scroll')?.scrollTop ?? 0;
+    const spareScroll = this.drawerEl.querySelector('.hq-spare-dock')?.scrollTop ?? 0;
+    const detailScroll = this.drawerEl.querySelector('.hq-detail-pane')?.scrollTop ?? 0;
+    renderFn();
+    this.drawerEl.scrollTop = drawerScroll;
+    const nextTrains = this.drawerEl.querySelector('.hq-trains-scroll');
+    if (nextTrains) nextTrains.scrollTop = trainsScroll;
+    const nextSpare = this.drawerEl.querySelector('.hq-spare-dock');
+    if (nextSpare) nextSpare.scrollTop = spareScroll;
+    const nextDetail = this.drawerEl.querySelector('.hq-detail-pane');
+    if (nextDetail) nextDetail.scrollTop = detailScroll;
+  }
+
   renderDrawer(): void {
     if (this.activeDrawer === 'none') {
       this.drawerEl.style.display = 'none';
@@ -2015,13 +2047,15 @@ export class GameHud {
     this.drawerEl.classList.toggle('side-drawer-fullscreen', this.activeDrawer === 'fleet');
     this.drawerEl.classList.remove('side-drawer-wide');
 
-    if (this.activeDrawer === 'lines') {
-      this.renderLinesDrawer();
-    } else if (this.activeDrawer === 'bank') {
-      this.renderBankDrawer();
-    } else {
-      this.renderFleetDrawer();
-    }
+    this.preserveDrawerScroll(() => {
+      if (this.activeDrawer === 'lines') {
+        this.renderLinesDrawer();
+      } else if (this.activeDrawer === 'bank') {
+        this.renderBankDrawer();
+      } else {
+        this.renderFleetDrawer();
+      }
+    });
   }
 
   private formatCost(cost: ResourceCost): string {
@@ -2147,7 +2181,6 @@ export class GameHud {
       this.pushToast(`Sim speed set to ${this.state.speedMultiplier}x`);
       this.renderDrawer();
       this.renderInspector();
-      this.cb.onToolChanged();
     } else if (sc.kind === 'build_first_station') {
       const rwHex = this.state.buildings[this.state.railworksId]?.hexKey ?? '0,0';
       this.cb.onBuildFirstStation(sc.hexKey ?? rwHex);
@@ -3403,8 +3436,11 @@ export class GameHud {
   }
 
   private renderFleetDrawer(): void {
+    const prevTrainsScroll = this.drawerEl.querySelector('.hq-trains-scroll')?.scrollTop ?? 0;
+    const prevSpareScroll = this.drawerEl.querySelector('.hq-spare-dock')?.scrollTop ?? 0;
+    const prevDetailScroll = this.drawerEl.querySelector('.hq-detail-pane')?.scrollTop ?? 0;
     ensurePermanentEngineWorks(this.state);
-    const trainsList = Object.values(this.state.trains);
+    const trainsList = Object.values(this.state.trains).reverse();
     const lines = Object.values(this.state.lines);
     const yardCap = getYardCapacity(this.state);
     const spareWagons = this.state.yardWagons ?? [];
@@ -4560,6 +4596,12 @@ export class GameHud {
         }
       });
     }
+    const nextTrainsEl = this.drawerEl.querySelector('.hq-trains-scroll');
+    if (nextTrainsEl) nextTrainsEl.scrollTop = prevTrainsScroll;
+    const nextSpareEl = this.drawerEl.querySelector('.hq-spare-dock');
+    if (nextSpareEl) nextSpareEl.scrollTop = prevSpareScroll;
+    const nextDetailEl = this.drawerEl.querySelector('.hq-detail-pane');
+    if (nextDetailEl) nextDetailEl.scrollTop = prevDetailScroll;
   }
 
   private renderWorkshopDrawer(): void {
@@ -5383,7 +5425,9 @@ export class GameHud {
   }
 
   renderInspector(): void {
-    this.cb.onPreviewTrackPlan(null);
+    if (this.activeTool !== 'track') {
+      this.cb.onPreviewTrackPlan(null);
+    }
     this.renderCityView();
     if (this.selectedTrainId && this.state.trains[this.selectedTrainId]) {
       const t = this.state.trains[this.selectedTrainId];

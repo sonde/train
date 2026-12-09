@@ -516,6 +516,10 @@ body,
   z-index: 65;
 }
 
+.labels-passthrough .map-badge {
+  pointer-events: none !important;
+}
+
 .toast {
   background: rgba(244, 232, 207, 0.96);
   color: var(--text-cream);

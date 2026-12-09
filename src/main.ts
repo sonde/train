@@ -14,7 +14,6 @@ import {
   buildFirstStationBeside,
   buyEmergencyMaterials,
   canPlaceBuilding,
-  getAdjacentBuildings,
   placeBuilding,
 } from './sim/economy';
 import { elevationToY, hexDistance, hexNeighbors, hexToWorld } from './sim/hex';
@@ -342,15 +341,6 @@ function doPlaceBuilding(type: BuildingType, hexKey: string, keepBuildMode = fal
       hud.renderHint();
       hud.renderDock();
     }
-    if (
-      type === 'smelter' ||
-      type === 'rolling_mill' ||
-      type === 'machine_works' ||
-      type === 'storage_yard' ||
-      type === 'depot'
-    ) {
-      focusHexInSafeArea(hexKey, false);
-    }
     hud.pushToast(`Built ${res.building.name}`);
     triggerAutosave();
   } else if (res.reason) {
@@ -578,8 +568,6 @@ const hud = new GameHud(hudRoot, state, {
       hud.renderDrawer();
       hud.renderHint();
       hud.renderDock();
-      // Keep full valley overview (skip City View popup & tight closeup so laying tracks has clear oversight!)
-      frameHexKeys([res.hexKey, '1,0', '4,-2'], 0.38, 0.50);
       hud.pushToast(`Built ${res.building.name}! Next: Lay track east past Sleepers Yard toward Coal.`);
       triggerAutosave();
     } else if (res.reason) {
@@ -665,12 +653,6 @@ const hud = new GameHud(hudRoot, state, {
 const labels = new LabelOverlay(labelContainer, {
   onClickTrain: (trainId) => {
     hud.selectTrain(trainId);
-    const t = state.trains[trainId];
-    const tile = t ? state.tiles[t.lastHexKey] : undefined;
-    if (tile) {
-      const w = hexToWorld(tile.q, tile.r);
-      sceneMgr.cameraCtrl.focusOn(w.x, elevationToY(tile.elevation), w.z);
-    }
   },
   onClickBuilding: (bldId) => {
     const bld = state.buildings[bldId];
@@ -800,9 +782,13 @@ function handleAddStopToLine(bldId: string): void {
   hud.renderLineDefineBanner();
 }
 
-canvas.addEventListener('pointermove', (e) => {
+window.addEventListener('pointermove', (e) => {
   pointerClientX = e.clientX;
   pointerClientY = e.clientY;
+  const activeDrag = Boolean(dragStartHexKey || reshapeGrabHexKey);
+  if (!activeDrag && e.target !== canvas) {
+    return;
+  }
   hoveredHexKey = pickHexAt(e.clientX, e.clientY);
   const tile = hoveredHexKey ? state.tiles[hoveredHexKey] : null;
 
@@ -924,9 +910,6 @@ canvas.addEventListener('pointerdown', (e) => {
     if (check.reason) {
       hud.pushToast(check.reason);
     }
-    // Clicked a hex where build is blocked: switch to Select & surface actionable unblock steps
-    hud.selectHexWithBlockedBuild(hitHex, attempted);
-    focusHexInSafeArea(hitHex, false);
     return;
   }
 
@@ -961,10 +944,6 @@ window.addEventListener('pointerup', (e) => {
         }));
       const replacedSegs = currentPlan.segmentsToRemove?.map((r) => ({ hexKey: r.hexKey, rail: { ...r.rail } }));
       const costSnapshot = { ...currentPlan.totalCost };
-      const lastHex =
-        hud.trackDrawMode === 'follow' && followHexes.length > 0
-          ? followHexes[followHexes.length - 1]
-          : hoveredHexKey ?? dragStartHexKey;
       const res = commitTrackPlan(state, currentPlan);
       if (res.ok) {
         if (addedSegs.length > 0 || (replacedSegs && replacedSegs.length > 0)) {
@@ -980,25 +959,6 @@ window.addEventListener('pointerup', (e) => {
         sim.invalidateSignals();
         railRenderer.forceRebuild(state);
         terrainRenderer.refreshCityZones(state);
-
-        // If the newly laid end hex sits beside an unserved Mine/Camp/Pump/Town, select it for 1-click Stop placement
-        const endTile = state.tiles[lastHex];
-        if (endTile && !endTile.buildingId && endTile.rails.length === 1 && endTile.rails[0].kind === 'flat') {
-          const adjUnserved = getAdjacentBuildings(state, lastHex).some(
-            (b) =>
-              (b.type === 'coal_mine' ||
-                b.type === 'iron_mine' ||
-                b.type === 'lumber_camp' ||
-                b.type === 'water_pump' ||
-                b.type === 'storage_yard' ||
-                b.type === 'smelter' ||
-                b.type === 'town') &&
-              !getAdjacentBuildings(state, b.hexKey).some((sb) => sb.type === 'train_stop')
-          );
-          if (adjUnserved) {
-            hud.selectHex(lastHex);
-          }
-        }
         triggerAutosave();
       } else if (res.reason) {
         hud.pushToast(res.reason);
@@ -1087,7 +1047,7 @@ window.addEventListener('keydown', (e) => {
     hud.trackDrawMode = hud.trackDrawMode === 'auto' ? 'follow' : 'auto';
     hud.renderDock();
   } else if (e.key.toLowerCase() === 'l') hud.toggleDrawer('lines');
-  else if (e.key.toLowerCase() === 't' || e.key.toLowerCase() === 'w') hud.toggleDrawer('fleet');
+  else if (e.key.toLowerCase() === 't') hud.toggleDrawer('fleet');
   else if (e.key.toLowerCase() === 'b') hud.toggleDrawer('bank');
   else if (e.key.toLowerCase() === 'c') {
     if (hud.activeCityTownId) {
@@ -1192,7 +1152,8 @@ function frame(now: number): void {
     sim.step(state, dt);
   }
 
-  // React to dynamic village spawns & guide chapter completions
+  const isMidCanvasDrag = Boolean(dragStartHexKey || reshapeGrabHexKey);
+  // React to dynamic village spawns & guide chapter completions without interrupting active drags
   for (const ev of state.events) {
     if (ev.id <= lastSeenSimEventId) continue;
     lastSeenSimEventId = ev.id;
@@ -1202,7 +1163,7 @@ function frame(now: number): void {
       triggerAutosave();
     } else if (ev.type === 'milestone') {
       sound.playCashChime();
-      hud.renderDrawer();
+      if (!isMidCanvasDrag) hud.renderDrawer();
     }
   }
   const completedSteps = claimCompletedStepRewards(state);
@@ -1212,8 +1173,10 @@ function frame(now: number): void {
       hud.pushToast(`Guide Grant: ${sr.label} (+$${sr.rewardCash})`);
     }
     hud.renderHint();
-    hud.renderInspector();
-    hud.renderDrawer();
+    if (!isMidCanvasDrag) {
+      hud.renderInspector();
+      hud.renderDrawer();
+    }
     triggerAutosave();
   }
   const completedChapters = claimCompletedChapterRewards(state);
@@ -1310,6 +1273,7 @@ function frame(now: number): void {
     highlightStops: showLinesOverlay,
     pickingStop: Boolean(hud.addingStopToLineId),
     hideAll: rolloutShowcase.isActive() || sceneMgr.cameraCtrl.zoomT < 0.09,
+    passthrough: hud.activeTool !== 'select' || Boolean(dragStartHexKey) || Boolean(reshapeGrabHexKey),
     conductorTarget: hud.getConductorMapTarget(),
   });
 

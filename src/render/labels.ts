@@ -91,12 +91,14 @@ export class LabelOverlay {
       highlightStops?: boolean;
       pickingStop?: boolean;
       hideAll?: boolean;
+      passthrough?: boolean;
       conductorTarget?: { hexKey?: string; trainId?: string; label: string; mood: string } | null;
     }
   ): void {
     const highlightStops = Boolean(options?.highlightStops);
     const pickingStop = Boolean(options?.pickingStop);
     const hideAll = Boolean(options?.hideAll);
+    this.container.classList.toggle('labels-passthrough', Boolean(options?.passthrough));
 
     // Capture newly emitted cash / milestone events
     for (const ev of state.events) {
@@ -162,7 +164,14 @@ export class LabelOverlay {
           continue;
         }
 
-        const pickClass = pickingStop && (isStopType || bld.type === 'railworks') ? ' badge-pick-stop' : '';
+        const hasTrainStop = Object.values(state.buildings).some((b) => b.type === 'train_stop');
+        const pickEligible =
+          bld.type === 'train_stop' ||
+          bld.type === 'water_tower' ||
+          bld.type === 'coaling_tower' ||
+          bld.type === 'railworks' ||
+          (bld.type === 'depot' && !hasTrainStop);
+        const pickClass = pickingStop && pickEligible ? ' badge-pick-stop' : '';
         const fullClass = isFull ? ' badge-full' : '';
         const className = `map-badge ${bld.type === 'town' ? 'badge-town' : bld.type === 'railworks' ? 'badge-rw' : 'badge-stop'}${pickClass}${fullClass}`;
         const baseText =
